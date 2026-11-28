@@ -82,13 +82,13 @@ check_irq() {
 
     # An empty ARP cache forces ping to wait for two separate RX interrupts.
     printf 'ping 192.0.2.1\r' >&"$serial_write"
-    wire_receive
+    wire_receive 'the initial ping ARP request'
     [[ ${frame:24:4} == 0806 && ${frame:40:4} == 0001 && ${frame:76:8} == "$peer_ip" ]]
     sleep 0.1
     arp_packet 0002 "$peer_ip" "$guest_ip" "$peer_mac" "$guest_mac"
     # A timer tick may have queued an ARP retry in polling mode.
     while :; do
-        wire_receive
+        wire_receive 'an ICMP echo request or an ARP retry after the ARP reply'
         [[ ${frame:24:4} == 0800 ]] && break
         [[ ${frame:24:4} == 0806 && ${frame:40:4} == 0001 && ${frame:76:8} == "$peer_ip" ]]
     done

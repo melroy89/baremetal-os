@@ -11,13 +11,17 @@ wire_hex() {
 }
 
 wire_receive() {
-    local length
-    length=$(timeout 5 dd bs=4 count=1 iflag=fullblock status=none <&"$wire_out" |
-        od -An -v -t x1 | tr -d ' \n')
-    [[ ${#length} == 8 ]]
-    frame=$(timeout 5 dd bs="$((16#$length))" count=1 iflag=fullblock status=none <&"$wire_out" |
-        od -An -v -t x1 | tr -d ' \n')
-    [[ ${#frame} == "$((2 * 16#$length))" ]]
+    local expected=${1:-Ethernet frame} length
+    if ! length=$(timeout 5 dd bs=4 count=1 iflag=fullblock status=none <&"$wire_out" |
+        od -An -v -t x1 | tr -d ' \n') || [[ ${#length} != 8 ]]; then
+        printf 'Did not receive a complete length for %s\n' "$expected" >&2
+        return 1
+    fi
+    if ! frame=$(timeout 5 dd bs="$((16#$length))" count=1 iflag=fullblock status=none <&"$wire_out" |
+        od -An -v -t x1 | tr -d ' \n') || [[ ${#frame} != "$((2 * 16#$length))" ]]; then
+        printf 'Did not receive a complete payload for %s\n' "$expected" >&2
+        return 1
+    fi
 }
 
 wire_send() {
@@ -291,6 +295,25 @@ dhcp_probes() {
     done
 }
 
+expect_moved_dhcp_address() {
+    local attempt address
+    for attempt in {1..50}; do
+        printf 'net info\r' >&"$serial_write"
+        expect_serial $'\n(Address: [^\r\n]+|Acquiring address)\r?\n'
+        address=${BASH_REMATCH[1]}
+        expect_serial 'baremetal> '
+        if [[ $address != 'Acquiring address' ]]; then
+            if [[ $address == 'Address: 192.0.2.20/24' ]]; then
+                return 0
+            fi
+            break
+        fi
+        sleep 0.1
+    done
+    printf 'Expected DHCP address 192.0.2.20/24, got %s\n' "$address" >&2
+    return 1
+}
+
 check_dhcp() {
     local peer wire_in wire_out frame dhcp_xid query_port query_name query_id
     expect_serial 'baremetal> '
@@ -359,8 +382,7 @@ check_dhcp() {
     dhcp_request_frame 01
     dhcp_handshake 30 20 25 "$moved"
     dhcp_probes "$moved"
-    sleep 2.1
-    console_check 'net info' 'Address: 192\.0\.2\.20/24'
+    expect_moved_dhcp_address
     printf 'ping 198.51.100.9\r' >&"$serial_write"
     wire_receive
     [[ ${frame:24:4} == 0806 && ${frame:76:8} == "$peer_ip" ]]
@@ -379,8 +401,7 @@ check_dhcp() {
     # Five seconds spans the probe schedule and leaves time to use the address.
     dhcp_handshake 5 2 4 "$moved"
     dhcp_probes "$moved"
-    sleep 2.1
-    console_check 'net info' 'Address: 192\.0\.2\.20/24'
+    expect_moved_dhcp_address
     console_check 'net static 192.0.2.10/24' 'IPv4: static'
     console_check 'net info' $'Address: 192\\.0\\.2\\.10/24\r?\nGateway: 0\\.0\\.0\\.0\r?\nDNS: 0\\.0\\.0\\.0'
     kill "$peer" 2>/dev/null || true

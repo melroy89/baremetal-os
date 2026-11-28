@@ -86,9 +86,10 @@ check_editor() {
     expect_serial 'baremetal> '
     console_check 'echo SCROLLBACK-MARKER' $'\nSCROLLBACK-MARKER\r?\n'
     printf 'echo axc\033[D\033[D' >&"$serial_write"
+    expect_serial $'echo a\033\\[sxc\033\\[u'
     monitor_key ctrl-l
     expect_serial $'\033\\[2J'
-    expect_serial 'baremetal> echo a'
+    expect_serial $'baremetal> echo a\033\\[sxc\033\\[u'
     monitor_key pgup
     # Take a VGA text-memory snapshot after the emulated key reaches the guest.
     {
@@ -99,6 +100,7 @@ check_editor() {
         { for (i = 1; i <= NF; i++) { if (cell++ % 2 == 0) printf "%c", $i } }
     ' | grep -Fq SCROLLBACK-MARKER
     monitor_key delete
+    expect_serial $'echo a\033\\[sc\033\\[u'
     printf 'b\r' >&"$serial_write"
     expect_serial $'\nabc\r?\n'
     expect_serial 'baremetal> '
