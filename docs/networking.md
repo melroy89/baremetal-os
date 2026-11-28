@@ -35,5 +35,5 @@ echo Hello Ethernet > /ram/payload.txt
 net send 52:54:00:AB:CD:EF 88B5 payload.txt
 ```
 
-Run `make test-network` for the isolated QEMU stream tests. On a Linux host with KVM, TUN/TAP, and user namespaces, `make test-network-tap` checks ping in both directions.
+Run `make test-network` for the isolated QEMU stream tests or `make test-network-irq` for dedicated interrupt and polling checks. On a Linux host with KVM, TUN/TAP, and user namespaces, `make test-network-tap` checks ping in both directions.
 Run `make bench-network` on that host to compare the two drivers over TAP with the same guest settings.

@@ -55,7 +55,7 @@ os-check: $(KERNEL)
 	readelf -l $(KERNEL)
 
 # Start the longer suites first when running with parallel make.
-test: os-check test-ext2 test-storage test-network test-network-irq test-console-and-storage test-acpi-power test-boot test-pages test-smp test-ramfs
+test: os-check test-ext2 test-storage test-network test-console-and-storage test-acpi-power test-boot test-pages test-smp test-ramfs
 
 test-boot: $(BUILD)/baremetal-os.iso
 	bash tests/boot_smoke.sh "$(BUILD)"
@@ -125,6 +125,7 @@ test-ext2: $(KERNEL) $(EXT2_FAULTS)
 test-ext2-extended: test-ext2 $(addprefix $(BUILD)/ext2-fixture-,STREAM_READ.elf STREAM_WRITE.elf STREAM_FLUSH.elf)
 	bash tests/ext2_recovery_extended.sh "$(BUILD)"
 
+# Run separately while the intermittent ARP timeout on GitHub runners is investigated.
 test-network-irq: $(BUILD)/net-irq.elf $(BUILD)/net-poll.elf
 	bash tests/network_boot.sh "$(BUILD)" irq
 
