@@ -10,37 +10,54 @@ mount_writable() {
     expect_serial 'baremetal> '
 }
 
-request_powerdown() {
-    python3 - "$files/qmp" "$1" <<'PYQMP'
-import json
-import socket
-import sys
+expect_qmp() {
+    local pattern=$1 message remaining deadline=$((SECONDS + 10))
+    local error='"error"[[:space:]]*:'
 
-with socket.socket(socket.AF_UNIX) as sock:
-    sock.settimeout(10)
-    sock.connect(sys.argv[1])
-    with sock.makefile("rwb") as qmp:
-        assert "QMP" in json.loads(qmp.readline())
-        shutdown = None
-        for command in ("qmp_capabilities", "system_powerdown"):
-            qmp.write(json.dumps({"execute": command}).encode() + b"\n")
-            qmp.flush()
-            while True:
-                message = json.loads(qmp.readline())
-                if message.get("event") == "SHUTDOWN":
-                    shutdown = message["data"]
-                elif "return" in message:
-                    break
-                else:
-                    assert "error" not in message, message
-        if sys.argv[2] == "wait":
-            while shutdown is None:
-                message = json.loads(qmp.readline())
-                if message.get("event") == "SHUTDOWN":
-                    shutdown = message["data"]
-            assert shutdown == {"guest": True, "reason": "guest-shutdown"}, shutdown
-PYQMP
+    while (( (remaining = deadline - SECONDS) > 0 )) &&
+        IFS= read -r -t "$remaining" -u "$qmp_read" message; do
+        if [[ $message =~ $error ]]; then
+            printf 'QMP command failed: %s\n' "$message" >&2
+            return 1
+        fi
+        # QMP events can arrive before the command reply.
+        if [[ $message =~ $shutdown_event ]]; then
+            shutdown=$message
+        fi
+        if [[ $message =~ $pattern ]]; then
+            return 0
+        fi
+    done
+    printf 'QMP did not send a message matching %s\n' "$pattern" >&2
+    return 1
 }
+
+request_powerdown() (
+    local qmp_read qmp_write qmp_pid shutdown=
+    local shutdown_event='"event"[[:space:]]*:[[:space:]]*"SHUTDOWN"'
+    local guest='"guest"[[:space:]]*:[[:space:]]*true[[:space:]]*[,}]'
+    local reason='"reason"[[:space:]]*:[[:space:]]*"guest-shutdown"'
+
+    coproc QMP { exec socat - "UNIX-CONNECT:$files/qmp"; }
+    qmp_pid=$!
+    trap 'kill "$qmp_pid" 2>/dev/null || true; wait "$qmp_pid" 2>/dev/null || true' EXIT
+    exec {qmp_read}<&"${QMP[0]}" {qmp_write}>&"${QMP[1]}"
+
+    expect_qmp '"QMP"[[:space:]]*:'
+    printf '{"execute":"qmp_capabilities"}\n' >&"$qmp_write"
+    expect_qmp '"return"[[:space:]]*:'
+    printf '{"execute":"system_powerdown"}\n' >&"$qmp_write"
+    expect_qmp '"return"[[:space:]]*:'
+    if [[ $1 == wait ]]; then
+        if [[ -z $shutdown ]]; then
+            expect_qmp "$shutdown_event"
+        fi
+        if [[ ! $shutdown =~ $guest || ! $shutdown =~ $reason ]]; then
+            printf 'Expected a guest shutdown, got %s\n' "$shutdown" >&2
+            return 1
+        fi
+    fi
+)
 
 check_shutdown() {
     mount_writable
