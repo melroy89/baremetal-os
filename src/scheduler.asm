@@ -449,6 +449,15 @@ save_user:
     cld
     call    get_cpu
     mov     rbx, [r15 + sched_cpu.current]
+%ifdef TEST_SCHEDULER_RETIREMENT
+    mov     rax, [r15 + sched_cpu.tss_ptr]
+    mov     rdx, [rbx + sched_thread.stack_top]
+    cmp     [rax + TSS_RSP0], rdx
+    jne     .wrong_fixture_stack
+    lea     rax, [rsp + SF_SIZE]
+    cmp     rax, rdx
+    jne     .wrong_fixture_stack
+%endif
     mov     [rbx + sched_thread.saved_rsp], rsp
     mov     r12, rsp
     and     rsp, -16
@@ -468,6 +477,11 @@ save_user:
     mov     byte [rbx + sched_thread.exit_reason], SCHED_EXIT_FAULT
     or      eax, 0x100
     jmp     .exit
+%ifdef TEST_SCHEDULER_RETIREMENT
+.wrong_fixture_stack:
+    mov     eax, 0x300
+    jmp     .exit
+%endif
 .pit:
     mov     al, PIC_EOI
     out     PIC_MASTER_CMD, al

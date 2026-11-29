@@ -108,6 +108,19 @@ start:
     check_reg rdi, 8
     live_regs check_reg
 
+    mov     ecx, 12
+.migration_sleep:
+    mov     eax, SCHED_SYS_TIME
+    int     USER_SYSCALL_VECTOR
+    lea     rdi, [rax + 2000000]
+    mov     eax, SCHED_SYS_SLEEP
+    int     USER_SYSCALL_VECTOR
+    loop    .migration_sleep
+    cmp     rsp, [rsp]
+    jne     fail
+    live_regs check_reg
+    mov     rdi, [rsp + 8]
+
     mov     ecx, 100000000
     mov     eax, 31
     push    0xed7

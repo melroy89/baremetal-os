@@ -132,6 +132,7 @@ scheduler_fixture_main:
     lea     r12, [rel records]
     lea     r13, [rel expected_status]
     xor     ebx, ebx
+    xor     r9d, r9d                  ; Some thread must cross CPUs on SMP.
     lea     r15, [rel scheduling_mask]
 .check:
     cmp     dword [r12 + sched_thread.state], SCHED_RECLAIMABLE
@@ -142,9 +143,28 @@ scheduler_fixture_main:
     cmp     [r12 + sched_thread.status], rax
     jne     .fail_thread
     xor     ecx, ecx
+    xor     r10d, r10d
 .merge:
     mov     rax, [r12 + sched_thread.cpu_mask + rcx * 8]
     or      [r15 + rcx * 8], rax
+    test    rax, rax
+    jz      .advance_mask
+    test    r10d, r10d
+    jnz     .migrated
+    mov     r10d, 1
+    lea     rdx, [rax - 1]
+    test    rax, rdx
+    jz      .advance_mask
+.migrated:
+    cmp     ebx, 2                    ; Only count the register-check fixtures.
+    jb      .register_migration
+    cmp     ebx, 10
+    jb      .advance_mask
+    cmp     ebx, 12
+    jae     .advance_mask
+.register_migration:
+    mov     r9d, 1
+.advance_mask:
     inc     ecx
     cmp     ecx, 4
     jne     .merge
@@ -193,6 +213,8 @@ scheduler_fixture_main:
     je      .fail
     jmp     .passed
 .check_smp:
+    test    r9d, r9d
+    jz      .fail_migration
     cmp     dword [rel wake_retry_seen], 1
     jne     .fail_wake
     cmp     byte [rel stale_sent], 2
@@ -238,6 +260,10 @@ scheduler_fixture_main:
     jmp     .fail
 .fail_stale:
     lea     rdi, [rel stale_text]
+    call    console_write_cstr
+    jmp     .fail
+.fail_migration:
+    lea     rdi, [rel migration_text]
     call    console_write_cstr
     jmp     .fail
 .print_failure:
@@ -396,6 +422,7 @@ gap_text: db "Maximum BSP service overrun (ns): ", 0
 status_text: db "Unexpected thread exit status: ", 0
 wake_text: db "No rejected wake IPI was retried for the same target and idle epoch.", 10, 0
 stale_text: db "The delayed and duplicate wake IPIs were not both delivered.", 10, 0
+migration_text: db "No test thread migrated between CPUs.", 10, 0
 align 4096
 test_program:
     incbin "scheduler-program.bin"

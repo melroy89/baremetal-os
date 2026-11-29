@@ -11,7 +11,18 @@ default rel
     jle     fail
     mov     r13, rax
     call    wait_for_worker
+    mov     edi, wake_worker - $$
+    mov     eax, SCHED_SYS_SPAWN
+    int     USER_SYSCALL_VECTOR
+    test    rax, rax
+    jle     fail
+    mov     r15, rax
     call    cancel_worker
+    mov     rdi, r15
+    mov     eax, SCHED_SYS_JOIN
+    int     USER_SYSCALL_VECTOR
+    test    rax, rax
+    jnz     fail
 
     mov     dword [r12], 0
     mov     edi, read_worker - $$
@@ -61,11 +72,21 @@ cancel_worker:
 
 park_worker:
     call    publish_worker
-    xor     edi, edi
-    mov     esi, 1
+.wait:
+    mov     edi, 4
+    mov     esi, [r12 + 4]
     mov     eax, SCHED_SYS_WAIT
     int     USER_SYSCALL_VECTOR
-    jmp     fail
+    jmp     .wait
+
+wake_worker:
+    mov     r12, USER_WORK_PAGE
+    mov     dword [r12 + 4], 1
+    mov     edi, 4
+    mov     eax, SCHED_SYS_WAKE
+    int     USER_SYSCALL_VECTOR
+    xor     edi, edi
+    jmp     exit
 
 read_worker:
     lea     rdi, [rel filename]

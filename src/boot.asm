@@ -257,11 +257,11 @@ console_irq_gate:
     jmp     console_input_irq
 %endif
 
-; A spurious local APIC interrupt does not require an EOI.
 pci_irq_return:
     SCHED_JUMP_MANAGED scheduler_spurious_irq
     iretq
 
+; A spurious local APIC interrupt does not require an EOI.
 apic_spurious_irq:
 %ifdef SCHEDULER_FIXTURE
     jmp     scheduler_spurious_irq
