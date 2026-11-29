@@ -3,6 +3,8 @@
 ; Set rax to the syscall number and use int 0x80. Only rax changes on return.
 %define USER_IMAGE_BASE      0x8000000000
 %define USER_SYSCALL_VECTOR  0x80
+; Optional flat-binary marker after a short jump over the marker.
+%define USER_SCHED_MARKER    "BMSCHED1"
 
 ; rdi = buffer, rsi = byte count. Return bytes written or -1.
 %define USER_SYS_WRITE       1

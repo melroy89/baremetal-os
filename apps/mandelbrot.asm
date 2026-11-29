@@ -29,6 +29,8 @@ struc view
     .managed:    resd 1
 endstruc
 
+    jmp     short start
+    dq      USER_SCHED_MARKER
 start:
     xor     r15d, r15d
     cmp     edi, 1
@@ -219,7 +221,7 @@ persistent_worker:
     call    render_rows
     jmp     .wait
 
-; The BSP and persistent workers claim independent rows from the shared view.
+; The main thread and its workers claim independent rows from the shared view.
 render_rows:
 .claim:
     mov     edi, 1

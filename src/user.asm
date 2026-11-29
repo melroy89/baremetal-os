@@ -103,6 +103,14 @@ launch_program_path:
     jnz     .scheduled
     cmp     byte [rel scheduler_runtime_active], 0
     jne     .scheduled
+    cmp     rsi, 10
+    jb      .legacy
+    cmp     word [rdi], 0x08eb        ; JMP short over the eight-byte marker.
+    jne     .legacy
+    mov     rax, USER_SCHED_MARKER
+    cmp     [rdi + 2], rax
+    je      .scheduled
+.legacy:
     call    user_run
     jmp     .done
 .scheduled:
