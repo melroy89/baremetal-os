@@ -116,16 +116,11 @@ user_workers_init:
 ; APs map the same read-only image and work page. Each has its own stack
 ; at the usual virtual address, with unmapped pages on either side.
 worker_map:
-    mov     rax, [rel pml4_table]
-    mov     [rdi + worker.pml4], rax
-    lea     rax, [rdi + worker.pdpt + PTE_PRESENT + PTE_WRITE + PTE_USER]
-    mov     [rdi + worker.pml4 + USER_PML4_SLOT * 8], rax
-    lea     rax, [rdi + worker.pd + PTE_PRESENT + PTE_WRITE + PTE_USER]
-    mov     [rdi + worker.pdpt], rax
-    lea     rax, [rdi + worker.pt + PTE_PRESENT + PTE_WRITE + PTE_USER]
-    mov     [rdi + worker.pd], rax
-    mov     rax, [rel user_pt]
-    mov     [rdi + worker.pt], rax
+    sub     rsp, 8
+    mov     rsi, [rel user_pt]
+    and     rsi, -PAGE_SIZE
+    call    user_address_space_init
+    add     rsp, 8
     mov     rax, [rdi + worker.stack]
     or      eax, PTE_PRESENT | PTE_WRITE | PTE_USER
     bts     rax, 63

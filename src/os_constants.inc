@@ -95,6 +95,8 @@
 %define APIC_PING_VECTOR    0x40
 %define APIC_CRC_VECTOR     0x41
 %define APIC_USER_VECTOR    0x42
+%define APIC_SCHED_VECTOR   0x43
+%define APIC_WAKE_VECTOR    0x44
 %define APIC_SPURIOUS_VECTOR 0xFF
 
 ; --- SMP AP Trampoline physical addresses (low memory < 1 MiB) ---

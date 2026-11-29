@@ -1,0 +1,993 @@
+; Ring 3 scheduler core exercised by disposable kernel builds.
+bits 64
+default rel
+
+%include "os_constants.inc"
+%include "user_abi.inc"
+%include "scheduler.inc"
+
+%define LAPIC_LVT_TIMER  0x320
+%define LAPIC_INITIAL    0x380
+%define LAPIC_CURRENT    0x390
+%define LAPIC_DIVIDE     0x3e0
+%define LAPIC_MASKED     (1 << 16)
+%define QUANTUM_US      5000
+%define QUANTUM_NS      (QUANTUM_US * 1000)
+%define IDLE_NS         (10 * QUANTUM_NS)
+%define TIMER_IRQ       0x20
+%define CONSOLE_IRQ     0x21
+%define APIC_ID_COUNT   256
+%define WAKE_SEND_ATTEMPTS 2
+%define MSR_FS_BASE     0xc0000100
+%define MSR_GS_BASE     0xc0000101
+
+struc sched_cpu
+    .stack_top: resq 1
+    .tss_ptr:   resq 1
+    .current:   resq 1
+    .epoch:     resq 1
+    .reserved:  resq 1
+    .slice_end: resq 1
+    .idle:      resb 1
+    .apic_id:   resb 1
+    .tss:       resb TSS_SIZE
+    .gdt:       resb BSP_TSS_SELECTOR + 16
+    .gdtr:      resb 10
+    alignb 8
+endstruc
+
+extern bsp_tss, gdt64_ptr, pml4_table, apic_send_ipi
+extern user_cpu_prepare
+extern pit_delay_us, timer_ns, net_timer, console_input_irq
+global scheduler_run, scheduler_syscall, scheduler_fault
+global scheduler_pit_irq, scheduler_lapic_irq, scheduler_wake_irq
+global scheduler_ap_entry, scheduler_spurious_irq, scheduler_cpu_epoch
+global scheduler_console_irq
+
+section .text
+
+; rdi = array of initialized sched_thread records, esi = count (nonzero).
+; rdx = optional BSP service callback: rdi = now, rax = positive interval in ns.
+; Runs with IF clear until IRET or idle. After retirement, returns 1 for
+; LAPIC scheduling or 0 for BSP-only PIT scheduling.
+scheduler_run:
+    push    rbx
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    mov     [rel host_rsp], rsp
+    mov     [rel threads], rdi
+    mov     [rel thread_count], esi
+    mov     [rel living], esi
+    mov     [rel bsp_service], rdx
+    lea     rdi, [rel host_segments]
+    call    save_segments
+    mov     rax, [rel bsp_tss + TSS_RSP0]
+    mov     [rel host_rsp0], rax
+    mov     rax, cr0
+    mov     [rel host_cr0], rax
+    or      eax, 1 << 3                ; No live user FP/SIMD state.
+    mov     cr0, rax
+    lea     rsp, [rel dispatch_stack_top]
+    call    timer_setup
+    call    get_cpu
+    mov     [rel host_cpu], r15
+    mov     [r15 + sched_cpu.stack_top], rsp
+    lea     rax, [rel bsp_tss]
+    mov     [r15 + sched_cpu.tss_ptr], rax
+    call    lock_queue
+    mov     rdi, [rel threads]
+    mov     r12, rdi
+    mov     r13d, [rel thread_count]
+.enqueue:
+    mov     rdi, r12
+    call    enqueue
+    add     r12, sched_thread_size
+    dec     r13d
+    jnz     .enqueue
+    ; Publish the initialized queue to APs. Each AP dispatches as soon as its
+    ; own setup succeeds, independently of BSP progress.
+    mov     byte [rel scheduler_started], 1
+    call    unlock_queue
+    jmp     dispatch
+
+; APs enter on their permanent kernel stack after SMP bring-up.
+scheduler_ap_entry:
+    cmp     byte [rel scheduler_started], 0
+    jne     .start
+    pause
+    jmp     scheduler_ap_entry
+.start:
+    cmp     qword [rel lapic_base], 0   ; The PIT can preempt only the BSP.
+    je      park_cpu
+    call    get_cpu
+    mov     [r15 + sched_cpu.stack_top], rsp
+    call    load_ap_tss
+    call    user_cpu_prepare
+    test    eax, eax
+    jz      park_cpu
+    mov     rax, cr0
+    or      eax, 1 << 3
+    mov     cr0, rax
+    mov     rax, [rel lapic_base]
+    mov     dword [rax + LAPIC_DIVIDE], 3
+    mov     dword [rax + LAPIC_LVT_TIMER], APIC_SCHED_VECTOR
+    jmp     dispatch
+
+load_ap_tss:
+    lea     rsi, [rel gdt64_ptr + 2]
+    mov     rsi, [rsi]
+    lea     rdi, [r15 + sched_cpu.gdt]
+    mov     ecx, BSP_TSS_SELECTOR / 8
+    rep     movsq
+    lea     rax, [r15 + sched_cpu.tss]
+    mov     [r15 + sched_cpu.tss_ptr], rax
+    mov     word [rax + TSS_IO_MAP], TSS_SIZE
+    mov     word [rdi], TSS_SIZE - 1
+    mov     [rdi + 2], ax
+    shr     rax, 16
+    mov     [rdi + 4], al
+    mov     byte [rdi + 5], 0x89
+    mov     [rdi + 7], ah
+    shr     rax, 16
+    mov     [rdi + 8], rax
+    lea     rax, [r15 + sched_cpu.gdt]
+    mov     word [r15 + sched_cpu.gdtr], BSP_TSS_SELECTOR + 15
+    mov     [r15 + sched_cpu.gdtr + 2], rax
+    lgdt    [r15 + sched_cpu.gdtr]
+    mov     ax, BSP_TSS_SELECTOR
+    ltr     ax
+    ret
+
+; Fetch the local scheduler record. The PIT-only fixture uses record zero.
+get_cpu:
+    xor     edx, edx
+    mov     rax, [rel lapic_base]
+    test    rax, rax
+    jz      .record
+    mov     edx, [rax + APIC_REG_ID]
+    shr     edx, 24
+.record:
+    lea     r15, [rel cpus]
+    imul    eax, edx, sched_cpu_size
+    add     r15, rax
+    mov     [r15 + sched_cpu.apic_id], dl
+    ret
+
+; Entry stubs from the test IDT. A kernel-mode timer can only arrive in idle.
+scheduler_pit_irq:
+    test    byte [rsp + 8], 3
+    jnz     .user
+    push    rax
+    mov     al, PIC_EOI
+    out     PIC_MASTER_CMD, al
+    pop     rax
+    iretq
+.user:
+    push    0
+    push    TIMER_IRQ
+    jmp     save_user
+
+scheduler_console_irq:
+    test    byte [rsp + 8], 3
+    jz      console_input_irq
+    push    0
+    push    CONSOLE_IRQ
+    jmp     save_user
+
+scheduler_lapic_irq:
+    test    byte [rsp + 8], 3
+    jnz     .user
+    push    rax
+    mov     rax, [rel lapic_base]
+    mov     dword [rax + APIC_REG_EOI], 0
+    pop     rax
+    iretq
+.user:
+    push    0
+    push    APIC_SCHED_VECTOR
+    jmp     save_user
+
+scheduler_wake_irq:
+    test    byte [rsp + 8], 3
+    jnz     .user
+    push    rax
+    mov     rax, [rel lapic_base]
+    mov     dword [rax + APIC_REG_EOI], 0
+    pop     rax
+    iretq
+.user:
+    push    0
+    push    APIC_WAKE_VECTOR
+    jmp     save_user
+
+scheduler_spurious_irq:
+    test    byte [rsp + 8], 3
+    jz      .return
+    push    0
+    push    APIC_SPURIOUS_VECTOR
+    jmp     save_user
+.return:
+    iretq
+
+scheduler_syscall:
+    push    0
+    push    USER_SYSCALL_VECTOR
+scheduler_fault:                       ; Exception stubs supplied vector and error.
+save_user:
+    push    rax
+    push    rbx
+    push    rcx
+    push    rdx
+    push    rbp
+    push    rsi
+    push    rdi
+    push    r8
+    push    r9
+    push    r10
+    push    r11
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    cld
+    call    get_cpu
+    mov     rbx, [r15 + sched_cpu.current]
+    mov     [rbx + sched_thread.saved_rsp], rsp
+    mov     r12, rsp
+    and     rsp, -16
+    mov     eax, [r12 + SF_VECTOR]
+    cmp     eax, TIMER_IRQ
+    je      .pit
+    cmp     eax, APIC_SCHED_VECTOR
+    je      .lapic
+    cmp     eax, APIC_WAKE_VECTOR
+    je      .ipi
+    cmp     eax, CONSOLE_IRQ
+    je      .console
+    cmp     eax, APIC_SPURIOUS_VECTOR
+    je      .check_return
+    cmp     eax, USER_SYSCALL_VECTOR
+    je      .syscall
+    or      eax, 0x100
+    jmp     .exit
+.pit:
+    mov     al, PIC_EOI
+    out     PIC_MASTER_CMD, al
+    jmp     .tick
+.lapic:
+    mov     rax, [rel lapic_base]
+    mov     dword [rax + APIC_REG_EOI], 0
+.tick:
+    call    check_stack
+    jc      .bad_stack
+    call    lock_queue
+    cmp     byte [rbx + sched_thread.cancelled], 0
+    jne     .cancel_locked
+    cmp     r15, [rel host_cpu]
+    jne     .quantum_elapsed
+    cmp     qword [rel bsp_service], 0
+    je      .quantum_elapsed
+    call    timer_ns
+    cmp     rax, [r15 + sched_cpu.slice_end]
+    jae     .quantum_elapsed
+    call    unlock_queue
+    jmp     restore_user              ; Service timer fired within the quantum.
+.quantum_elapsed:
+    call    wake_sleepers
+    cmp     qword [rel ready_head], 0
+    je      .keep_running
+    inc     dword [rbx + sched_thread.preemptions]
+    jmp     .reschedule_locked
+.keep_running:
+    call    unlock_queue
+    jmp     resume_current
+.ipi:
+    mov     rax, [rel lapic_base]
+    mov     dword [rax + APIC_REG_EOI], 0
+    jmp     .check_return
+.console:
+    mov     al, PIC_EOI
+    out     PIC_MASTER_CMD, al
+.check_return:
+    call    check_stack
+    jc      .bad_stack
+    jmp     restore_user
+.syscall:
+    call    check_stack
+    jc      .bad_stack
+    mov     rax, [r12 + SF_RAX]
+    cmp     rax, USER_SYS_EXIT
+    je      .user_exit
+    cmp     rax, SCHED_SYS_YIELD
+    je      .yield
+    cmp     rax, SCHED_SYS_SLEEP
+    je      .sleep
+    cmp     rax, SCHED_SYS_WAIT
+    je      .wait_word
+    cmp     rax, SCHED_SYS_WAKE
+    je      .wake_word
+    cmp     rax, SCHED_SYS_JOIN
+    je      .join
+    cmp     rax, SCHED_SYS_CANCEL
+    je      .cancel
+    cmp     rax, SCHED_SYS_TIME
+    jne     .invalid
+    call    timer_ns
+    jmp     .return
+.invalid:
+    mov     rax, -1
+.return:
+    mov     [r12 + SF_RAX], rax
+    jmp     restore_user
+.yield:
+    mov     qword [r12 + SF_RAX], 0
+    jmp     .reschedule
+.sleep:
+    mov     rax, [r12 + SF_RDI]
+    mov     [rbx + sched_thread.wait_key], rax
+    mov     qword [r12 + SF_RAX], 0
+    call    lock_queue
+    inc     dword [rel sleeping_count]
+    mov     byte [rbx + sched_thread.wait_kind], SCHED_WAIT_SLEEP
+.block:
+    cmp     byte [rbx + sched_thread.cancelled], 0
+    je      .park_waiter
+    mov     rdi, rbx
+    call    unlink_waiter
+    jmp     .cancel_locked
+.park_waiter:
+    mov     dword [rbx + sched_thread.state], SCHED_BLOCKED
+    jmp     .reschedule_locked
+.wait_word:
+    call    lock_queue
+    call    work_word
+    jc      .invalid_locked
+    mov     eax, [r12 + SF_RSI]
+    cmp     [rsi + rdx], eax
+    jne     .changed
+    inc     qword [rcx + sched_process.wait_refs]
+    mov     [rbx + sched_thread.wait_key], rdx
+    mov     byte [rbx + sched_thread.wait_kind], SCHED_WAIT_WORD
+    mov     qword [r12 + SF_RAX], 0
+    jmp     .block
+.changed:
+    call    unlock_queue
+    mov     rax, -2
+    jmp     .return
+.wake_word:
+    call    lock_queue
+    call    work_word
+    jc      .invalid_locked
+    xor     r8d, r8d
+    mov     r9d, [rel thread_count]
+    mov     r10, [rel threads]
+.wake_next:
+    cmp     qword [r10 + sched_thread.process], rcx
+    jne     .advance
+    cmp     byte [r10 + sched_thread.wait_kind], SCHED_WAIT_WORD
+    jne     .advance
+    cmp     qword [r10 + sched_thread.wait_key], rdx
+    jne     .advance
+    mov     byte [r10 + sched_thread.wait_kind], 0
+    dec     qword [rcx + sched_process.wait_refs]
+    inc     r8d
+    mov     rdi, r10
+    call    enqueue
+.advance:
+    add     r10, sched_thread_size
+    dec     r9d
+    jnz     .wake_next
+    mov     [r12 + SF_RAX], r8
+    call    reserve_wake
+    call    unlock_queue
+    call    send_wake
+    jmp     restore_user
+.join:
+    call    lock_queue
+    call    sibling_lookup
+    jc      .invalid_locked
+    cmp     qword [rax + sched_thread.joiner], 0
+    jne     .invalid_locked
+    cmp     byte [rax + sched_thread.joined], 0
+    jne     .invalid_locked
+    cmp     dword [rax + sched_thread.state], SCHED_RECLAIMABLE
+    je      .collect
+    mov     rsi, rax
+.check_cycle:
+    cmp     byte [rsi + sched_thread.wait_kind], SCHED_WAIT_JOIN
+    jne     .register_join
+    mov     rsi, [rsi + sched_thread.wait_key]
+    cmp     rsi, rbx
+    je      .invalid_locked
+    jmp     .check_cycle
+.register_join:
+    mov     [rax + sched_thread.joiner], rbx
+    mov     [rbx + sched_thread.wait_key], rax
+    mov     byte [rbx + sched_thread.wait_kind], SCHED_WAIT_JOIN
+    jmp     .block
+.collect:
+    mov     byte [rax + sched_thread.joined], 1
+    mov     rax, [rax + sched_thread.status]
+    call    unlock_queue
+    jmp     .return
+.invalid_locked:
+    call    unlock_queue
+    jmp     .invalid
+.cancel:
+    call    lock_queue
+    call    sibling_lookup
+    jc      .invalid_locked
+    cmp     dword [rax + sched_thread.state], SCHED_RETIRING
+    jae     .invalid_locked
+    mov     byte [rax + sched_thread.cancelled], 1
+    cmp     dword [rax + sched_thread.state], SCHED_BLOCKED
+    jne     .cancel_sent
+    mov     rdi, rax
+    call    unlink_waiter
+    call    enqueue
+.cancel_sent:
+    mov     qword [r12 + SF_RAX], 0
+    call    reserve_wake
+    call    unlock_queue
+    call    send_wake
+    jmp     restore_user
+.user_exit:
+    mov     eax, [r12 + SF_RDI]
+    jmp     .exit
+.bad_stack:
+    mov     eax, 0x200
+.exit:
+    mov     [rbx + sched_thread.status], rax
+    call    lock_queue
+    cmp     byte [rbx + sched_thread.cancelled], 0
+    je      .retiring
+.cancel_locked:
+    mov     qword [rbx + sched_thread.status], SCHED_CANCELLED
+.retiring:
+    mov     dword [rbx + sched_thread.state], SCHED_RETIRING
+    jmp     .reschedule_locked
+.reschedule:
+    call    lock_queue
+.reschedule_locked:
+    lea     rdi, [rbx + sched_thread.segments]
+    call    save_segments
+    mov     rsp, [r15 + sched_cpu.stack_top]
+    mov     rax, [r15 + sched_cpu.tss_ptr]
+    mov     [rax + TSS_RSP0], rsp
+    mov     qword [r15 + sched_cpu.current], 0
+    cmp     dword [rbx + sched_thread.state], SCHED_RUNNING
+    jne     .blocked_or_retiring
+    mov     rdi, rbx
+    call    enqueue
+    jmp     dispatch_locked
+.blocked_or_retiring:
+    cmp     dword [rbx + sched_thread.state], SCHED_RETIRING
+    jne     dispatch_locked
+retire_locked:
+    lea     rax, [rel pml4_table]
+    mov     cr3, rax
+    mov     qword [rbx + sched_thread.saved_rsp], 0
+    mov     dword [rbx + sched_thread.state], SCHED_RECLAIMABLE
+    mov     rdi, [rbx + sched_thread.joiner]
+    test    rdi, rdi
+    jz      .retired
+    mov     qword [rbx + sched_thread.joiner], 0
+    mov     byte [rbx + sched_thread.joined], 1
+    mov     byte [rdi + sched_thread.wait_kind], 0
+    mov     rax, [rdi + sched_thread.saved_rsp]
+    mov     rdx, [rbx + sched_thread.status]
+    mov     [rax + SF_RAX], rdx
+    call    enqueue
+.retired:
+    dec     dword [rel living]
+    jmp     dispatch_locked
+
+dispatch:
+    call    lock_queue
+dispatch_locked:
+    cmp     byte [r15 + sched_cpu.idle], 0
+    je      .active
+    dec     dword [rel idle_count]
+    mov     byte [r15 + sched_cpu.idle], 0
+    mov     qword [r15 + sched_cpu.reserved], 0
+.active:
+    cmp     dword [rel living], 0
+    je      all_retired
+    call    wake_sleepers
+    mov     rbx, [rel ready_head]
+    test    rbx, rbx
+    jz      dispatch_idle
+    mov     rax, [rbx + sched_thread.next]
+    mov     [rel ready_head], rax
+    test    rax, rax
+    jnz     .claimed
+    mov     [rel ready_tail], rax
+.claimed:
+    cmp     byte [rbx + sched_thread.cancelled], 0
+    je      .switch
+    mov     qword [rbx + sched_thread.status], SCHED_CANCELLED
+    mov     dword [rbx + sched_thread.state], SCHED_RETIRING
+    jmp     retire_locked
+.switch:
+    mov     dword [rbx + sched_thread.state], SCHED_RUNNING
+    mov     [r15 + sched_cpu.current], rbx
+    movzx   ecx, byte [r15 + sched_cpu.apic_id]
+    bts     qword [rbx + sched_thread.cpu_mask], rcx
+    call    reserve_wake
+    call    unlock_queue
+    call    send_wake
+    lea     rdi, [rbx + sched_thread.segments]
+    call    load_segments
+    mov     rax, [rbx + sched_thread.stack_top]
+    mov     rdx, [r15 + sched_cpu.tss_ptr]
+    mov     [rdx + TSS_RSP0], rax
+    mov     rax, cr3
+    cmp     rax, [rbx + sched_thread.root]
+    je      resume_current
+    mov     rax, [rbx + sched_thread.root]
+    mov     cr3, rax
+resume_current:
+    cmp     r15, [rel host_cpu]
+    jne     .regular
+    cmp     qword [rel bsp_service], 0
+    je      .regular
+    call    timer_ns
+    add     rax, QUANTUM_NS
+    mov     [r15 + sched_cpu.slice_end], rax
+    jmp     restore_user
+.regular:
+    call    timer_arm
+restore_user:
+    call    bsp_checkpoint
+    mov     rsp, [rbx + sched_thread.saved_rsp]
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     r11
+    pop     r10
+    pop     r9
+    pop     r8
+    pop     rdi
+    pop     rsi
+    pop     rbp
+    pop     rdx
+    pop     rcx
+    pop     rbx
+    pop     rax
+    add     rsp, 16
+    iretq
+
+; CS and SS live in the IRET frame. Preserve selectors and the separately
+; cached FS/GS bases only on a context switch.
+save_segments:
+    mov     [rdi + sched_segments.ds], ds
+    mov     [rdi + sched_segments.es], es
+    mov     [rdi + sched_segments.fs], fs
+    mov     [rdi + sched_segments.gs], gs
+    mov     ecx, MSR_FS_BASE
+    rdmsr
+    mov     [rdi + sched_segments.fs_base], eax
+    mov     [rdi + sched_segments.fs_base + 4], edx
+    mov     ecx, MSR_GS_BASE
+    rdmsr
+    mov     [rdi + sched_segments.gs_base], eax
+    mov     [rdi + sched_segments.gs_base + 4], edx
+    ret
+
+load_segments:
+    mov     ds, [rdi + sched_segments.ds]
+    mov     es, [rdi + sched_segments.es]
+    mov     fs, [rdi + sched_segments.fs]
+    mov     gs, [rdi + sched_segments.gs]
+    mov     ecx, MSR_FS_BASE
+    mov     eax, [rdi + sched_segments.fs_base]
+    mov     edx, [rdi + sched_segments.fs_base + 4]
+    wrmsr
+    mov     ecx, MSR_GS_BASE
+    mov     eax, [rdi + sched_segments.gs_base]
+    mov     edx, [rdi + sched_segments.gs_base + 4]
+    wrmsr
+    ret
+
+dispatch_idle:
+    lea     rax, [rel pml4_table]
+    mov     cr3, rax
+    inc     qword [r15 + sched_cpu.epoch]
+    mov     byte [r15 + sched_cpu.idle], 1
+    inc     dword [rel idle_count]
+    mov     ecx, 10                   ; 50 ms lost-IPI fallback.
+    cmp     dword [rel sleeping_count], 0
+    je      .arm
+    mov     ecx, 1                    ; Check sleeping threads every quantum.
+.arm:
+    call    unlock_queue
+    cmp     r15, [rel host_cpu]
+    jne     .regular
+    cmp     qword [rel bsp_service], 0
+    je      .regular
+    imul    ecx, QUANTUM_NS
+    mov     r12d, ecx
+    call    timer_ns
+    add     rax, r12
+    mov     [r15 + sched_cpu.slice_end], rax
+    call    bsp_checkpoint
+    jmp     .halt
+.regular:
+    call    timer_arm_multiple
+.halt:
+    sti
+    hlt
+    cli
+    jmp     dispatch
+
+all_retired:
+    call    unlock_queue
+    cmp     r15, [rel host_cpu]
+    je      finish
+park_cpu:
+    cli
+.park:
+    hlt
+    jmp     .park
+
+; All entries are interrupt gates or scheduler-stack paths with IF clear.
+lock_queue:
+    lock bts dword [rel queue_lock], 0
+    jnc     .got
+.wait:
+    pause
+    test    byte [rel queue_lock], 1
+    jnz     .wait
+    jmp     lock_queue
+.got:
+    ret
+
+unlock_queue:
+    mov     dword [rel queue_lock], 0
+    ret
+
+; Fixture observation. edi = xAPIC ID. Return its last idle epoch in rax
+; and whether the target is currently idle in edx.
+scheduler_cpu_epoch:
+    imul    edi, sched_cpu_size
+    lea     rdx, [rel cpus]
+    add     rdx, rdi
+    call    lock_queue
+    mov     rax, [rdx + sched_cpu.epoch]
+    movzx   edx, byte [rdx + sched_cpu.idle]
+    jmp     unlock_queue
+
+; With the lock held, reserve an idle target for any remaining work.
+; Returns target and epoch in r13/r14, or a null target.
+reserve_wake:
+    xor     r13d, r13d
+    cmp     dword [rel idle_count], 0
+    je      .done
+    cmp     qword [rel ready_head], 0
+    je      .done
+    lea     rax, [rel cpus]
+    mov     ecx, APIC_ID_COUNT
+.next:
+    cmp     byte [rax + sched_cpu.idle], 0
+    je      .advance
+    cmp     qword [rax + sched_cpu.reserved], 0
+    jne     .advance
+    mov     r14, [rax + sched_cpu.epoch]
+    mov     [rax + sched_cpu.reserved], r14
+    mov     r13, rax
+    ret
+.advance:
+    add     rax, sched_cpu_size
+    dec     ecx
+    jnz     .next
+.done:
+    ret
+
+send_wake:
+    test    r13, r13
+    jz      .done
+    push    r12
+    mov     r12d, WAKE_SEND_ATTEMPTS
+.check:
+    call    lock_queue
+    cmp     [r13 + sched_cpu.reserved], r14
+    jne     .unlock
+    cmp     qword [rel ready_head], 0
+    je      .withdraw
+    call    unlock_queue
+    movzx   edi, byte [r13 + sched_cpu.apic_id]
+    mov     esi, APIC_WAKE_VECTOR
+    mov     rdx, [rel lapic_base]
+    ; The fixture's transport wrapper also observes the epoch and retry flag.
+    mov     rcx, r14
+    cmp     r12d, WAKE_SEND_ATTEMPTS
+    setb    r8b
+    call    apic_send_ipi
+    cmp     eax, APIC_IPI_NOT_SENT
+    jne     .sent
+    dec     r12d
+    jnz     .check
+    jmp     .sent
+.withdraw:
+    mov     qword [r13 + sched_cpu.reserved], 0
+.unlock:
+    call    unlock_queue
+.sent:
+    pop     r12
+.done:
+    ret
+
+; rdi = thread. This cutover runs with interrupts masked on one CPU.
+enqueue:
+    mov     dword [rdi + sched_thread.state], SCHED_READY
+    mov     qword [rdi + sched_thread.next], 0
+    mov     rax, [rel ready_tail]
+    mov     [rel ready_tail], rdi
+    test    rax, rax
+    jz      .first
+    mov     [rax + sched_thread.next], rdi
+    ret
+.first:
+    mov     [rel ready_head], rdi
+    ret
+
+wake_sleepers:
+    cmp     dword [rel sleeping_count], 0
+    je      .done
+    push    r13
+    push    r14
+    sub     rsp, 8
+    call    timer_ns
+    mov     rdx, rax
+    mov     r13, [rel threads]
+    mov     r14d, [rel thread_count]
+.next:
+    cmp     byte [r13 + sched_thread.wait_kind], SCHED_WAIT_SLEEP
+    jne     .advance
+    cmp     rdx, [r13 + sched_thread.wait_key]
+    jb      .advance
+    dec     dword [rel sleeping_count]
+    mov     byte [r13 + sched_thread.wait_kind], 0
+    mov     rdi, r13
+    call    enqueue
+.advance:
+    add     r13, sched_thread_size
+    dec     r14d
+    jnz     .next
+    add     rsp, 8
+    pop     r14
+    pop     r13
+.done:
+    ret
+
+check_stack:
+    mov     rax, [r12 + SF_RSP]
+    cmp     rax, [rbx + sched_thread.stack_base]
+    jb      .bad
+    cmp     rax, [rbx + sched_thread.stack_limit]
+    ja      .bad
+    clc
+    ret
+.bad:
+    stc
+    ret
+
+; With the queue lock held, resolve an aligned word without touching a user VA.
+; rcx = owner, rsi = identity-mapped physical page, rdx = aligned byte offset.
+work_word:
+    mov     rcx, [rbx + sched_thread.process]
+    test    rcx, rcx
+    jz      .bad
+    cmp     byte [rcx + sched_process.closing], 0
+    jne     .bad
+    mov     rsi, [rcx + sched_process.work_page]
+    test    rsi, rsi
+    jz      .bad
+    mov     rdx, [r12 + SF_RDI]
+    cmp     rdx, PAGE_SIZE - 4
+    ja      .bad
+    test    dl, 3
+    jnz     .bad
+    clc
+    ret
+.bad:
+    stc
+    ret
+
+; Resolve a join/cancel handle in the caller's process under the queue lock.
+sibling_lookup:
+    mov     rcx, [rbx + sched_thread.process]
+    test    rcx, rcx
+    jz      .bad
+    mov     rdx, [r12 + SF_RDI]
+    mov     rax, [rel threads]
+    mov     esi, [rel thread_count]
+.find:
+    cmp     [rax + sched_thread.id], rdx
+    jne     .next
+    cmp     [rax + sched_thread.process], rcx
+    je      .found
+.next:
+    add     rax, sched_thread_size
+    dec     esi
+    jnz     .find
+    jmp     .bad
+.found:
+    cmp     rax, rbx
+    je      .bad
+    clc
+    ret
+.bad:
+    stc
+    ret
+
+; Cancel a fully parked thread's wait while holding the queue lock.
+unlink_waiter:
+    mov     al, [rdi + sched_thread.wait_kind]
+    mov     byte [rdi + sched_thread.wait_kind], 0
+    cmp     al, SCHED_WAIT_SLEEP
+    je      .sleep
+    cmp     al, SCHED_WAIT_JOIN
+    je      .join
+    mov     rax, [rdi + sched_thread.process]
+    dec     qword [rax + sched_process.wait_refs]
+    ret
+.sleep:
+    dec     dword [rel sleeping_count]
+    ret
+.join:
+    mov     rax, [rdi + sched_thread.wait_key]
+    mov     qword [rax + sched_thread.joiner], 0
+    ret
+
+; Calibrate the APIC countdown against one PIT-measured quantum.
+timer_setup:
+    push    rbx
+    mov     eax, 1
+    cpuid
+    test    edx, 1 << 9
+    jz      .pit
+    mov     ecx, 0x1b
+    rdmsr
+    test    eax, 1 << 11               ; APIC enabled
+    jz      .pit
+    test    eax, 1 << 10               ; x2APIC uses a different transport.
+    jnz     .pit
+    shl     rdx, 32
+    or      rax, rdx
+    and     rax, -4096
+    mov     rbx, rax
+    or      dword [rbx + APIC_REG_SVR], 0x100 | APIC_SPURIOUS_VECTOR
+    mov     dword [rbx + LAPIC_DIVIDE], 3
+    mov     dword [rbx + LAPIC_LVT_TIMER], LAPIC_MASKED | APIC_SCHED_VECTOR
+    mov     dword [rbx + LAPIC_INITIAL], -1
+    mov     edi, QUANTUM_US
+    call    pit_delay_us
+    mov     eax, [rbx + LAPIC_CURRENT]
+    not     eax
+    mov     dword [rbx + LAPIC_INITIAL], 0
+%ifdef TEST_ZERO_LAPIC_TICKS
+    xor     eax, eax
+%endif
+    test    eax, eax
+    jz      .pit
+    mov     [rel quantum_ticks], eax
+    mov     [rel lapic_base], rbx
+    mov     dword [rbx + LAPIC_LVT_TIMER], APIC_SCHED_VECTOR
+    pop     rbx
+    ret
+.pit:
+    mov     edi, 1
+    mov     esi, 1
+    call    net_timer
+    pop     rbx
+    ret
+
+timer_arm:
+    mov     ecx, 1
+timer_arm_multiple:
+    mov     rax, [rel lapic_base]
+    test    rax, rax
+    jz      .done
+    mov     edx, [rel quantum_ticks]
+    imul    edx, ecx
+    mov     [rax + LAPIC_INITIAL], edx
+.done:
+    ret
+
+; Only the BSP services this deadline. No ready-queue lock spans the callback.
+; The LAPIC's next event is the earlier of the quantum and service deadline.
+bsp_checkpoint:
+    cmp     r15, [rel host_cpu]
+    jne     .done
+    cmp     qword [rel bsp_service], 0
+    je      .done
+    push    r14
+    call    timer_ns
+    cmp     rax, [rel service_deadline]
+    jb      .arm
+    mov     r14, rax
+    mov     rdi, rax
+    call    [rel bsp_service]
+    add     rax, r14
+    mov     [rel service_deadline], rax
+    call    timer_ns
+.arm:
+    mov     rcx, [rel lapic_base]
+    test    rcx, rcx
+    jz      .restore
+    mov     rdx, [r15 + sched_cpu.slice_end]
+    cmp     rdx, [rel service_deadline]
+    cmova   rdx, [rel service_deadline]
+    sub     rdx, rax
+    jbe     .soon
+    mov     eax, [rel quantum_ticks]
+    imul    rax, rdx
+    add     rax, QUANTUM_NS - 1
+    xor     edx, edx
+    mov     esi, QUANTUM_NS
+    div     rsi
+    jmp     .program
+.soon:
+    mov     eax, 1
+.program:
+    mov     [rcx + LAPIC_INITIAL], eax
+.restore:
+    pop     r14
+.done:
+    ret
+
+finish:
+    mov     rax, [rel lapic_base]
+    test    rax, rax
+    jz      .pit
+    mov     dword [rax + LAPIC_LVT_TIMER], LAPIC_MASKED | APIC_SCHED_VECTOR
+    mov     dword [rax + LAPIC_INITIAL], 0
+    jmp     .restore
+.pit:
+    xor     edi, edi
+    call    net_timer
+.restore:
+    lea     rdi, [rel host_segments]
+    call    load_segments
+    mov     rsp, [rel host_rsp]
+    mov     rax, [rel host_rsp0]
+    mov     [rel bsp_tss + TSS_RSP0], rax
+    mov     rax, [rel host_cr0]
+    mov     cr0, rax
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbx
+    xor     eax, eax
+    cmp     qword [rel lapic_base], 0
+    setne   al
+    ret
+
+section .bss
+alignb 16
+dispatch_stack: resb 4096
+dispatch_stack_top:
+host_rsp:       resq 1
+host_rsp0:      resq 1
+host_segments:  resb sched_segments_size
+host_cr0:       resq 1
+service_deadline: resq 1
+bsp_service:    resq 1
+threads:        resq 1
+ready_head:     resq 1
+ready_tail:     resq 1
+host_cpu:       resq 1
+lapic_base:     resq 1
+cpus:           resb APIC_ID_COUNT * sched_cpu_size
+quantum_ticks:  resd 1
+thread_count:   resd 1
+living:         resd 1
+queue_lock:     resd 1
+idle_count:     resd 1
+sleeping_count: resd 1
+scheduler_started: resb 1

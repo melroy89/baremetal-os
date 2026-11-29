@@ -15,7 +15,7 @@ RAM     ?= 64M
 SMP     ?= 1
 INITRAMFS ?=
 
-.PHONY: all os os-check os-run os-iso hello hexdump mandelbrot clean test-mandelbrot \
+.PHONY: all os os-check os-run os-iso hello hexdump mandelbrot clean test-mandelbrot test-scheduler \
 	test test-boot test-pages test-smp test-ramfs test-ata test-gpt test-fat32 test-storage \
 	test-network test-network-e1000 test-network-virtio test-network-dhcp-e1000 \
 	test-network-dhcp-virtio test-ext2 test-ext2-extended \
@@ -59,7 +59,41 @@ os-check: $(KERNEL)
 	readelf -l $(KERNEL)
 
 # Start the longer suites first when running with parallel make.
-test: os-check test-ext2 test-storage test-network test-console-and-storage test-acpi-power test-boot test-pages test-smp test-ramfs test-user test-hexdump test-tftp test-mandelbrot
+test: os-check test-ext2 test-storage test-network test-console-and-storage test-acpi-power test-boot test-pages test-smp test-ramfs test-user test-hexdump test-tftp test-mandelbrot test-scheduler
+
+$(BUILD)/scheduler-boot.o: src/boot.asm src/os_constants.inc src/user_abi.inc | $(BUILD)
+	$(NASM) -f elf64 -Isrc/ -DSCHEDULER_FIXTURE $< -o $@
+
+$(BUILD)/scheduler-smp.o: src/smp.asm src/os_constants.inc | $(BUILD)
+	$(NASM) -f elf64 -Isrc/ -DSCHEDULER_FIXTURE $< -o $@
+
+$(BUILD)/scheduler.o: src/scheduler.inc src/user_abi.inc
+
+$(BUILD)/scheduler-pit.o: src/scheduler.asm src/scheduler.inc src/os_constants.inc src/user_abi.inc | $(BUILD)
+	$(NASM) -f elf64 -Isrc/ -DTEST_ZERO_LAPIC_TICKS $< -o $@
+
+$(BUILD)/scheduler-program.bin: tests/scheduler_program.asm src/scheduler.inc src/os_constants.inc src/user_abi.inc | $(BUILD)
+	$(NASM) -f bin -Isrc/ $< -o $@
+
+$(BUILD)/scheduler-fixture.o: tests/scheduler_fixture.asm src/scheduler.inc src/os_constants.inc src/user_abi.inc $(BUILD)/scheduler-program.bin
+	$(NASM) -f elf64 -Isrc/ -I$(BUILD)/ $< -o $@
+
+$(BUILD)/scheduler-ap-reject-fixture.o: tests/scheduler_fixture.asm src/scheduler.inc src/os_constants.inc src/user_abi.inc $(BUILD)/scheduler-program.bin
+	$(NASM) -f elf64 -Isrc/ -I$(BUILD)/ -DTEST_REJECT_AP_SETUP $< -o $@
+
+SCHEDULER_FIXTURES := $(addprefix $(BUILD)/,scheduler-fixture.elf scheduler-pit-fixture.elf scheduler-ap-reject-fixture.elf)
+$(BUILD)/scheduler-fixture.elf64: $(BUILD)/scheduler.o $(BUILD)/scheduler-fixture.o
+$(BUILD)/scheduler-pit-fixture.elf64: $(BUILD)/scheduler-pit.o $(BUILD)/scheduler-fixture.o
+$(BUILD)/scheduler-ap-reject-fixture.elf64: $(BUILD)/scheduler.o $(BUILD)/scheduler-ap-reject-fixture.o
+$(SCHEDULER_FIXTURES:.elf=.elf64): $(filter-out $(BUILD)/boot.o $(BUILD)/smp.o,$(OBJECTS)) $(BUILD)/scheduler-boot.o $(BUILD)/scheduler-smp.o src/linker.ld
+	$(LD) -m elf_x86_64 -T src/linker.ld -z max-page-size=0x1000 -z noexecstack \
+		--wrap=apic_send_ipi --wrap=user_cpu_prepare $(filter %.o,$^) -o $@
+
+$(SCHEDULER_FIXTURES): %.elf: %.elf64
+	$(OBJCOPY) --strip-all -O elf32-i386 $< $@
+
+test-scheduler: $(SCHEDULER_FIXTURES)
+	bash tests/scheduler_boot.sh "$(QEMU)" $(foreach fixture,$^,"$(fixture)")
 
 hello: $(BUILD)/hello.tar
 

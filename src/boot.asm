@@ -15,6 +15,11 @@ extern smp_ping_drain_irq
 extern smp_crc_irq
 extern write_hex64_raw
 extern user_syscall, user_fault, user_worker_irq, user_ap_irq_return
+%ifdef SCHEDULER_FIXTURE
+extern scheduler_fixture_main, scheduler_syscall, scheduler_fault
+extern scheduler_pit_irq, scheduler_lapic_irq, scheduler_wake_irq
+extern scheduler_spurious_irq, scheduler_console_irq
+%endif
 
 global _start
 global gdt64_ptr
@@ -159,7 +164,11 @@ long_mode_start:
     call    tss_setup
 
     ; Enter the kernel with interrupts masked.
+%ifdef SCHEDULER_FIXTURE
+    call    scheduler_fixture_main
+%else
     call    kernel_main
+%endif
 
 .halt_forever:
     cli
@@ -194,6 +203,10 @@ idt_setup_and_load:
     jmp     .fill
 .load:
     mov     byte [rel idt64 + USER_SYSCALL_VECTOR * 16 + 5], 0xEE ; DPL=3 interrupt gate
+%ifdef SCHEDULER_FIXTURE
+    ; Allow a test program to enter the IRQ1 return path at a precise RIP.
+    mov     byte [rel idt64 + (PIC_MASTER_VECTOR + 1) * 16 + 5], 0xEE
+%endif
     lidt    [rel idt64_ptr]
     ret
 
@@ -228,7 +241,11 @@ pic_irq15:
 
 ; A spurious local APIC interrupt does not require an EOI.
 apic_spurious_irq:
+%ifdef SCHEDULER_FIXTURE
+    jmp     scheduler_spurious_irq
+%else
     jmp     user_ap_irq_return
+%endif
 
 ; Common CPU exception reporter (prints vector + RIP + error code to COM1 & halts)
 isr_common:
@@ -236,13 +253,17 @@ isr_common:
     cld
     test    byte [rsp + 24], 3
     jz      .panic
-    mov     edi, [rsp]
-    cmp     edi, 2                      ; NMI
+    cmp     dword [rsp], 2              ; NMI
     je      .panic
-    cmp     edi, 8                      ; Double fault
+    cmp     dword [rsp], 8              ; Double fault
     je      .panic
-    cmp     edi, 18                     ; Machine check
+    cmp     dword [rsp], 18             ; Machine check
+%ifdef SCHEDULER_FIXTURE
+    jne     scheduler_fault
+%else
+    mov     edi, [rsp]                  ; MOV preserves the comparison flags.
     jne     user_fault
+%endif
 .panic:
     mov     r12, [rsp + 0]              ; vec
     mov     r13, [rsp + 8]              ; err
@@ -352,9 +373,17 @@ isr_stub_table:
     dq isr_stub_%+i
 %assign i i+1
 %endrep
+%ifdef SCHEDULER_FIXTURE
+    dq scheduler_pit_irq
+%else
     dq net_timer_irq
+%endif
 %rep 7
+%ifdef SCHEDULER_FIXTURE
+    dq scheduler_console_irq
+%else
     dq console_input_irq
+%endif
 %endrep
     dq 0, acpi_power_irq, net_irq_handler, net_irq_handler
     times PIC_SLAVE_VECTOR + 7 - ($ - isr_stub_table) / 8 dq 0
@@ -367,8 +396,17 @@ isr_stub_table:
     dq smp_crc_irq
     times APIC_USER_VECTOR - ($ - isr_stub_table) / 8 dq 0
     dq user_worker_irq
+%ifdef SCHEDULER_FIXTURE
+    times APIC_SCHED_VECTOR - ($ - isr_stub_table) / 8 dq 0
+    dq scheduler_lapic_irq
+    dq scheduler_wake_irq
+%endif
     times USER_SYSCALL_VECTOR - ($ - isr_stub_table) / 8 dq 0
+%ifdef SCHEDULER_FIXTURE
+    dq scheduler_syscall
+%else
     dq user_syscall
+%endif
     times APIC_SPURIOUS_VECTOR - ($ - isr_stub_table) / 8 dq 0
     dq apic_spurious_irq
 IDT_ENTRIES equ ($ - isr_stub_table) / 8

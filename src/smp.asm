@@ -47,6 +47,9 @@ global smp_ping_drain_irq
 global smp_crc32
 global smp_crc_irq
 global g_smp_apic_base, bsp_apic_id, ap_started
+%ifdef SCHEDULER_FIXTURE
+extern scheduler_ap_entry
+%endif
 
 ; rdi = Multiboot info.
 smp_init:
@@ -709,6 +712,9 @@ ap_entry64:
 .online:
     lock inc dword [rel g_smp_online_cpus]
 
+%ifdef SCHEDULER_FIXTURE
+    jmp     scheduler_ap_entry
+%endif
 .ap_idle:
     cli
     ; The APIC ID is part of the expected state, so a delayed claim

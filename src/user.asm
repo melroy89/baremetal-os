@@ -36,6 +36,7 @@ extern gdt64_ptr, ap_started, bsp_apic_id, g_smp_apic_base, apic_send_ipi
 
 section .text
 global launch_program_path, user_syscall, user_fault, user_timer_irq
+global user_cpu_prepare, user_address_space_init
 
 ; A literal path wins over argument syntax, including a filename with spaces.
 launch_program_path:
@@ -299,23 +300,14 @@ user_enter:
     mov     [rel saved_kernel_rsp], rsp
     mov     [rel bsp_tss + TSS_RSP0], rsp
 
-    mov     rax, [rel pml4_table]
-    mov     [rel user_pml4], rax
-    lea     rax, [rel user_pdpt]
-    or      eax, PTE_PRESENT | PTE_WRITE | PTE_USER
-    mov     [rel user_pml4 + USER_PML4_SLOT * 8], rax
-    lea     rax, [rel user_pd]
-    or      eax, PTE_PRESENT | PTE_WRITE | PTE_USER
-    mov     [rel user_pdpt], rax
-    lea     rax, [rel user_pt]
-    or      eax, PTE_PRESENT | PTE_WRITE | PTE_USER
-    mov     [rel user_pd], rax
-    or      edi, PTE_PRESENT | PTE_USER
-    mov     [rel user_pt], rdi
+    mov     r8, rsi
+    mov     rsi, rdi
+    lea     rdi, [rel user_pml4]
+    call    user_address_space_init
     ; The intervening page stays unmapped as a stack guard.
-    or      esi, PTE_PRESENT | PTE_WRITE | PTE_USER
-    bts     rsi, 63                     ; NX
-    mov     [rel user_pt + 2 * 8], rsi
+    or      r8d, PTE_PRESENT | PTE_WRITE | PTE_USER
+    bts     r8, 63                      ; NX
+    mov     [rel user_pt + 2 * 8], r8
     lea     rax, [rel user_pml4]
     mov     cr3, rax
 
@@ -348,6 +340,21 @@ user_enter:
     xor     r14d, r14d
     xor     r15d, r15d
     iretq
+
+; rdi = four contiguous table pages starting with the inactive PML4.
+; rsi = page-aligned image address. The caller installs stack/work mappings.
+user_address_space_init:
+    mov     rax, [rel pml4_table]
+    mov     [rdi], rax
+    lea     rax, [rdi + PAGE_SIZE + PTE_PRESENT + PTE_WRITE + PTE_USER]
+    mov     [rdi + USER_PML4_SLOT * 8], rax
+    lea     rax, [rdi + 2 * PAGE_SIZE + PTE_PRESENT + PTE_WRITE + PTE_USER]
+    mov     [rdi + PAGE_SIZE], rax
+    lea     rax, [rdi + 3 * PAGE_SIZE + PTE_PRESENT + PTE_WRITE + PTE_USER]
+    mov     [rdi + 2 * PAGE_SIZE], rax
+    lea     rax, [rsi + PTE_PRESENT + PTE_USER]
+    mov     [rdi + 3 * PAGE_SIZE], rax
+    ret
 
 ; Called by the exception handler with edi = vector and a ring-3 frame.
 user_fault:
