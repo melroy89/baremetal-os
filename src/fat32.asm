@@ -4,6 +4,7 @@ default rel
 
 %include "os_constants.inc"
 %include "volume.inc"
+%include "fat32_cursor.inc"
 
 %define FAT_MIN_CLUSTERS 65525
 %define FAT_LINK_MASK    0x0FFFFFFF
@@ -19,6 +20,7 @@ extern console_cancel_commit, console_write_interruptible
 extern block_read
 extern vfs_dir_busy, path_not_directory
 extern block_write
+extern jobs_invalidate_file
 extern block_flush
 extern console_write
 extern console_write_cstr
@@ -36,7 +38,7 @@ global fat_write
 global fat_touch
 global fat_mkdir
 global fat_copy_open, fat_copy_chunk, fat_copy_write
-global fat_range_open, fat_range_seek, fat_range_close
+global fat_range_open, fat_range_seek, fat_range_read, fat_range_close
 global fat_rm
 global fat_find_dir
 global fat_validate_root
@@ -188,7 +190,10 @@ fat_finish:
     jnz     .done
 .clear:
     mov     byte [rbp + mount_volume.mounted], 0
+    mov     r8, rbp
+    xor     r9d, r9d
     xor     eax, eax
+    jmp     jobs_invalidate_file
 .done:
     ret
 
@@ -679,6 +684,7 @@ set_link:
 ; edi = sector in the first FAT. Read the corresponding sector in each copy.
 read_fat_pair:
     push    rbx
+    mov     dword [rel cached_fat_lba], -1
     mov     ebx, edi
     lea     rsi, [rel fat_sector_pair]
     call    read_sector_into
@@ -712,6 +718,7 @@ read_sector_into:
 write_sector:
     lea     rsi, [rel sector_buffer]
 write_sector_from:
+    mov     dword [rel cached_fat_lba], -1
     call    console_cancel_check
     test    rax, rax
     jnz     .done
@@ -1060,6 +1067,10 @@ fat_publish_store:
     test    rax, rax
     jnz     .done
 .publish:
+    call    fat_slot_key
+    mov     r8, rbp
+    mov     r9, rcx
+    call    jobs_invalidate_file
     mov     rdi, [rel slot_lba]
     call    write_sector
     test    rax, rax
@@ -1213,6 +1224,10 @@ fat_rm:
     lea     rbx, [rel sector_buffer]
     mov     eax, [rel slot_offset]
     mov     byte [rbx + rax], 0xE5
+    call    fat_slot_key
+    mov     r8, rbp
+    mov     r9, rcx
+    call    jobs_invalidate_file
     mov     rdi, [rel slot_lba]
     call    write_sector
     test    rax, rax
@@ -1433,12 +1448,16 @@ cached_fat_link:
     shr     r12d, 7
     add     r12d, [rbp + mount_volume.reserved_sectors]
     cmp     r12d, [rel cached_fat_lba]
+    jne     .load
+    cmp     rbp, [rel cached_fat_volume]
     je      .cached
+.load:
     mov     edi, r12d
     call    read_fat_pair
     test    rax, rax
     jnz     .done
     mov     [rel cached_fat_lba], r12d
+    mov     [rel cached_fat_volume], rbp
 .cached:
     xor     eax, eax
     and     ebx, 127
@@ -1796,6 +1815,7 @@ alignb 8
 copy_volume:          resq 1
 copy_entry_lba:       resq 1
 copy_next_sector:     resq 1
+cached_fat_volume:    resq 1
 copy_entry_offset:    resd 1
 copy_cluster:         resd 1
 copy_sectors_left:    resd 1

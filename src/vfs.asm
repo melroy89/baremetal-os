@@ -5,8 +5,8 @@ default rel
 %include "os_constants.inc"
 %include "volume.inc"
 %include "user_abi.inc"
+%include "fat32_cursor.inc"
 
-%define RAM_MOUNT 1
 %define PATH_DEPTH 32
 %define PATH_REMOVE 3
 %define PATH_NOFOLLOW 4

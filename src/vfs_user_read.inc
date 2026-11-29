@@ -1,7 +1,9 @@
-; The foreground app owns a single read cursor until it returns to the shell.
+; The foreground app owns the synchronous reader. Scheduled FAT handles
+; keep their own cursor between BSP requests.
 section .text
 global user_file_open_at, user_file_read, user_file_close
 global user_file_absolute_path, user_file_cwd
+global user_file_open_with_cursor, user_file_detach, user_fat_read
 
 ; rdi = LINE_BUF_SIZE bytes of job storage.
 user_file_cwd:
@@ -35,13 +37,20 @@ user_file_absolute_path:
     ret
 
 ; rdi = kernel path string, rsi = offset. Return a handle or a negative error.
+; On success, rdx = volume, rcx = file identity within that volume.
 user_file_open_at:
+    lea     rdx, [rel legacy_fat_handle]
+; rdx = empty user_fat_handle, used only if the file is on FAT32.
+user_file_open_with_cursor:
     cmp     qword [rel user_read_volume], 0
     jne     .busy
     push    rbp
     push    rbx
     push    r12
+    push    r13
+    sub     rsp, 8
     mov     rbx, rsi
+    mov     r13, rdx
     call    console_cancel_check
     test    rax, rax
     jnz     .error
@@ -59,8 +68,10 @@ user_file_open_at:
     test    rax, rax
     jz      .error
     mov     [rel user_read_ram], rax
+    mov     rcx, rax
     jmp     .bounds
 .disk:
+    mov     rdx, r13
     call    disk_range_open
     test    rax, rax
     jnz     .error
@@ -68,31 +79,45 @@ user_file_open_at:
     cmp     rbx, rdx
     ja      .past_eof
     mov     r12, rdx
-    je      .opened
+    mov     [rel user_read_object], rcx
     cmp     rbp, RAM_MOUNT
     je      .opened
     cmp     byte [rbp + mount_volume.type], FS_EXT2
     je      .opened
+    mov     [r13 + user_fat_handle.offset], rbx
+    mov     [r13 + user_fat_handle.size], r12
+    mov     byte [r13 + user_fat_handle.cached], 0
+    cmp     rbx, r12
+    je      .opened
     mov     rdi, rbx
     shr     rdi, 9
+    mov     rsi, r13
     call    fat_range_seek
     test    rax, rax
     jz      .opened
-    call    fat_range_close
-    jmp     .error
+    jmp     .close_error
 .opened:
     mov     [rel user_read_size], r12
     mov     [rel user_read_offset], rbx
-    mov     byte [rel user_read_fat_cached], 0
+    mov     [rel user_read_fat], r13
     mov     [rel user_read_volume], rbp
+    mov     rdx, rbp
+    mov     rcx, [rel user_read_object]
     mov     eax, USER_FILE_HANDLE
     jmp     .done
 .past_eof:
+    mov     rdi, r13
+    call    fat_range_close
     mov     rax, USER_OFFSET_ERROR
     jmp     .done
+.close_error:
+    mov     rdi, r13
+    call    fat_range_close
 .error:
     mov     rax, -1
 .done:
+    add     rsp, 8
+    pop     r13
     pop     r12
     pop     rbx
     pop     rbp
@@ -104,14 +129,26 @@ user_file_open_at:
 ; rdi = kernel output buffer, esi = count (at most USER_READ_MAX).
 ; Return bytes read or a negative error. An I/O error discards the cursor.
 user_file_read:
-    cmp     qword [rel user_read_volume], 0
+    mov     rax, [rel user_read_volume]
+    test    rax, rax
     je      .closed
+    cmp     rax, RAM_MOUNT
+    je      .simple
+    cmp     byte [rax + mount_volume.type], FS_EXT2
+    je      .simple
+    mov     rdx, [rel user_read_fat]
+    sub     rsp, 8
+    call    user_fat_read
+    add     rsp, 8
+    test    rax, rax
+    jns     .fat_done
+    mov     qword [rel user_read_volume], 0
+.fat_done:
+    ret
+.simple:
     push    rbx
-    push    r12
-    push    r13
     push    r14
     sub     rsp, 8
-    mov     r12, rdi
     mov     r14, [rel user_read_offset]
     mov     rbx, [rel user_read_size]
     sub     rbx, r14
@@ -126,8 +163,6 @@ user_file_read:
     mov     rax, [rel user_read_volume]
     cmp     rax, RAM_MOUNT
     je      .ram
-    cmp     byte [rax + mount_volume.type], FS_EXT2
-    jne     .fat
     mov     rsi, r14
     mov     edx, ebx
     call    ext_read_at
@@ -139,38 +174,6 @@ user_file_read:
     add     rsi, r14
     mov     ecx, ebx
     rep     movsb
-    jmp     .complete
-.fat:
-    mov     r13d, ebx
-.sector:
-    cmp     byte [rel user_read_fat_cached], 0
-    jne     .cached
-    call    console_cancel_check
-    test    rax, rax
-    jnz     .error
-    lea     rdi, [rel user_read_fat_sector]
-    call    fat_copy_chunk
-    test    rax, rax
-    jnz     .error
-    mov     byte [rel user_read_fat_cached], 1
-.cached:
-    mov     edx, r14d
-    and     edx, BLOCK_SIZE - 1
-    mov     ecx, BLOCK_SIZE
-    sub     ecx, edx
-    cmp     ecx, r13d
-    cmova   ecx, r13d
-    lea     rsi, [rel user_read_fat_sector]
-    add     rsi, rdx
-    mov     rdi, r12
-    add     r14, rcx
-    sub     r13d, ecx
-    rep     movsb
-    mov     r12, rdi
-    test    r14d, BLOCK_SIZE - 1
-    setnz   byte [rel user_read_fat_cached]
-    test    r13d, r13d
-    jnz     .sector
 .complete:
     add     [rel user_read_offset], rbx
     mov     rax, rbx
@@ -181,12 +184,78 @@ user_file_read:
 .done:
     add     rsp, 8
     pop     r14
-    pop     r13
-    pop     r12
     pop     rbx
     ret
 .closed:
     mov     rax, -1
+    ret
+
+; rdi = kernel buffer, esi = requested bytes, rdx = live user_fat_handle.
+user_fat_read:
+    push    rbx
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    mov     r12, rdi
+    mov     r15, rdx
+    mov     r14, [r15 + user_fat_handle.offset]
+    mov     rbx, [r15 + user_fat_handle.size]
+    sub     rbx, r14
+    mov     esi, esi
+    cmp     rbx, rsi
+    cmova   rbx, rsi
+    test    rbx, rbx
+    jz      .complete
+    call    console_cancel_check
+    test    rax, rax
+    jnz     .error
+    mov     r13d, ebx
+.sector:
+    cmp     byte [r15 + user_fat_handle.cached], 0
+    jne     .cached
+    lea     rdi, [r15 + user_fat_handle.sector]
+    mov     rsi, r15
+    call    fat_range_read
+    test    rax, rax
+    jnz     .error
+.cached:
+    mov     edx, r14d
+    and     edx, BLOCK_SIZE - 1
+    mov     ecx, BLOCK_SIZE
+    sub     ecx, edx
+    cmp     ecx, r13d
+    cmova   ecx, r13d
+    lea     rsi, [r15 + user_fat_handle.sector]
+    add     rsi, rdx
+    mov     rdi, r12
+    add     r14, rcx
+    sub     r13d, ecx
+    rep     movsb
+    mov     r12, rdi
+    test    r14d, BLOCK_SIZE - 1
+    setnz   byte [r15 + user_fat_handle.cached]
+    test    r13d, r13d
+    jnz     .sector
+.complete:
+    mov     [r15 + user_fat_handle.offset], r14
+    mov     rax, rbx
+    jmp     .done
+.error:
+    mov     rdi, r15
+    call    fat_range_close
+    mov     rax, -1
+.done:
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+; Release the synchronous reader after a scheduled OPEN. A FAT handle
+; remains live in the job until CLOSE, an I/O error, or job teardown.
+user_file_detach:
+    mov     qword [rel user_read_volume], 0
     ret
 
 user_file_close:
@@ -199,15 +268,18 @@ user_file_close:
     cmp     rdx, RAM_MOUNT
     je      .done
     cmp     byte [rdx + mount_volume.type], FS_EXT2
-    jne     fat_range_close
+    je      .done
+    mov     rdi, [rel user_read_fat]
+    jmp     fat_range_close
 .done:
     ret
 
 section .bss
 alignb 8
 user_read_volume:     resq 1
+user_read_object:     resq 1
 user_read_offset:     resq 1
 user_read_size:       resq 1
 user_read_ram:        resq 1
-user_read_fat_cached: resb 1
-user_read_fat_sector: resb BLOCK_SIZE
+user_read_fat:        resq 1
+legacy_fat_handle:    resb user_fat_handle_size

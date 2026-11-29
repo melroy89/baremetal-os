@@ -5,6 +5,7 @@ default rel
 %include "os_constants.inc"
 %include "user_abi.inc"
 %include "scheduler.inc"
+%include "fat32_cursor.inc"
 
 %define JOB_LIMIT            8
 %define JOB_STACK_BYTES      (2 * PAGE_SIZE)
@@ -19,6 +20,9 @@ struc job
     .root:      resq 1
     .pages:     resq JOB_PAGE_COUNT      ; Image, work page, and guarded stacks.
     .file_offset: resq 1
+    .file_volume: resq 1
+    .file_object: resq 1
+    .fat_handle: resb user_fat_handle_size
     .output_len: resd 1
     .frame_shape: resd 1
     .foreground: resb 1
@@ -35,10 +39,12 @@ extern scheduler_bsp_idle
 extern scheduler_bsp_service
 extern scheduler_submit, scheduler_cancel_process, scheduler_init_frame
 extern scheduler_service_io
+extern scheduler_refill_output_locked
 extern scheduler_lock, scheduler_unlock
 extern scheduler_parallelism
 extern user_cpu_prepare, user_address_space_init, user_stack_args
 extern user_file_open_at, user_file_read, user_file_close, user_file_absolute_path
+extern user_file_open_with_cursor, user_file_detach, user_fat_read, fat_range_close
 extern user_file_cwd
 extern page_alloc, page_free
 extern console_write, console_write_cstr, write_u64, console_putc
@@ -46,7 +52,7 @@ extern console_cancel_begin, console_cancel_check, console_present_text, interru
 extern acpi_power_poll, ip_checkpoint_at, net_irq_rearm, ip_checkpoint_interval
 global jobs_launch, jobs_checkpoint, jobs_syscall, jobs_roots, jobs_roots_end
 global command_jobs, command_fg, command_kill
-global jobs_file_request
+global jobs_file_request, jobs_write_locked, jobs_invalidate_file
 global jobs_cpu_checkpoint
 global jobs_shutdown
 global jobs_cancelled_copybacks
@@ -74,6 +80,19 @@ jobs_launch:
     test    eax, eax
     jz      .nx
     call    jobs_reap
+%ifdef TEST_JOB_REUSE_RACE
+    ; Force slot 8 to retire between the reaper and the launch scan.
+    lea     rdi, [rel jobs + (JOB_LIMIT - 1) * job_size + job.process]
+    cmp     dword [rdi + sched_process.live], 0
+    je      .scan
+    mov     rax, [rdi + sched_process.work_page]
+    mov     dword [rax], 1
+.await_retirement:
+    pause
+    cmp     dword [rdi + sched_process.live], 0
+    jne     .await_retirement
+.scan:
+%endif
     lea     rbx, [rel jobs]
     xor     r14d, r14d
     xor     r8d, r8d
@@ -81,7 +100,10 @@ jobs_launch:
     cmp     qword [rbx + job.id], 0
     je      .slot
     cmp     dword [rbx + job.process + sched_process.live], 0
+    jne     .advance
+    cmp     dword [rbx + job.process + sched_process.io_refs], 0
     cmove   r8, rbx
+.advance:
     add     rbx, job_size
     inc     r14d
     cmp     r14d, JOB_LIMIT
@@ -97,6 +119,12 @@ jobs_launch:
     div     rcx
     mov     r14d, eax
 .slot:
+    ; An AP may have retired this job after the reaper scanned it.
+    cmp     qword [rbx + job.pages], 0
+    je      .clear_slot
+    mov     rdi, rbx
+    call    release_job_pages
+.clear_slot:
     mov     rdi, rbx
     mov     ecx, job_size / 8
     xor     eax, eax
@@ -253,19 +281,14 @@ release_job_pages:
     push    rbx
     push    r12
     push    r13
-    mov     rdi, [rdi + job.root]
     mov     rbx, rdi
-    lea     rdi, [rbx]
+    lea     rdi, [rbx + job.fat_handle]
+    call    fat_range_close
+    mov     rdi, [rbx + job.root]
     xor     eax, eax
     mov     ecx, JOB_ROOT_BYTES / 8
     rep     stosq
-    ; Root position identifies the matching job record.
-    lea     rax, [rel jobs_roots]
-    sub     rbx, rax
-    shr     rbx, PAGE_SHIFT + 2
-    imul    ebx, job_size
-    lea     r12, [rel jobs + job.pages]
-    add     r12, rbx
+    lea     r12, [rbx + job.pages]
     mov     r13d, JOB_PAGE_COUNT
 .next:
     mov     rdi, [r12]
@@ -586,7 +609,7 @@ flush_foreground:
     mov     ecx, r13d
     rep     movsb
     test    r14d, r14d
-    jz      .unlocked
+    jz      .refill
     mov     eax, r14d
     movzx   ecx, al
     shr     eax, 8
@@ -594,6 +617,11 @@ flush_foreground:
     lea     rsi, [rbx + job.frame]
     lea     rdi, [rel frame_buffer]
     rep     movsb
+.refill:
+    test    r13d, r13d
+    jz      .unlocked
+    mov     rdi, rbx
+    call    scheduler_refill_output_locked
 .unlocked:
     call    scheduler_unlock
     test    r13d, r13d
@@ -624,9 +652,30 @@ missing_job:
     lea     rdi, [rel missing_text]
     jmp     console_write_cstr
 
+; BSP only. r8 = volume, r9 = file identity (zero on volume detach).
+; Invalidate before overwriting or reusing backing storage. The logical
+; handle stays open until the app closes it or observes a read error.
+; Preserve registers other than r10 and r11.
+jobs_invalidate_file:
+    lea     r10, [rel jobs]
+    lea     r11, [rel jobs + JOB_LIMIT * job_size]
+.next:
+    cmp     [r10 + job.file_volume], r8
+    jne     .advance
+    test    r9, r9
+    jz      .invalidate
+    cmp     [r10 + job.file_object], r9
+    jne     .advance
+.invalidate:
+    mov     qword [r10 + job.file_volume], 0
+.advance:
+    add     r10, job_size
+    cmp     r10, r11
+    jb      .next
+    ret
+
 ; Run on the BSP while the scheduler owns a pinned, blocked request.
-; The logical cursor stays with the job; the synchronous VFS cursor is
-; released before the next request or shell command can use the driver.
+; FAT keeps a private cursor. RAM and ext2 reopen for a positional read.
 jobs_file_request:
     push    rbx
     push    r12
@@ -647,6 +696,8 @@ jobs_file_request:
     je      .invalid
     cmp     rax, USER_SYS_CLOSE
     je      .close
+    cmp     qword [rbx + job.file_volume], 0
+    je      .io_error
 
     mov     rsi, [r12 + SF_RDX]
     cmp     rsi, USER_READ_MAX
@@ -663,16 +714,30 @@ jobs_file_request:
     test    rax, rax
     jz      .invalid
     mov     r14, rax
+    cmp     qword [rbx + job.fat_handle + fat_range.volume], 0
+    jne     .fat_read
     lea     rdi, [rbx + job.file_path]
     mov     rsi, [rbx + job.file_offset]
     call    user_file_open_at
     cmp     rax, USER_FILE_HANDLE
     jne     .io_error
+    cmp     [rbx + job.file_volume], rdx
+    jne     .changed
+    cmp     [rbx + job.file_object], rcx
+    jne     .changed
     lea     rdi, [rel file_buffer]
     mov     esi, [r12 + SF_RDX]
     call    user_file_read
     mov     r15, rax
     call    user_file_close
+    jmp     .copy
+.fat_read:
+    lea     rdi, [rel file_buffer]
+    mov     esi, [r12 + SF_RDX]
+    lea     rdx, [rbx + job.fat_handle]
+    call    user_fat_read
+    mov     r15, rax
+.copy:
     test    r15, r15
     js      .io_error
     call    scheduler_lock
@@ -683,11 +748,15 @@ jobs_file_request:
     mov     rcx, r15
     rep     movsb
     add     [rbx + job.file_offset], r15
-    jmp     .copy_done
+    call    scheduler_unlock
+    mov     rax, r15
+    jmp     .done
 .cancelled_copy:
     inc     qword [rel jobs_cancelled_copybacks]
-.copy_done:
     call    scheduler_unlock
+    ; A cancelled FAT read has advanced the chain without delivering data.
+    cmp     qword [rbx + job.fat_handle + fat_range.volume], 0
+    jne     .io_error
     mov     rax, r15
     jmp     .done
 .open:
@@ -741,20 +810,32 @@ jobs_file_request:
 .open_path:
     mov     rsi, [r12 + SF_RDX]
     mov     [rbx + job.file_offset], rsi
-    call    user_file_open_at
+    lea     rdx, [rbx + job.fat_handle]
+    call    user_file_open_with_cursor
     cmp     rax, USER_FILE_HANDLE
     jne     .done
+    mov     [rbx + job.file_volume], rdx
+    mov     [rbx + job.file_object], rcx
     lea     rdi, [rbx + job.file_path]
     call    user_file_absolute_path
-    call    user_file_close
+    call    user_file_detach
     mov     eax, USER_FILE_HANDLE
     jmp     .done
 .close:
-    mov     byte [rbx + job.file_path], 0
     xor     eax, eax
-    jmp     .done
-.io_error:
+.clear_handle:
     mov     byte [rbx + job.file_path], 0
+    mov     qword [rbx + job.file_volume], 0
+    mov     r15, rax
+    lea     rdi, [rbx + job.fat_handle]
+    call    fat_range_close
+    mov     rax, r15
+    jmp     .done
+.changed:
+    call    user_file_close
+.io_error:
+    mov     rax, -1
+    jmp     .clear_handle
 .invalid:
     mov     rax, -1
 .done:
@@ -773,8 +854,6 @@ jobs_syscall:
     mov     rbx, [rdi + sched_thread.process]
     mov     r12, rsi
     mov     rax, [r12 + SF_RAX]
-    cmp     rax, USER_SYS_WRITE
-    je      .write
     cmp     rax, USER_SYS_PRESENT_TEXT
     je      .present
     cmp     rax, USER_SYS_WORKERS_INIT
@@ -785,26 +864,6 @@ jobs_syscall:
     jne     .invalid
     mov     byte [rbx + job.process + sched_process.legacy_open], 1
     mov     eax, [rel scheduler_parallelism]
-    jmp     .done
-.write:
-    mov     rsi, [r12 + SF_RSI]
-    mov     rdx, [r12 + SF_RDI]
-    call    job_buffer
-    test    rax, rax
-    jz      .invalid
-    mov     rdx, rax
-    call    scheduler_lock
-    mov     eax, [rbx + job.output_len]
-    mov     ecx, JOB_OUTPUT_BYTES
-    sub     ecx, eax
-    cmp     rcx, rsi
-    cmova   rcx, rsi
-    add     [rbx + job.output_len], ecx
-    lea     rdi, [rbx + job.output + rax]
-    mov     rsi, rdx
-    mov     rax, rcx
-    rep     movsb
-    call    scheduler_unlock
     jmp     .done
 .present:
     mov     r8, [r12 + SF_RSI]
@@ -852,6 +911,40 @@ jobs_syscall:
 .done:
     add     rsp, 8
     pop     r12
+    pop     rbx
+    ret
+
+; rdi = thread, rsi = saved frame. Queue lock held. Preserve rdi and the
+; BSP's saved interrupt flags in r11. Copy the whole write or park it.
+jobs_write_locked:
+    push    rbx
+    push    rdi
+    push    r11
+    mov     rbx, [rdi + sched_thread.process]
+    mov     rdx, [rsi + SF_RDI]
+    mov     rsi, [rsi + SF_RSI]
+    call    job_buffer
+    test    rax, rax
+    jz      .invalid
+    mov     edx, [rbx + job.output_len]
+    mov     ecx, JOB_OUTPUT_BYTES
+    sub     ecx, edx
+    cmp     rcx, rsi
+    jb      .full
+    lea     rdi, [rbx + job.output + rdx]
+    add     [rbx + job.output_len], esi
+    mov     rcx, rsi
+    xchg    rax, rsi
+    rep     movsb
+    jmp     .done
+.full:
+    mov     rax, SCHED_OUTPUT_FULL
+    jmp     .done
+.invalid:
+    mov     rax, -1
+.done:
+    pop     r11
+    pop     rdi
     pop     rbx
     ret
 

@@ -55,6 +55,8 @@ Build with `make hexdump` and boot with `make os-run INITRAMFS=build/hexdump.tar
 
 The default shows the first 256 bytes. Use `-s` for the offset and `-n` for the length, up to 4,096 bytes. Both accept decimal or `0x` hexadecimal numbers. The dump stops at EOF. Use `--` before a path that starts with a dash.
 
+If a background job runs out of room for its next write, that write waits until you bring the job to the foreground with `fg`.
+
 ## Draw an ASCII Mandelbrot fractal
 
 Build with `make mandelbrot` and boot with `make os-run INITRAMFS=build/mandelbrot.tar`. Use `SMP=4` to give the guest four virtual CPUs. You can also copy `build/mandelbrot` to the TFTP directory and download it to `/ram/mandelbrot`.

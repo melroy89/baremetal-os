@@ -329,12 +329,15 @@ ext_finish:
     mov     rax, rbx
     jmp     .failed
 .dirty:
-    mov     byte [rbp + mount_volume.mounted], 0
     lea     rax, [rel ext_dirty_detached]
-    jmp     .done
+    jmp     .invalidate_mount
 .detach:
-    mov     byte [rbp + mount_volume.mounted], 0
     xor     eax, eax
+.invalidate_mount:
+    mov     byte [rbp + mount_volume.mounted], 0
+    mov     r8, rbp
+    xor     r9d, r9d
+    call    jobs_invalidate_file
     jmp     .done
 .failed:
     mov     byte [rbp + mount_volume.write_error], 1
@@ -1660,6 +1663,9 @@ rw_save_inode_sector:
 
 rw_write_inode:
     push    rbx
+    mov     r8, rbp
+    mov     r9d, edi
+    call    jobs_invalidate_file
     call    rw_read_inode_sector
     test    rax, rax
     jnz     .done

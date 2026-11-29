@@ -99,6 +99,21 @@ check_hexdump() {
     expect_serial '4 KiB pages: [0-9]+ managed, [0-9]+ used, [0-9]+ free'
     memory=${BASH_REMATCH[0]}
     expect_serial 'baremetal> '
+    check_fat_ranges "$fat_range" "$first_byte"
+    check_command 'mem' "$memory"
+    check_app '/ram/hexdump -s 0x100000000 -n 32 "/ext/sparse file.img"' 0 "$sparse_range"
+
+    check_app '/ram/handles join' 0 ''
+    check_fat_ranges "$fat_range" "$first_byte"
+    printf '/ram/hexdump -n 1025 /fat/cycle.bin\r' >&"$serial_write"
+    expect_serial 'Could not read the file\.'
+    expect_serial 'Program exited with status 1'
+    expect_serial 'baremetal> '
+    check_command 'mem' "$memory"
+}
+
+check_fat_ranges() {
+    local fat_range=$1 first_byte=$2
     check_app '/ram/hexdump -s 510 -n 516 /fat/range.bin' 0 "$fat_range"
     check_app '/ram/hexdump -n 1 /fat/tail.bin' 0 "$first_byte"
     check_command 'crc32range 0 1 /fat/tail.bin' $'D202EF8D\r?\n'
@@ -109,8 +124,84 @@ check_hexdump() {
     check_app '/ram/hexdump -s 1024 -n 1 /fat/cycle.bin' 1 'Could not open the file for reading.'
     check_app '/ram/hexdump -s 1023 -n 2 /fat/cycle.bin' 1 'Could not read the file.'
     check_command 'cp /fat/tail.bin /ram/tail.bin' 'FAT32 check failed: FAT copies disagree\.'
+}
+
+check_job_handles() {
+    local volume part mount_message memory job=2
+    expect_serial 'baremetal> '
+    check_app '/ram/handles join' 0 ''
+    check_app '/ram/handles cancel' 0 ''
+    check_command 'mount disk0p1 /fat' 'FAT32 mounted\.'
+    check_command 'mount disk0p2 /ext' 'Ext2 mounted read-write\.'
+
+    for volume in ram fat ext; do
+        check_command "echo A1 >/$volume/held.txt" 'echo A1'
+        job=$((job + 1))
+        check_command "/ram/handles /$volume/held.txt 1 &" "Started job $job /ram/handles"
+        sleep 0.2
+        check_command "echo other >/$volume/other.txt" 'echo other'
+        check_app "fg $job" 0 ''
+
+        job=$((job + 1))
+        check_command "/ram/handles /$volume/held.txt - &" "Started job $job /ram/handles"
+        sleep 0.2
+        check_command "echo B2 >/$volume/held.txt" 'echo B2'
+        check_app "fg $job" 0 ''
+
+        check_command "echo A1 >/$volume/held.txt" 'echo A1'
+        job=$((job + 1))
+        check_command "/ram/handles /$volume/held.txt - &" "Started job $job /ram/handles"
+        sleep 0.2
+        check_command "rm /$volume/held.txt" 'rm /'
+        check_command "echo B2 >/$volume/held.txt" 'echo B2'
+        check_app "fg $job" 0 ''
+    done
+
+    check_command 'echo A1 >/ext/held.txt' 'Ext2 file saved\.'
+    check_command 'ln /ext/held.txt /ext/alias.txt' 'ln /ext/held.txt'
+    job=$((job + 1))
+    check_command '/ram/handles /ext/alias.txt - &' "Started job $job /ram/handles"
+    sleep 0.2
+    check_command 'echo B2 >/ext/held.txt' 'Ext2 file saved\.'
+    check_app "fg $job" 0 ''
+
+    for volume in fat ext; do
+        case $volume in
+            fat) part=1; mount_message='FAT32 mounted\.' ;;
+            ext) part=2; mount_message='Ext2 mounted read-write\.' ;;
+        esac
+        check_command "echo A1 >/$volume/held.txt" 'echo A1'
+        job=$((job + 1))
+        check_command "/ram/handles /$volume/held.txt - &" "Started job $job /ram/handles"
+        sleep 0.2
+        check_command "umount /$volume" '(FAT32|Ext2) unmounted\.'
+        check_command "mount disk0p$part /$volume" "$mount_message"
+        check_app "fg $job" 0 ''
+    done
+
+    printf 'mem\r' >&"$serial_write"
+    expect_serial '4 KiB pages: [0-9]+ managed, [0-9]+ used, [0-9]+ free'
+    memory=${BASH_REMATCH[0]}
+    expect_serial 'baremetal> '
+    check_command 'echo A1 >/fat/held.txt' 'echo A1'
+    job=$((job + 1))
+    check_command '/ram/handles /fat/held.txt 1 &' "Started job $job /ram/handles"
+    job=$((job + 1))
+    check_command '/ram/handles /fat/held.txt 1 &' "Started job $job /ram/handles"
+    sleep 0.2
+    check_command 'crc32range 0 1 /fat/held.txt' $'D3D99E8B\r?\n'
+    check_command 'mv /fat/held.txt /fat/renamed.txt' 'mv /fat/held.txt'
+    check_app "fg $((job - 1))" 0 ''
+    check_app "fg $job" 0 ''
+
+    job=$((job + 1))
+    check_command '/ram/handles /fat/renamed.txt - &' "Started job $job /ram/handles"
+    sleep 0.2
+    check_command 'rm /fat/renamed.txt' 'rm /fat/renamed.txt'
+    check_app "fg $job" 0 ''
+    check_command 'echo A1 >/fat/held.txt' 'echo A1'
+    check_app '/ram/handles /fat/held.txt 1!' 0 ''
     check_command 'mem' "$memory"
-    check_app '/ram/hexdump -s 0x100000000 -n 32 "/ext/sparse file.img"' 0 "$sparse_range"
 }
 
 fat_file_cluster() {
@@ -143,6 +234,7 @@ damage_fat_suffix() {
 tar -xf "$build/hexdump.tar" -C "$files"
 cp "$files/hexdump" "$files/hex dump"
 cp "$build/hello" "$files/two words"
+cp "$build/job-handles" "$files/handles"
 for fixture in file_api file_fault file_spin; do
     cp "$build/user-fixture-$fixture" "$files/$fixture"
 done
@@ -151,7 +243,7 @@ cp "$files/sample file.bin" "$files/-sample"
 touch "$files/empty"
 truncate -s 4096 "$files/zeros"
 tar --format=ustar -cf "$files/programs.tar" -C "$files" -- \
-    hexdump 'hex dump' 'two words' file_api file_fault file_spin 'sample file.bin' -sample empty zeros
+    hexdump 'hex dump' 'two words' file_api file_fault file_spin handles 'sample file.bin' -sample empty zeros
 
 truncate -s 64M "$files/fat.img"
 mkfs.fat -F 32 -s 1 "$files/fat.img" >/dev/null
@@ -161,8 +253,6 @@ printf 'ABCD' | dd of="$files/range.bin" bs=1 seek=1022 conv=notrunc status=none
 mcopy -i "$files/fat.img" "$files/range.bin" ::RANGE.BIN
 mcopy -i "$files/fat.img" "$files/range.bin" ::TAIL.BIN
 mcopy -i "$files/fat.img" "$files/range.bin" ::CYCLE.BIN
-damage_fat_suffix "$files/fat.img"
-
 truncate -s 16M "$files/ext.img"
 mke2fs -q -F -t ext2 -b 4096 -O none,filetype,sparse_super,large_file "$files/ext.img"
 printf 'Z' | dd of="$files/sparse" bs=1 seek=4294967312 status=none
@@ -172,6 +262,13 @@ truncate -s 84M "$files/disk.img"
 sgdisk -n 1:2048:+64M -n 2:0:+16M "$files/disk.img" >/dev/null
 dd if="$files/fat.img" of="$files/disk.img" bs=1M seek=1 conv=sparse,notrunc status=none
 dd if="$files/ext.img" of="$files/disk.img" bs=1M seek=65 conv=sparse,notrunc status=none
+
+run_guest 'Scheduled thread and file handle identity' 2 64M check_job_handles -machine pc \
+    -kernel "$build/baremetal-os.elf" -initrd "$files/programs.tar" \
+    -snapshot -drive "file=$files/disk.img,if=ide,format=raw"
+
+damage_fat_suffix "$files/fat.img"
+dd if="$files/fat.img" of="$files/disk.img" bs=1M seek=1 conv=sparse,notrunc status=none
 disk_hash=$(sha256sum "$files/disk.img")
 
 run_guest 'User-mode hexdump' 1 64M check_hexdump -machine pc -kernel "$build/baremetal-os.elf" \

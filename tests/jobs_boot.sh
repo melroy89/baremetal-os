@@ -8,13 +8,7 @@ source tests/ipv4_cases.sh
 build=$1
 files=$(mktemp -d)
 trap 'find "$files" -depth -delete' EXIT
-for app in hello hexdump mandelbrot; do
-    cp "$build/$app" "$files/$app"
-done
-for variant in overlap fault; do
-    cp "$build/worker-fixture-$variant" "$files/$variant"
-done
-tar --format=ustar -cf "$files/jobs.tar" -C "$files" hello hexdump mandelbrot overlap fault
+cp "$build/job-hold-program" "$files/hold"
 
 check_command() {
     printf '%s\r' "$1" >&"$serial_write"
@@ -22,6 +16,99 @@ check_command() {
     expect_serial 'baremetal> '
 }
 
+check_yield_timing() {
+    expect_serial 'baremetal> '
+    check_command '/ram/hold yield &' 'Started job 1 /ram/hold'
+    check_command 'fg 1' 'Program exited with status 0'
+}
+
+if [[ ${2:-} == yield-timing ]]; then
+    tar --format=ustar -cf "$files/jobs.tar" -C "$files" hold
+    run_guest 'BSP yield timing' 1 64M check_yield_timing \
+        -kernel "$build/baremetal-os.elf" -initrd "$files/jobs.tar"
+    exit
+fi
+
+for app in hello hexdump mandelbrot; do
+    cp "$build/$app" "$files/$app"
+done
+for variant in overlap fault; do
+    cp "$build/worker-fixture-$variant" "$files/$variant"
+done
+truncate -s 4096 "$files/dump-data"
+tar --format=ustar -cf "$files/jobs.tar" -C "$files" hello hexdump mandelbrot overlap fault hold dump-data
+
+check_pit_network_off() {
+    expect_serial 'baremetal> '
+    check_command '/ram/hello &' 'Started job 1 /ram/hello'
+    check_command 'fg 1' 'Program exited with status 0'
+    check_command 'net off' 'IPv4: off'
+    printf '/ram/hold\r' >&"$serial_write"
+    expect_serial $'/ram/hold\r?\n'
+    sleep 0.2
+    printf '\003' >&"$serial_write"
+    expect_serial 'Interrupted\.'
+    expect_serial 'baremetal> '
+}
+
+check_slot_reuse() {
+    local id before after
+    expect_serial 'baremetal> '
+    check_command mem '4 KiB pages: [0-9]+ managed, [0-9]+ used, [0-9]+ free'
+    before=$(printf '%s' "$transcript" | tr -d '\r' | sed -n '/4 KiB pages:/p')
+    for ((id = 1; id <= 8; id++)); do
+        check_command '/ram/hold &' "Started job $id /ram/hold"
+    done
+    check_command '/ram/hello &' 'Started job 9 /ram/hello'
+    check_command 'fg 9' 'Program exited with status 0'
+    for ((id = 1; id < 8; id++)); do
+        check_command "kill $id" "kill $id"
+        check_command "fg $id" 'Interrupted\.'
+    done
+    check_command mem '4 KiB pages: [0-9]+ managed, [0-9]+ used, [0-9]+ free'
+    after=$(printf '%s' "$transcript" | tr -d '\r' | sed -n '/4 KiB pages:/p' | tail -1)
+    [[ $before == "$after" ]]
+}
+
+capture_dump() {
+    local command=$1 destination=$2 line rows=0
+    printf '%s\r' "$command" >&"$serial_write"
+    while IFS= read -r -t 30 -u "$serial_read" line; do
+        transcript+="$line"$'\n'
+        line=${line%$'\r'}
+        case $line in
+            'Program exited with status 0')
+                (( rows == 256 )) || return 1
+                expect_serial 'baremetal> '
+                return
+                ;;
+            'Program exited with status '*) return 1 ;;
+        esac
+        if [[ $line =~ ^[0-9a-f]{16}[[:blank:]] ]]; then
+            printf '%s\n' "$line"
+            rows=$((rows + 1))
+        fi
+    done > "$destination"
+    return 1
+}
+
+check_output_backpressure() {
+    expect_serial 'baremetal> '
+    check_command '/ram/hexdump -n 4096 /ram/dump-data &' 'Started job 1 /ram/hexdump'
+    sleep 0.5
+    printf 'jobs\r' >&"$serial_write"
+    expect_serial '(Running|Done) job 1 /ram/hexdump'
+    [[ ${BASH_REMATCH[1]} == Running ]]
+    expect_serial 'baremetal> '
+    capture_dump 'fg 1' "$files/background-dump"
+    capture_dump '/ram/hexdump -n 4096 /ram/dump-data' "$files/foreground-dump"
+    cmp "$files/foreground-dump" "$files/background-dump"
+
+    check_command '/ram/hexdump -n 4096 /ram/dump-data &' 'Started job 3 /ram/hexdump'
+    sleep 0.5
+    check_command 'kill 3' 'kill 3'
+    check_command 'fg 3' 'Interrupted\.'
+}
 
 check_jobs() {
     local start before memory used attempt
@@ -124,6 +211,13 @@ check_dns_jobs() {
     kill "$peer" 2>/dev/null || true
     wait "$peer" 2>/dev/null || true
 }
+
+run_guest 'Production PIT preemption with networking disabled' 2 64M check_pit_network_off \
+    -kernel "$build/jobs-pit.elf" -initrd "$files/jobs.tar"
+run_guest 'Job slot reuse after AP retirement' 2 64M check_slot_reuse \
+    -kernel "$build/jobs-reuse.elf" -initrd "$files/jobs.tar"
+run_guest 'Full background job output and cancellation' 2 64M check_output_backpressure \
+    -kernel "$build/baremetal-os.elf" -initrd "$files/jobs.tar"
 
 for cores in 1 2 4; do
     run_guest 'Normal kernel jobs, Mandelbrot workers and BSP file requests' "$cores" 64M check_jobs \

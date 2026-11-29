@@ -15,7 +15,8 @@ RAM     ?= 64M
 SMP     ?= 1
 INITRAMFS ?=
 
-.PHONY: all os os-check os-run os-iso hello hexdump mandelbrot clean test-mandelbrot test-scheduler test-jobs test-virtio-blk-irq \
+.PHONY: all os os-check os-run os-iso hello hexdump mandelbrot clean test-mandelbrot test-scheduler test-jobs \
+	test-job-yield-timing test-virtio-blk test-virtio-blk-irq \
 	test test-boot test-pages test-smp test-ramfs test-ata test-gpt test-fat32 test-storage \
 	test-network test-network-e1000 test-network-virtio test-network-dhcp-e1000 \
 	test-network-dhcp-virtio test-ext2 test-ext2-extended \
@@ -41,6 +42,7 @@ $(BUILD)/drivers.o: src/history.inc src/console_edit.inc src/console_input.inc
 $(BUILD)/ip.o: src/udp.inc src/dhcp.inc src/dns.inc src/tftp.inc
 $(BUILD)/ext2.o: src/ext2_verify.inc src/ext2_features.inc src/ext2_tree.inc src/ext2_sparse.inc src/ext2_write.inc src/ext2_stream.inc src/ext2_remove.inc src/ext2_move.inc src/ext2_namespace.inc
 $(BUILD)/fat32.o: src/fat32_check.inc src/fat32_copy.inc src/fat32_stream.inc src/fat32_move.inc
+$(BUILD)/fat32.o $(BUILD)/vfs.o $(BUILD)/jobs.o $(BUILD)/jobs-reuse.o: src/fat32_cursor.inc
 $(BUILD)/vfs.o: src/vfs_copy.inc src/vfs_read.inc src/vfs_user_read.inc src/vfs_transfer.inc src/vfs_move.inc src/vfs_namespace.inc src/user_abi.inc
 $(BUILD)/disk.o $(BUILD)/ext2.o $(BUILD)/fat32.o $(BUILD)/vfs.o: src/volume.inc
 
@@ -60,7 +62,7 @@ os-check: $(KERNEL)
 	readelf -l $(KERNEL)
 
 # Start the longer suites first when running with parallel make.
-test: os-check test-ext2 test-storage test-network test-console-and-storage test-acpi-power test-boot test-pages test-smp test-ramfs test-user test-hexdump test-tftp test-mandelbrot test-scheduler test-jobs test-virtio-blk-irq
+test: os-check test-ext2 test-storage test-network test-console-and-storage test-acpi-power test-boot test-pages test-smp test-ramfs test-user test-hexdump test-tftp test-mandelbrot test-scheduler test-jobs test-virtio-blk
 
 $(BUILD)/scheduler-boot.o: src/boot.asm src/os_constants.inc src/user_abi.inc src/scheduler.inc | $(BUILD)
 	$(NASM) -f elf64 -Isrc/ -DSCHEDULER_FIXTURE $< -o $@
@@ -97,10 +99,33 @@ $(SCHEDULER_FIXTURES): %.elf: %.elf64
 test-scheduler: $(SCHEDULER_FIXTURES)
 	bash tests/scheduler_boot.sh "$(QEMU)" $(foreach fixture,$^,"$(fixture)")
 
-test-jobs: $(KERNEL) $(BUILD)/hello $(BUILD)/hexdump $(BUILD)/mandelbrot $(BUILD)/worker-fixture-overlap $(BUILD)/worker-fixture-fault
+JOB_FIXTURES := $(addprefix $(BUILD)/,jobs-pit.elf jobs-reuse.elf)
+$(BUILD)/jobs-pit.o: src/scheduler.asm src/scheduler.inc src/user_abi.inc src/os_constants.inc | $(BUILD)
+	$(NASM) -f elf64 -Isrc/ -DTEST_ZERO_LAPIC_TICKS $< -o $@
+
+$(BUILD)/jobs-reuse.o: src/jobs.asm src/scheduler.inc src/user_abi.inc src/os_constants.inc | $(BUILD)
+	$(NASM) -f elf64 -Isrc/ -DTEST_JOB_REUSE_RACE $< -o $@
+
+$(BUILD)/jobs-pit.elf64: $(BUILD)/jobs-pit.o $(filter-out $(BUILD)/scheduler.o,$(OBJECTS))
+$(BUILD)/jobs-reuse.elf64: $(BUILD)/jobs-reuse.o $(filter-out $(BUILD)/jobs.o,$(OBJECTS))
+$(JOB_FIXTURES:.elf=.elf64): src/linker.ld
+	$(LD) -m elf_x86_64 -T src/linker.ld -z max-page-size=0x1000 -z noexecstack $(filter %.o,$^) -o $@
+
+$(JOB_FIXTURES): %.elf: %.elf64
+	$(OBJCOPY) --strip-all -O elf32-i386 $< $@
+
+$(BUILD)/job-hold-program: tests/job_hold_program.asm src/user_abi.inc | $(BUILD)
+	$(NASM) -f bin -Isrc/ $< -o $@
+
+test-jobs: $(KERNEL) $(JOB_FIXTURES) $(BUILD)/job-hold-program $(BUILD)/hello $(BUILD)/hexdump $(BUILD)/mandelbrot $(BUILD)/worker-fixture-overlap $(BUILD)/worker-fixture-fault
 	bash tests/jobs_boot.sh "$(BUILD)"
 
-VIRTIO_BLK_FIXTURES := $(addprefix $(BUILD)/,virtio-blk-early.elf virtio-blk-drop-irq.elf virtio-blk-timeout.elf virtio-blk-reset-fail.elf)
+# Opt-in wall-clock regression probe for a dedicated QEMU guest.
+test-job-yield-timing: $(KERNEL) $(BUILD)/job-hold-program
+	bash tests/jobs_boot.sh "$(BUILD)" yield-timing
+
+VIRTIO_BLK_FAST_FIXTURES := $(addprefix $(BUILD)/,virtio-blk-early.elf virtio-blk-timeout.elf virtio-blk-reset-fail.elf)
+VIRTIO_BLK_FIXTURES := $(VIRTIO_BLK_FAST_FIXTURES) $(BUILD)/virtio-blk-drop-irq.elf
 $(BUILD)/virtio-blk-early.o: VIRTIO_BLK_TEST := -DTEST_VIRTIO_BLK_COMPLETE_EARLY
 $(BUILD)/virtio-blk-drop-irq.o: VIRTIO_BLK_TEST := -DTEST_VIRTIO_BLK_DROP_IRQ
 $(BUILD)/virtio-blk-timeout.o: VIRTIO_BLK_TEST := -DTEST_VIRTIO_BLK_TIMEOUT
@@ -117,8 +142,12 @@ $(VIRTIO_BLK_FIXTURES): %.elf: %.elf64
 $(BUILD)/io-cancel-program: tests/io_cancel_program.asm src/scheduler.inc src/user_abi.inc | $(BUILD)
 	$(NASM) -f bin -Isrc/ $< -o $@
 
-test-virtio-blk-irq: $(KERNEL) $(VIRTIO_BLK_FIXTURES) $(BUILD)/mandelbrot $(BUILD)/hexdump $(BUILD)/io-cancel-program
+test-virtio-blk: $(VIRTIO_BLK_FAST_FIXTURES)
 	bash tests/virtio_blk_irq_boot.sh "$(BUILD)"
+
+# The in-flight cancellation race depends on throttled host I/O timing.
+test-virtio-blk-irq: test-virtio-blk $(KERNEL) $(BUILD)/virtio-blk-drop-irq.elf $(BUILD)/mandelbrot $(BUILD)/hexdump $(BUILD)/io-cancel-program
+	bash tests/virtio_blk_irq_boot.sh "$(BUILD)" throttled
 
 hello: $(BUILD)/hello.tar
 
@@ -162,7 +191,10 @@ test-user: $(KERNEL) $(BUILD)/hello.tar $(USER_FIXTURES)
 
 HEXDUMP_FIXTURES := $(addprefix $(BUILD)/user-fixture-,file_api file_fault file_spin)
 
-test-hexdump: $(KERNEL) $(BUILD)/hexdump.tar $(BUILD)/hello $(HEXDUMP_FIXTURES)
+$(BUILD)/job-handles: tests/job_handles.asm src/user_abi.inc | $(BUILD)
+	$(NASM) -f bin -Isrc/ $< -o $@
+
+test-hexdump: $(KERNEL) $(BUILD)/hexdump.tar $(BUILD)/hello $(HEXDUMP_FIXTURES) $(BUILD)/job-handles
 	bash tests/hexdump_boot.sh "$(BUILD)"
 
 test-tftp: test-tftp-e1000 test-tftp-virtio test-tftp-disk-faults

@@ -1,7 +1,4 @@
 ; Explicit FAT32 consistency check and orphan reclamation.
-%define FAT_BITMAP_SHIFT (PAGE_SHIFT + 3)
-%define FAT_BITMAP_BITS (1 << FAT_BITMAP_SHIFT)
-%define FAT_BITMAP_PAGES (1 << (28 - FAT_BITMAP_SHIFT))
 
 struc check_dir_frame
     .cluster: resd 1

@@ -36,6 +36,7 @@ extern console_putc
 extern str_eq
 extern page_alloc
 extern page_free
+extern jobs_invalidate_file
 
 section .text
 global ramfs_mount
@@ -631,6 +632,11 @@ ramfs_reserve_write:
 ; rdi = reserved page, rsi = bytes, rdx = validated size, rcx = publication link.
 ; No allocation or cancellation after the caller chooses to publish.
 ramfs_publish_write:
+    mov     r8d, RAM_MOUNT
+    lea     r9, [rdi + FILE_DATA]
+    sub     rsp, 8
+    call    jobs_invalidate_file
+    add     rsp, 8
     mov     rax, rdi
     mov     r8, rcx
     add     rdi, FILE_DATA

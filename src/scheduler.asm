@@ -42,6 +42,7 @@ extern g_smp_online_cpus
 extern user_cpu_prepare
 extern pit_delay_us, timer_ns, net_timer, console_input_irq
 extern jobs_syscall, jobs_file_request, jobs_roots, jobs_roots_end, user_ap_irq_return
+extern jobs_write_locked
 %ifdef TEST_SCHEDULER_RETIREMENT
 extern scheduler_fixture_retirement
 %endif
@@ -51,11 +52,11 @@ global scheduler_ap_entry, scheduler_spurious_irq, scheduler_cpu_epoch
 global scheduler_console_irq
 global scheduler_runtime_init, scheduler_runtime_step, scheduler_runtime_active
 global scheduler_bsp_idle
-global scheduler_ap_enabled
+global scheduler_ap_enabled, scheduler_pit_active
 global scheduler_submit, scheduler_cancel_process, scheduler_lock, scheduler_unlock
 global scheduler_init_frame
 global scheduler_parallelism
-global scheduler_service_io
+global scheduler_service_io, scheduler_refill_output_locked
 global scheduler_empty_wakes
 global scheduler_dispatches, scheduler_idle_wakes, scheduler_wake_ipis
 global scheduler_lock_contention, scheduler_bsp_overrun
@@ -177,7 +178,7 @@ scheduler_runtime_step:
 ; may already have consumed the one-shot timer armed at the last dispatch.
 scheduler_bsp_idle:
     cmp     dword [rel living], 0
-    je      .idle
+    je      .no_jobs
     sub     rsp, 8
     cmp     qword [rel lapic_base], 0
     jne     .lapic
@@ -192,7 +193,20 @@ scheduler_bsp_idle:
     call    timer_arm
 .restore:
     add     rsp, 8
-.idle:
+    call    lock_queue
+    cmp     qword [rel ready_head], 0
+    jne     unlock_queue
+    mov     rdi, [rel host_cpu]
+    call    mark_idle
+    call    unlock_queue
+    sti
+    hlt
+    cli
+    call    lock_queue
+    mov     rdi, [rel host_cpu]
+    call    clear_idle
+    jmp     unlock_queue
+.no_jobs:
     sti
     hlt
     cli
@@ -562,6 +576,8 @@ save_user:
     je      .legacy_start
     cmp     rax, USER_SYS_WORKERS_JOIN
     je      .legacy_join
+    cmp     rax, USER_SYS_WRITE
+    je      .write
     cmp     rax, USER_SYS_OPEN_READ
     jb      .console_call
     cmp     rax, USER_SYS_CLOSE
@@ -577,6 +593,18 @@ save_user:
     call    timer_ns
     add     rax, 250000000
     jmp     .sleep_until
+.write:
+    call    lock_queue
+    mov     rdi, rbx
+    mov     rsi, r12
+    call    jobs_write_locked
+    cmp     rax, SCHED_OUTPUT_FULL
+    jne     .write_result
+    mov     byte [rbx + sched_thread.wait_kind], SCHED_WAIT_OUTPUT
+    jmp     .block
+.write_result:
+    call    unlock_queue
+    jmp     .return
 .defer_io:
     call    lock_queue
     inc     dword [rel io_waiting]
@@ -883,13 +911,8 @@ retire_locked:
 dispatch:
     call    lock_queue
 dispatch_locked:
-    cmp     byte [r15 + sched_cpu.idle], 0
-    je      .active
-    dec     dword [rel idle_count]
-    inc     qword [rel scheduler_idle_wakes]
-    mov     byte [r15 + sched_cpu.idle], 0
-    mov     qword [r15 + sched_cpu.reserved], 0
-.active:
+    mov     rdi, r15
+    call    clear_idle
     cmp     byte [rel scheduler_runtime_active], 0
     je      .fixture
     cmp     r15, [rel host_cpu]
@@ -1026,9 +1049,8 @@ dispatch_idle:
 .idle:
     lea     rax, [rel pml4_table]
     mov     cr3, rax
-    inc     qword [r15 + sched_cpu.epoch]
-    mov     byte [r15 + sched_cpu.idle], 1
-    inc     dword [rel idle_count]
+    mov     rdi, r15
+    call    mark_idle
     mov     ecx, 10                   ; 50 ms lost-IPI fallback.
     cmp     dword [rel sleeping_count], 0
     je      .arm
@@ -1053,6 +1075,23 @@ dispatch_idle:
     hlt
     cli
     jmp     dispatch
+
+; Both the scheduler and the BSP shell use the locked idle reservation.
+mark_idle:
+    inc     qword [rdi + sched_cpu.epoch]
+    mov     byte [rdi + sched_cpu.idle], 1
+    inc     dword [rel idle_count]
+    ret
+
+clear_idle:
+    cmp     byte [rdi + sched_cpu.idle], 0
+    je      .done
+    dec     dword [rel idle_count]
+    inc     qword [rel scheduler_idle_wakes]
+    mov     byte [rdi + sched_cpu.idle], 0
+    mov     qword [rdi + sched_cpu.reserved], 0
+.done:
+    ret
 
 return_to_bsp:
     lea     rax, [rel pml4_table]
@@ -1174,7 +1213,7 @@ send_wake:
 .done:
     ret
 
-; rdi = thread. This cutover runs with interrupts masked on one CPU.
+; rdi = thread. The caller holds the ready-queue lock.
 enqueue:
     mov     dword [rdi + sched_thread.state], SCHED_READY
     mov     qword [rdi + sched_thread.next], 0
@@ -1186,6 +1225,42 @@ enqueue:
     ret
 .first:
     mov     [rel ready_head], rdi
+    ret
+
+; rdi = job process. The BSP has copied its foreground output and still
+; holds the queue lock. Complete parked writes before making writers ready.
+scheduler_refill_output_locked:
+    push    r12
+    push    r13
+    push    r14
+    mov     r14, rdi
+    movzx   r13d, byte [r14 + sched_process.output_cursor]
+    lea     eax, [r13 + 1]
+    and     eax, SCHED_JOB_THREADS - 1
+    mov     [r14 + sched_process.output_cursor], al
+    mov     r12d, SCHED_JOB_THREADS
+.next:
+    imul    eax, r13d, sched_thread_size
+    add     rax, [r14 + sched_process.threads]
+    cmp     byte [rax + sched_thread.wait_kind], SCHED_WAIT_OUTPUT
+    jne     .advance
+    mov     rdi, rax
+    mov     rsi, [rax + sched_thread.saved_rsp]
+    call    jobs_write_locked
+    cmp     rax, SCHED_OUTPUT_FULL
+    je      .advance
+    mov     rsi, [rdi + sched_thread.saved_rsp]
+    mov     [rsi + SF_RAX], rax
+    mov     byte [rdi + sched_thread.wait_kind], 0
+    call    enqueue
+.advance:
+    inc     r13d
+    and     r13d, SCHED_JOB_THREADS - 1
+    dec     r12d
+    jnz     .next
+    pop     r14
+    pop     r13
+    pop     r12
     ret
 
 wake_sleepers:
@@ -1257,6 +1332,8 @@ sibling_lookup:
     test    rcx, rcx
     jz      .bad
     mov     rdx, [r12 + SF_RDI]
+    test    rdx, rdx
+    jz      .bad
     mov     rax, [rel threads]
     mov     esi, [rel thread_count]
 .find:
@@ -1483,6 +1560,7 @@ timer_setup:
     pop     rbx
     ret
 .pit:
+    mov     byte [rel scheduler_pit_active], 1
     mov     edi, 1
     mov     esi, 1
     call    net_timer
@@ -1581,6 +1659,7 @@ finish:
     mov     dword [rax + LAPIC_INITIAL], 0
     jmp     .restore
 .pit:
+    mov     byte [rel scheduler_pit_active], 0
     xor     edi, edi
     call    net_timer
 .restore:
@@ -1641,4 +1720,5 @@ scheduler_io_cancellations: resq 1
 scheduler_started: resb 1
 scheduler_runtime_active: resb 1
 scheduler_ap_enabled: resb 1
+scheduler_pit_active: resb 1
 bsp_dispatched: resb 1

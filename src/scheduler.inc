@@ -14,6 +14,8 @@
 %define SCHED_WAIT_LEGACY 4
 %define SCHED_WAIT_IO     5
 %define SCHED_WAIT_IO_ACTIVE 6
+%define SCHED_WAIT_OUTPUT    7
+%define SCHED_OUTPUT_FULL   -2       ; Internal write result, never returned to user mode.
 %define SCHED_EXIT_FAULT  1
 %define SCHED_EXIT_STACK  2
 %define SCHED_EXIT_CANCEL 3
@@ -32,6 +34,7 @@ struc sched_process
     .legacy_open: resb 1
     .legacy_started: resb 1
     .closing:   resb 1
+    .output_cursor: resb 1
     alignb 8
 endstruc
 

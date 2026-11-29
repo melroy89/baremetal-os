@@ -44,7 +44,7 @@ global console_input_init
 global console_input_irq
 global net_timer, net_timer_irq
 extern jobs_checkpoint
-extern scheduler_bsp_idle
+extern scheduler_bsp_idle, scheduler_pit_active
 extern user_timer_irq
 extern ip_service, ip_checkpoint, net_rx_boundary
 extern net_irq_rearm, net_irq_line
@@ -828,6 +828,12 @@ console_input_irq:
 
 ; edi = nonzero to enable the network timer. esi = nonzero for 5 ms.
 net_timer:
+    ; IRQ0 belongs to the scheduler when the LAPIC timer is unavailable.
+    cmp     byte [rel scheduler_pit_active], 0
+    je      .network
+    mov     edi, 1
+    mov     esi, 1
+.network:
     in      al, PIC_MASTER_DATA
     or      al, 1
     test    edi, edi

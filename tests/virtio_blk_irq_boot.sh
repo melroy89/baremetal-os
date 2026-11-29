@@ -7,15 +7,6 @@ build=$1
 files=$(mktemp -d)
 trap 'find "$files" -depth -delete' EXIT
 
-mkdir "$files/root"
-printf 'virtio completion probe\n' > "$files/root/needle"
-truncate -s 16M "$files/volume"
-mke2fs -q -F -t ext2 -b 4096 -d "$files/root" "$files/volume"
-truncate -s 20M "$files/disk"
-sgdisk -n 1:2048:+16M "$files/disk" >/dev/null
-dd if="$files/volume" of="$files/disk" bs=1M seek=1 conv=notrunc,sparse status=none
-tar --format=ustar -cf "$files/apps.tar" -C "$build" mandelbrot hexdump io-cancel-program
-
 counter() {
     local symbol address
     symbol=$(nm "$image.elf64" | awk -v name="$1" '$3 == name { print $1 }')
@@ -87,22 +78,35 @@ check_timeout() {
     (( used - before == held_pages ))
 }
 
+if [[ ${2:-} == throttled ]]; then
+    mkdir "$files/root"
+    printf 'virtio completion probe\n' > "$files/root/needle"
+    truncate -s 16M "$files/volume"
+    mke2fs -q -F -t ext2 -b 4096 -d "$files/root" "$files/volume"
+    truncate -s 20M "$files/disk"
+    sgdisk -n 1:2048:+16M "$files/disk" >/dev/null
+    dd if="$files/volume" of="$files/disk" bs=1M seek=1 conv=notrunc,sparse status=none
+    tar --format=ustar -cf "$files/apps.tar" -C "$build" mandelbrot hexdump io-cancel-program
+
+    for missed in 0 1; do
+        image="$build/baremetal-os"
+        if (( missed )); then
+            image="$build/virtio-blk-drop-irq"
+        fi
+        # Leave time for the AP to cancel a read after the BSP submits it.
+        run_guest "Throttled virtio-blk, missed IRQ $missed" 2 64M check_disk \
+            -kernel "$image.elf" -initrd "$files/apps.tar" \
+            -drive "if=none,id=vd,format=raw,file=$files/disk,throttling.iops-total=12" \
+            -device virtio-blk-pci,drive=vd,disable-legacy=on \
+            -qmp "unix:$files/qmp,server=on,wait=off"
+    done
+    exit
+fi
+
 null_disk=(-blockdev driver=null-co,node-name=vd -device virtio-blk-pci,drive=vd,disable-legacy=on)
 image="$build/virtio-blk-early"
 run_guest 'Virtio-blk completion before sleeping' 1 64M check_fast \
     -kernel "$image.elf" "${null_disk[@]}" -qmp "unix:$files/qmp,server=on,wait=off"
-
-for missed in 0 1; do
-    image="$build/baremetal-os"
-    if (( missed )); then
-        image="$build/virtio-blk-drop-irq"
-    fi
-    run_guest "Throttled virtio-blk, missed IRQ $missed" 2 64M check_disk \
-        -kernel "$image.elf" -initrd "$files/apps.tar" \
-        -drive "if=none,id=vd,format=raw,file=$files/disk,throttling.iops-total=30" \
-        -device virtio-blk-pci,drive=vd,disable-legacy=on \
-        -qmp "unix:$files/qmp,server=on,wait=off"
-done
 
 held_pages=0
 run_guest 'Virtio-blk timeout with successful reset' 1 64M check_timeout \
