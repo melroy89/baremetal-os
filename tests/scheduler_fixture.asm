@@ -14,8 +14,10 @@ extern serial_init, timer_init, timer_ns, console_write_cstr
 extern console_input_init, write_u64, console_putc
 extern g_mb_info, g_smp_online_cpus, smp_init
 extern g_smp_apic_base, bsp_apic_id
+extern pml4_table
 extern __real_apic_send_ipi, __real_user_cpu_prepare
 global scheduler_fixture_main, __wrap_apic_send_ipi, __wrap_user_cpu_prepare
+global scheduler_fixture_retirement
 
 section .text
 scheduler_fixture_main:
@@ -123,6 +125,10 @@ scheduler_fixture_main:
 
     cmp     dword [rel service_count], 3
     jb      .fail
+    cmp     dword [rel retirement_pauses], 0
+    je      .fail
+    cmp     byte [rel retirement_failed], 0
+    jne     .fail
     lea     r12, [rel records]
     lea     r13, [rel expected_status]
     xor     ebx, ebx
@@ -189,7 +195,7 @@ scheduler_fixture_main:
 .check_smp:
     cmp     dword [rel wake_retry_seen], 1
     jne     .fail_wake
-    cmp     byte [rel stale_sent], 1
+    cmp     byte [rel stale_sent], 2
     jne     .fail_stale
 .passed:
     lea     rdi, [rel cpus_text]
@@ -264,8 +270,8 @@ fixture_bsp_service:
 .record:
     add     rdi, rax
     mov     [rel service_next], rdi
-    cmp     byte [rel stale_sent], 0
-    jne     .done
+    cmp     byte [rel stale_sent], 2
+    je      .done
     cmp     qword [rel delayed_epoch], 0
     je      .done
     push    rax
@@ -281,10 +287,56 @@ fixture_bsp_service:
     call    __real_apic_send_ipi
     test    eax, eax
     jnz     .restore
-    mov     byte [rel stale_sent], 1
+    inc     byte [rel stale_sent]
 .restore:
     pop     rax
 .done:
+    ret
+
+; The exiting thread has left its stack and root, with the joiner still
+; blocked. Hold the retirement boundary open in the test fixture.
+scheduler_fixture_retirement:
+    mov     rax, [rdi + sched_thread.joiner]
+    test    rax, rax
+    jz      .done
+    cmp     dword [rdi + sched_thread.state], SCHED_RETIRING
+    jne     .fail
+    mov     rdx, cr3
+    lea     rcx, [rel pml4_table]
+    cmp     rdx, rcx
+    jne     .fail
+    mov     rdx, [rdi + sched_thread.stack_top]
+    cmp     rsp, rdx
+    jae     .off_stack
+    sub     rdx, PAGE_SIZE
+    cmp     rsp, rdx
+    jae     .fail
+.off_stack:
+    cmp     dword [rax + sched_thread.state], SCHED_BLOCKED
+    jne     .fail
+    cmp     byte [rax + sched_thread.wait_kind], SCHED_WAIT_JOIN
+    jne     .fail
+    push    r12
+    push    r13
+    sub     rsp, 8
+    mov     r12, rax
+    call    timer_ns
+    lea     r13, [rax + 2000000]
+.pause:
+    pause
+    call    timer_ns
+    cmp     rax, r13
+    jb      .pause
+    cmp     dword [r12 + sched_thread.state], SCHED_BLOCKED
+    lea     rsp, [rsp + 8]
+    pop     r13
+    pop     r12
+    jne     .fail
+    inc     dword [rel retirement_pauses]
+.done:
+    ret
+.fail:
+    mov     byte [rel retirement_failed], 1
     ret
 
 ; Exercise the scheduler's AP setup call after SMP has counted the CPU online.
@@ -343,7 +395,7 @@ used_cpus_text: db "Scheduling CPUs used: ", 0
 gap_text: db "Maximum BSP service overrun (ns): ", 0
 status_text: db "Unexpected thread exit status: ", 0
 wake_text: db "No rejected wake IPI was retried for the same target and idle epoch.", 10, 0
-stale_text: db "The delayed wake IPI was never delivered.", 10, 0
+stale_text: db "The delayed and duplicate wake IPIs were not both delivered.", 10, 0
 align 4096
 test_program:
     incbin "scheduler-program.bin"
@@ -359,6 +411,8 @@ shared_process: resb 3 * sched_process_size
 scheduling_mask: resq 4
 wake_retry_seen: resd 1
 service_count:  resd 1
+retirement_pauses: resd 1
+retirement_failed: resb 1
 %ifdef TEST_REJECT_AP_SETUP
 ap_setup_rejections: resd 1
 %endif

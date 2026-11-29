@@ -45,6 +45,7 @@ extern command_mount, command_umount
 extern command_echo
 extern launch_program_path
 extern command_jobs, command_fg, command_kill
+extern jobs_shutdown
 
 section .text
 global kernel_main, prompt
@@ -282,6 +283,7 @@ command_reboot:
     call    vfs_shutdown
     test    rax, rax
     jnz     power_error
+    call    jobs_shutdown
     lea     rdi, [rel reboot_text]
     call    console_write_cstr
     call    net_shutdown
@@ -343,6 +345,7 @@ command_halt:
     call    vfs_shutdown
     test    rax, rax
     jnz     power_error
+    call    jobs_shutdown
     lea     rdi, [rel poweroff_text]
     call    console_write_cstr
     call    net_shutdown

@@ -42,11 +42,15 @@ extern g_smp_online_cpus
 extern user_cpu_prepare
 extern pit_delay_us, timer_ns, net_timer, console_input_irq
 extern jobs_syscall, jobs_file_request, jobs_roots, jobs_roots_end, user_ap_irq_return
+%ifdef TEST_SCHEDULER_RETIREMENT
+extern scheduler_fixture_retirement
+%endif
 global scheduler_run, scheduler_syscall, scheduler_fault
 global scheduler_pit_irq, scheduler_lapic_irq, scheduler_wake_irq
 global scheduler_ap_entry, scheduler_spurious_irq, scheduler_cpu_epoch
 global scheduler_console_irq
 global scheduler_runtime_init, scheduler_runtime_step, scheduler_runtime_active
+global scheduler_bsp_idle
 global scheduler_ap_enabled
 global scheduler_submit, scheduler_cancel_process, scheduler_lock, scheduler_unlock
 global scheduler_init_frame
@@ -55,6 +59,8 @@ global scheduler_service_io
 global scheduler_empty_wakes
 global scheduler_dispatches, scheduler_idle_wakes, scheduler_wake_ipis
 global scheduler_lock_contention, scheduler_bsp_overrun
+global scheduler_bsp_service, scheduler_bsp_max_gap
+global scheduler_io_cancellations
 
 section .text
 
@@ -163,6 +169,33 @@ scheduler_runtime_step:
     mov     byte [rel bsp_dispatched], 0
     jmp     dispatch
 .done:
+    mov     qword [rel service_deadline], 0
+    mov     qword [rel service_last], 0
+    ret
+
+; Called by the shell after synchronous I/O and console work. Those calls
+; may already have consumed the one-shot timer armed at the last dispatch.
+scheduler_bsp_idle:
+    cmp     dword [rel living], 0
+    je      .idle
+    sub     rsp, 8
+    cmp     qword [rel lapic_base], 0
+    jne     .lapic
+    in      al, PIC_MASTER_DATA
+    test    al, 1
+    jz      .restore
+    mov     edi, 1
+    mov     esi, 1
+    call    net_timer
+    jmp     .restore
+.lapic:
+    call    timer_arm
+.restore:
+    add     rsp, 8
+.idle:
+    sti
+    hlt
+    cli
     ret
 
 ; BSP publishes a fully initialized main thread, with interrupts masked.
@@ -432,6 +465,7 @@ save_user:
     je      .check_return
     cmp     eax, USER_SYSCALL_VECTOR
     je      .syscall
+    mov     byte [rbx + sched_thread.exit_reason], SCHED_EXIT_FAULT
     or      eax, 0x100
     jmp     .exit
 .pit:
@@ -531,6 +565,7 @@ save_user:
     jmp     .sleep_until
 .defer_io:
     call    lock_queue
+    inc     dword [rel io_waiting]
     mov     byte [rbx + sched_thread.wait_kind], SCHED_WAIT_IO
     jmp     .block
 .spawn:
@@ -716,7 +751,10 @@ save_user:
     cmp     dword [rax + sched_thread.state], SCHED_BLOCKED
     jne     .cancel_sent
     cmp     byte [rax + sched_thread.wait_kind], SCHED_WAIT_IO_ACTIVE
-    je      .cancel_sent
+    jne     .cancel_parked
+    inc     qword [rel scheduler_io_cancellations]
+    jmp     .cancel_sent
+.cancel_parked:
     mov     rdi, rax
     call    unlink_waiter
     call    enqueue
@@ -730,6 +768,7 @@ save_user:
     mov     eax, [r12 + SF_RDI]
     jmp     .exit
 .bad_stack:
+    mov     byte [rbx + sched_thread.exit_reason], SCHED_EXIT_STACK
     mov     eax, 0x200
 .exit:
     mov     [rbx + sched_thread.status], rax
@@ -737,6 +776,7 @@ save_user:
     cmp     byte [rbx + sched_thread.cancelled], 0
     je      .retiring
 .cancel_locked:
+    mov     byte [rbx + sched_thread.exit_reason], SCHED_EXIT_CANCEL
     mov     qword [rbx + sched_thread.status], SCHED_CANCELLED
 .retiring:
     mov     dword [rbx + sched_thread.state], SCHED_RETIRING
@@ -762,6 +802,10 @@ retire_locked:
     lea     rax, [rel pml4_table]
     mov     cr3, rax
     mov     qword [rbx + sched_thread.saved_rsp], 0
+%ifdef TEST_SCHEDULER_RETIREMENT
+    mov     rdi, rbx
+    call    scheduler_fixture_retirement
+%endif
     mov     dword [rbx + sched_thread.state], SCHED_RECLAIMABLE
     cmp     byte [rel scheduler_runtime_active], 0
     je      .joiner
@@ -859,6 +903,7 @@ dispatch_locked:
     cmp     byte [rbx + sched_thread.cancelled], 0
     je      .switch
     mov     qword [rbx + sched_thread.status], SCHED_CANCELLED
+    mov     byte [rbx + sched_thread.exit_reason], SCHED_EXIT_CANCEL
     mov     dword [rbx + sched_thread.state], SCHED_RETIRING
     jmp     retire_locked
 .switch:
@@ -1227,6 +1272,8 @@ unlink_waiter:
     je      .sleep
     cmp     al, SCHED_WAIT_JOIN
     je      .join
+    cmp     al, SCHED_WAIT_IO
+    je      .io
     cmp     al, SCHED_WAIT_WORD
     jne     .done
     mov     rax, [rdi + sched_thread.process]
@@ -1240,10 +1287,15 @@ unlink_waiter:
     mov     rax, [rdi + sched_thread.wait_key]
     mov     qword [rax + sched_thread.joiner], 0
     ret
+.io:
+    dec     dword [rel io_waiting]
+    ret
 
 ; One BSP transaction per checkpoint. The parked frame and process stay
 ; pinned from claim through final copy-back or cancellation.
 scheduler_service_io:
+    cmp     dword [rel io_waiting], 0
+    je      .none
     push    rbx
     push    r12
     push    r13
@@ -1268,6 +1320,7 @@ scheduler_service_io:
     jnz     .next
     jmp     .unlock
 .claim:
+    dec     dword [rel io_waiting]
     mov     [rel io_cursor], ebx
     mov     rbx, rax
     mov     byte [rbx + sched_thread.wait_kind], SCHED_WAIT_IO_ACTIVE
@@ -1297,6 +1350,7 @@ scheduler_service_io:
     pop     r13
     pop     r12
     pop     rbx
+.none:
     ret
 
 ; With the queue lock held, initialize and publish a worker thread.
@@ -1338,6 +1392,7 @@ spawn_locked:
     mov     byte [rbx + sched_thread.joined], 0
     mov     byte [rbx + sched_thread.cancelled], 0
     mov     byte [rbx + sched_thread.legacy_worker], 0
+    mov     byte [rbx + sched_thread.exit_reason], 0
     mov     qword [rbx + sched_thread.joiner], 0
     inc     qword [r12 + sched_process.next_tid]
     mov     rax, [r12 + sched_process.next_tid]
@@ -1439,29 +1494,12 @@ bsp_checkpoint:
     jne     .done
     cmp     qword [rel bsp_service], 0
     je      .done
-    push    r14
-    call    timer_ns
-    cmp     rax, [rel service_deadline]
-    jb      .arm
-    mov     rdx, [rel service_deadline]
-    test    rdx, rdx
-    jz      .service
-    neg     rdx
-    add     rdx, rax
-    cmp     rdx, [rel scheduler_bsp_overrun]
-    jbe     .service
-    mov     [rel scheduler_bsp_overrun], rdx
-.service:
-    mov     r14, rax
-    mov     rdi, rax
-    call    [rel bsp_service]
-    add     rax, r14
-    mov     [rel service_deadline], rax
-    call    timer_ns
-.arm:
+    sub     rsp, 8
+    call    service_due
+    add     rsp, 8
     mov     rcx, [rel lapic_base]
     test    rcx, rcx
-    jz      .restore
+    jz      .done
     mov     rdx, [r15 + sched_cpu.slice_end]
     cmp     rdx, [rel service_deadline]
     cmova   rdx, [rel service_deadline]
@@ -1478,9 +1516,47 @@ bsp_checkpoint:
     mov     eax, 1
 .program:
     mov     [rcx + LAPIC_INITIAL], eax
-.restore:
-    pop     r14
 .done:
+    ret
+
+; Shell-side and user-return checkpoints share the same deadline.
+scheduler_bsp_service:
+    cmp     dword [rel living], 0
+    jne     service_due
+    ret
+
+service_due:
+    push    r14
+    call    timer_ns
+    cmp     rax, [rel service_deadline]
+    jb      .done
+    mov     rdx, [rel service_deadline]
+    test    rdx, rdx
+    jz      .gap
+    neg     rdx
+    add     rdx, rax
+    cmp     rdx, [rel scheduler_bsp_overrun]
+    jbe     .gap
+    mov     [rel scheduler_bsp_overrun], rdx
+.gap:
+    mov     rdx, [rel service_last]
+    mov     [rel service_last], rax
+    test    rdx, rdx
+    jz      .service
+    neg     rdx
+    add     rdx, rax
+    cmp     rdx, [rel scheduler_bsp_max_gap]
+    jbe     .service
+    mov     [rel scheduler_bsp_max_gap], rdx
+.service:
+    mov     r14, rax
+    mov     rdi, rax
+    call    [rel bsp_service]
+    add     rax, r14
+    mov     [rel service_deadline], rax
+    call    timer_ns
+.done:
+    pop     r14
     ret
 
 finish:
@@ -1523,6 +1599,7 @@ host_rsp0:      resq 1
 host_segments:  resb sched_segments_size
 host_cr0:       resq 1
 service_deadline: resq 1
+service_last:    resq 1
 bsp_service:    resq 1
 threads:        resq 1
 ready_head:     resq 1
@@ -1537,6 +1614,7 @@ queue_lock:     resd 1
 idle_count:     resd 1
 sleeping_count: resd 1
 io_cursor:      resd 1
+io_waiting:     resd 1
 alignb 8
 scheduler_empty_wakes: resq 1
 scheduler_dispatches: resq 1
@@ -1544,6 +1622,8 @@ scheduler_idle_wakes: resq 1
 scheduler_wake_ipis: resq 1
 scheduler_lock_contention: resq 1
 scheduler_bsp_overrun: resq 1
+scheduler_bsp_max_gap: resq 1
+scheduler_io_cancellations: resq 1
 scheduler_started: resb 1
 scheduler_runtime_active: resb 1
 scheduler_ap_enabled: resb 1

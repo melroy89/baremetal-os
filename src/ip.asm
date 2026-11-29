@@ -28,6 +28,7 @@ extern net_rx_boundary, net_rx_recycle, net_timer, net_irq_enable, net_irq_disab
 extern net_irq_rearm
 extern timer_ns, console_write_cstr, console_putc, write_u64, str_eq
 extern console_cancel_check, interrupted_text
+extern jobs_cpu_checkpoint, scheduler_bsp_idle
 
 global ip_mode, ip_command, ip_service, ip_info, command_ping, ip_usage
 global ip_checkpoint, ip_checkpoint_at
@@ -515,12 +516,12 @@ ip_wait_rx:
     jnz     .done
     sub     rsp, 8
     call    net_irq_rearm
-    add     rsp, 8
     test    eax, eax
-    jnz     .done
-    sti                              ; Deliver pending interrupts after HLT.
-    hlt
-    cli
+    jnz     .return
+    call    jobs_cpu_checkpoint
+    call    scheduler_bsp_idle
+.return:
+    add     rsp, 8
 .done:
     ret
 

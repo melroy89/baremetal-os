@@ -51,11 +51,7 @@ console_readline:
     dec     r14d
     jmp     .poll
 .halt:
-    ; Interrupts stay masked across the input check. STI defers interrupt
-    ; delivery until after HLT so input arriving during the check wakes us.
-    sti
-    hlt
-    cli
+    call    scheduler_bsp_idle
     mov     r14d, 3
     jmp     .poll
 

@@ -14,6 +14,9 @@
 %define SCHED_WAIT_LEGACY 4
 %define SCHED_WAIT_IO     5
 %define SCHED_WAIT_IO_ACTIVE 6
+%define SCHED_EXIT_FAULT  1
+%define SCHED_EXIT_STACK  2
+%define SCHED_EXIT_CANCEL 3
 
 struc sched_process
     .work_page: resq 1
@@ -62,6 +65,7 @@ struc sched_thread
     .joined:       resb 1
     .cancelled:    resb 1
     .legacy_worker: resb 1
+    .exit_reason:  resb 1
     alignb 8
 endstruc
 

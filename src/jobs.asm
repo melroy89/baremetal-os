@@ -23,6 +23,7 @@ struc job
     .frame_shape: resd 1
     .foreground: resb 1
     .name:      resb LINE_BUF_SIZE
+    .cwd:       resb LINE_BUF_SIZE
     .file_path: resb LINE_BUF_SIZE
     .output:    resb JOB_OUTPUT_BYTES
     .frame:     resb JOB_FRAME_BYTES
@@ -30,20 +31,25 @@ struc job
 endstruc
 
 extern scheduler_runtime_init, scheduler_runtime_step, scheduler_runtime_active
+extern scheduler_bsp_idle
+extern scheduler_bsp_service
 extern scheduler_submit, scheduler_cancel_process, scheduler_init_frame
 extern scheduler_service_io
 extern scheduler_lock, scheduler_unlock
 extern scheduler_parallelism
 extern user_cpu_prepare, user_address_space_init, user_stack_args
 extern user_file_open_at, user_file_read, user_file_close, user_file_absolute_path
+extern user_file_cwd
 extern page_alloc, page_free
 extern console_write, console_write_cstr, write_u64, console_putc
 extern console_cancel_begin, console_cancel_check, console_present_text, interrupted_line
 extern acpi_power_poll, ip_checkpoint_at, net_irq_rearm, ip_checkpoint_interval
-extern timer_ns
 global jobs_launch, jobs_checkpoint, jobs_syscall, jobs_roots, jobs_roots_end
 global command_jobs, command_fg, command_kill
 global jobs_file_request
+global jobs_cpu_checkpoint
+global jobs_shutdown
+global jobs_cancelled_copybacks
 
 section .text
 
@@ -103,6 +109,8 @@ jobs_launch:
     stosb
     test    al, al
     jnz     .copy_name
+    lea     rdi, [rbx + job.cwd]
+    call    user_file_cwd
 
     lea     rax, [rel jobs_roots]
     imul    edx, r14d, JOB_ROOT_BYTES
@@ -279,12 +287,25 @@ jobs_checkpoint:
     je      .inactive
     sub     rsp, 8
     call    scheduler_runtime_step
-    call    timer_ns
-    mov     rdi, rax
-    call    jobs_service
+    call    scheduler_bsp_service
+    call    scheduler_service_io
     add     rsp, 8
     jmp     jobs_reap
 .inactive:
+    ret
+
+; A shell network operation may have a filesystem transaction open. Its
+; wait can give the BSP to user work while deferring other disk requests.
+jobs_cpu_checkpoint:
+    cmp     byte [rel scheduler_runtime_active], 0
+    je      .done
+    sub     rsp, 8
+    inc     byte [rel defer_file_io]
+    call    scheduler_runtime_step
+    call    scheduler_bsp_service
+    dec     byte [rel defer_file_io]
+    add     rsp, 8
+.done:
     ret
 
 jobs_reap:
@@ -311,13 +332,46 @@ jobs_reap:
     pop     r12
     ret
 
+jobs_shutdown:
+    cmp     byte [rel scheduler_runtime_active], 0
+    je      .done
+    push    r12
+    push    r13
+    sub     rsp, 8
+    lea     r12, [rel jobs]
+    mov     r13d, JOB_LIMIT
+.next:
+    cmp     dword [r12 + job.process + sched_process.live], 0
+    je      .advance
+    mov     rdi, r12
+    call    scheduler_cancel_process
+.wait:
+    call    jobs_cpu_checkpoint
+    cmp     dword [r12 + job.process + sched_process.live], 0
+    je      .advance
+    call    scheduler_bsp_idle
+    jmp     .wait
+.advance:
+    add     r12, job_size
+    dec     r13d
+    jnz     .next
+    call    jobs_reap
+    add     rsp, 8
+    pop     r13
+    pop     r12
+.done:
+    ret
+
 ; Network and console services remain local to the BSP.
 jobs_service:
     sub     rsp, 8
     mov     rax, rdi
     call    ip_checkpoint_at
     call    net_irq_rearm
+    cmp     byte [rel defer_file_io], 0
+    jne     .interval
     call    scheduler_service_io
+.interval:
     add     rsp, 8
     jmp     ip_checkpoint_interval
 
@@ -468,9 +522,7 @@ foreground_job:
     call    console_cancel_check
     test    rax, rax
     jnz     .cancel
-    sti
-    hlt
-    cli
+    call    scheduler_bsp_idle
     jmp     .wait
 .cancel:
     mov     rdi, rbx
@@ -479,18 +531,29 @@ foreground_job:
 .finished:
     call    flush_foreground
     mov     rax, [rbx + job.process + sched_process.threads]
-    mov     rdi, [rax + sched_thread.status]
-    cmp     rdi, SCHED_CANCELLED
+    mov     rdx, [rax + sched_thread.status]
+    cmp     byte [rax + sched_thread.exit_reason], SCHED_EXIT_CANCEL
     je      .interrupted
-    push    rdi
-    sub     rsp, 8
+    cmp     byte [rax + sched_thread.exit_reason], SCHED_EXIT_STACK
+    je      .bad_stack
     lea     rdi, [rel exit_text]
+    cmp     byte [rax + sched_thread.exit_reason], SCHED_EXIT_FAULT
+    jne     .report
+    lea     rdi, [rel fault_text]
+    and     edx, 255
+.report:
+    push    rdx
+    sub     rsp, 8
     call    console_write_cstr
     add     rsp, 8
     pop     rdi
     call    write_u64
     mov     edi, 10
     call    console_putc
+    jmp     .retire
+.bad_stack:
+    lea     rdi, [rel stack_text]
+    call    console_write_cstr
     jmp     .retire
 .interrupted:
     lea     rdi, [rel interrupted_line]
@@ -614,13 +677,16 @@ jobs_file_request:
     js      .io_error
     call    scheduler_lock
     cmp     byte [r13 + sched_thread.cancelled], 0
-    jne     .skip_copy
+    jne     .cancelled_copy
     lea     rsi, [rel file_buffer]
     mov     rdi, r14
     mov     rcx, r15
     rep     movsb
     add     [rbx + job.file_offset], r15
-.skip_copy:
+    jmp     .copy_done
+.cancelled_copy:
+    inc     qword [rel jobs_cancelled_copybacks]
+.copy_done:
     call    scheduler_unlock
     mov     rax, r15
     jmp     .done
@@ -647,6 +713,32 @@ jobs_file_request:
     repne   scasb
     je      .invalid
     lea     rdi, [rel request_path]
+    cmp     byte [rdi], '/'
+    je      .open_path
+    ; Resolve relative operands against the job's launch directory.
+    lea     rsi, [rbx + job.cwd]
+    lea     rdi, [rel absolute_request]
+.cwd:
+    lodsb
+    test    al, al
+    jz      .relative
+    stosb
+    jmp     .cwd
+.relative:
+    mov     al, '/'
+    stosb
+    mov     rax, rdi
+    lea     rdx, [rel absolute_request]
+    sub     rax, rdx
+    mov     rcx, [r12 + SF_RSI]
+    add     rax, rcx
+    cmp     rax, LINE_BUF_SIZE
+    jae     .invalid
+    lea     rsi, [rel request_path]
+    inc     rcx
+    rep     movsb
+    lea     rdi, [rel absolute_request]
+.open_path:
     mov     rsi, [r12 + SF_RDX]
     mov     [rbx + job.file_offset], rsi
     call    user_file_open_at
@@ -805,6 +897,8 @@ done_text:    db "Done job ", 0
 cpu_usage_text: db " | CPUs used: ", 0
 missing_text: db "No such job.", 10, 0
 exit_text:    db "Program exited with status ", 0
+fault_text:   db "Program fault (CPU exception vector) ", 0
+stack_text:   db "Program fault: invalid stack pointer.", 10, 0
 oom_text:     db "Not enough memory to start a job.", 10, 0
 size_text:    db "Program must be between 1 and 4096 bytes.", 10, 0
 nx_text:      db "Running jobs requires NX support.", 10, 0
@@ -822,3 +916,7 @@ console_buffer: resb JOB_OUTPUT_BYTES
 frame_buffer:   resb JOB_FRAME_BYTES
 request_path:   resb LINE_BUF_SIZE
 file_buffer:    resb USER_READ_MAX
+absolute_request: resb LINE_BUF_SIZE
+defer_file_io:  resb 1
+alignb 8
+jobs_cancelled_copybacks: resq 1

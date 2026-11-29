@@ -70,8 +70,9 @@ $(BUILD)/scheduler-smp.o: src/smp.asm src/os_constants.inc | $(BUILD)
 
 $(BUILD)/scheduler.o: src/scheduler.inc src/user_abi.inc
 
-$(BUILD)/scheduler-pit.o: src/scheduler.asm src/scheduler.inc src/os_constants.inc src/user_abi.inc | $(BUILD)
-	$(NASM) -f elf64 -Isrc/ -DTEST_ZERO_LAPIC_TICKS $< -o $@
+$(BUILD)/scheduler-pit.o: SCHEDULER_TEST := -DTEST_ZERO_LAPIC_TICKS
+$(BUILD)/scheduler-fixture-core.o $(BUILD)/scheduler-pit.o: src/scheduler.asm src/scheduler.inc src/os_constants.inc src/user_abi.inc | $(BUILD)
+	$(NASM) -f elf64 -Isrc/ -DTEST_SCHEDULER_RETIREMENT $(SCHEDULER_TEST) $< -o $@
 
 $(BUILD)/scheduler-program.bin: tests/scheduler_program.asm src/scheduler.inc src/os_constants.inc src/user_abi.inc | $(BUILD)
 	$(NASM) -f bin -Isrc/ $< -o $@
@@ -83,9 +84,9 @@ $(BUILD)/scheduler-ap-reject-fixture.o: tests/scheduler_fixture.asm src/schedule
 	$(NASM) -f elf64 -Isrc/ -I$(BUILD)/ -DTEST_REJECT_AP_SETUP $< -o $@
 
 SCHEDULER_FIXTURES := $(addprefix $(BUILD)/,scheduler-fixture.elf scheduler-pit-fixture.elf scheduler-ap-reject-fixture.elf)
-$(BUILD)/scheduler-fixture.elf64: $(BUILD)/scheduler.o $(BUILD)/scheduler-fixture.o
+$(BUILD)/scheduler-fixture.elf64: $(BUILD)/scheduler-fixture-core.o $(BUILD)/scheduler-fixture.o
 $(BUILD)/scheduler-pit-fixture.elf64: $(BUILD)/scheduler-pit.o $(BUILD)/scheduler-fixture.o
-$(BUILD)/scheduler-ap-reject-fixture.elf64: $(BUILD)/scheduler.o $(BUILD)/scheduler-ap-reject-fixture.o
+$(BUILD)/scheduler-ap-reject-fixture.elf64: $(BUILD)/scheduler-fixture-core.o $(BUILD)/scheduler-ap-reject-fixture.o
 $(SCHEDULER_FIXTURES:.elf=.elf64): $(filter-out $(BUILD)/boot.o $(BUILD)/smp.o $(BUILD)/scheduler.o,$(OBJECTS)) $(BUILD)/scheduler-boot.o $(BUILD)/scheduler-smp.o src/linker.ld
 	$(LD) -m elf_x86_64 -T src/linker.ld -z max-page-size=0x1000 -z noexecstack \
 		--wrap=apic_send_ipi --wrap=user_cpu_prepare $(filter %.o,$^) -o $@

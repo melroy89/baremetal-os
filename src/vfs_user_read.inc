@@ -1,7 +1,17 @@
 ; The foreground app owns a single read cursor until it returns to the shell.
 section .text
 global user_file_open_at, user_file_read, user_file_close
-global user_file_absolute_path
+global user_file_absolute_path, user_file_cwd
+
+; rdi = LINE_BUF_SIZE bytes of job storage.
+user_file_cwd:
+    lea     rsi, [rel current_path + path_state.text]
+.copy:
+    lodsb
+    stosb
+    test    al, al
+    jnz     .copy
+    ret
 
 ; Copy the most recently resolved file path into a LINE_BUF_SIZE buffer.
 ; resolve_path checked the combined directory and operand lengths.
