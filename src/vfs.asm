@@ -4,6 +4,7 @@ default rel
 
 %include "os_constants.inc"
 %include "volume.inc"
+%include "user_abi.inc"
 
 %define RAM_MOUNT 1
 %define PATH_DEPTH 32
@@ -25,7 +26,6 @@ endstruc
 
 extern ramfs_visit, fat_visit, ext_visit
 extern ramfs_ls, ramfs_cat, ramfs_write, ramfs_rm, ramfs_touch
-extern user_run_file, user_run_disk
 extern fat_mount, fat_unmount, fat_list, fat_cat
 extern fat_write, fat_rm, fat_touch, fat_find_dir, fat_check, fat_repair
 extern fat_mkdir
@@ -40,9 +40,9 @@ extern block_selected, block_writable
 extern console_write_cstr, console_putc, str_eq
 
 section .text
-global copy_operand
+global copy_operand, shell_word
 global command_ls, command_cat, command_rm, command_touch, command_cd, command_pwd
-global command_mkdir, launch_program_path
+global command_mkdir, vfs_program_lookup
 global vfs_shutdown, vfs_dir_busy, path_not_directory
 global vfs_write, command_mount, command_umount
 global disk_check_volume, disk_repair_volume
@@ -105,9 +105,31 @@ command_cat:
     lea     rsi, [rel cat_handlers]
     jmp     file_command
 
-launch_program_path:
-    lea     rsi, [rel run_handlers]
-    jmp     file_command
+; Return the RAM program data and length, or zero and an error message.
+; A missing RAM file returns zero in both registers.
+vfs_program_lookup:
+    sub     rsp, 8
+    mov     esi, 1
+    call    resolve_path
+    test    rax, rax
+    jnz     .error
+    call    work_location
+    cmp     rax, RAM_MOUNT
+    jne     .disk
+    lea     rdi, [rel component]
+    call    ramfs_lookup
+    test    rax, rax
+    jnz     .done
+    xor     edx, edx
+    jmp     .done
+.disk:
+    lea     rax, [rel program_volume]
+.error:
+    mov     rdx, rax
+    xor     eax, eax
+.done:
+    add     rsp, 8
+    ret
 
 command_rm:
     cmp     byte [rdi], 0
@@ -1127,10 +1149,10 @@ ext_mounted_rw: db "Ext2 mounted read-write.", 10, 0
 ext_unmounted: db "Ext2 unmounted.", 10, 0
 ext_readonly_text: db "Ext2 is read-only.", 10, 0
 ext_check: db "disk check requires a FAT32 volume.", 10, 0
+program_volume:  db "Programs must be loaded from /ram.", 10, 0
 
 align 8
 cat_handlers: dq ramfs_cat, fat_cat, ext_cat
-run_handlers: dq user_run_file, user_run_disk, user_run_disk
 rm_handlers:  dq ramfs_rm, fat_rm, ext_rm
 touch_handlers: dq ramfs_touch, fat_touch, ext_touch
 mkdir_handlers: dq mkdir_unsupported, fat_mkdir, ext_mkdir
@@ -1144,6 +1166,7 @@ component:    resb LINE_BUF_SIZE
 
 %include "vfs_copy.inc"
 %include "vfs_read.inc"
+%include "vfs_user_read.inc"
 %include "vfs_transfer.inc"
 %include "vfs_move.inc"
 %include "vfs_namespace.inc"

@@ -12,12 +12,13 @@ trap 'rm -rf -- "$files"' EXIT
 for fixture in status fault kernel code stack bad_sp spin long_write; do
     cp "$build/user-fixture-$fixture" "$files/$fixture"
 done
+cp "$build/user-fixture-argv" "$files/argv-check"
 touch "$files/empty"
 truncate -s 4097 "$files/oversize"
 tar -xf "$build/hello.tar" -C "$files" hello
 cp "$files/hello" "$files/two words"
 tar --format=ustar -cf "$files/programs.tar" -C "$files" \
-    hello status fault kernel code stack bad_sp spin long_write empty oversize 'two words'
+    hello status fault kernel code stack bad_sp spin long_write argv-check empty oversize 'two words'
 
 check_command() {
     printf '%s\r' "$1" >&"$serial_write"
@@ -64,6 +65,9 @@ check_user() {
     check_command $'/ra\the\t' "$hello_output"
     check_command '/ram/missing' 'File not found\.'
     check_command '  /ram/two words  ' "$hello_output"
+    check_command '/ram/argv-check ""' 'Program exited with status 2'
+    check_command '"/ram/argv-check" "" next ""' 'Program exited with status 4'
+    check_command 'cp "" /ram/new' 'Usage: cp SOURCE DEST'
     check_command '/help' 'Show console commands'
     check_command $'/he\t' 'Show console commands'
     check_command '/help extra' 'Unknown command\.'

@@ -148,12 +148,29 @@ command_cp:
     pop     rbx
     ret
 
-; Only an opening quote starts quoted syntax. Decode \" and \\ inside quotes.
-; Return the operand in rdi, remaining input in rsi, and CF on bad syntax.
+; File operands require a nonempty word.
 copy_operand:
+    sub     rsp, 8
+    call    shell_word
+    lea     rsp, [rsp + 8]
+    jc      .done
+    cmp     byte [rdi], 0
+    je      .empty
+    clc
+.done:
+    ret
+.empty:
+    stc
+    ret
+
+; Decode one shell word, including an empty quoted word. Return the word in
+; rdi, remaining input in rsi, and CF on bad syntax.
+shell_word:
     cmp     byte [rdi], '"'
     je      .quoted
     mov     rsi, rdi
+    cmp     byte [rdi], 0
+    je      .bad
 .word:
     mov     al, [rsi]
     test    al, al
@@ -201,8 +218,6 @@ copy_operand:
     cmp     byte [rsi], ' '
     je      .skip
 .end:
-    cmp     byte [rdi], 0
-    je      .bad
     clc
     ret
 .bad:

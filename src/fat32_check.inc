@@ -159,6 +159,7 @@ check_free_bitmap:
     dec     eax
     mov     [rel check_page_count], eax
     mov     rdi, [rbx + rax * 8]
+    mov     qword [rbx + rax * 8], 0
     call    page_free
     jmp     .page
 .done:

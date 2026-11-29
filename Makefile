@@ -15,11 +15,11 @@ RAM     ?= 64M
 SMP     ?= 1
 INITRAMFS ?=
 
-.PHONY: all os os-check os-run os-iso hello clean \
+.PHONY: all os os-check os-run os-iso hello hexdump clean \
 	test test-boot test-pages test-smp test-ramfs test-ata test-gpt test-fat32 test-storage \
 	test-network test-network-e1000 test-network-virtio test-network-dhcp-e1000 \
 	test-network-dhcp-virtio test-ext2 test-ext2-extended \
-	test-network-irq test-console-and-storage test-acpi-power test-user test-tftp test-tftp-e1000 test-tftp-virtio test-tftp-disk-faults
+	test-network-irq test-console-and-storage test-acpi-power test-user test-hexdump test-tftp test-tftp-e1000 test-tftp-virtio test-tftp-disk-faults
 
 all: os
 
@@ -38,7 +38,7 @@ $(BUILD)/drivers.o: src/history.inc src/console_edit.inc src/console_input.inc
 $(BUILD)/ip.o: src/udp.inc src/dhcp.inc src/dns.inc src/tftp.inc
 $(BUILD)/ext2.o: src/ext2_verify.inc src/ext2_features.inc src/ext2_tree.inc src/ext2_sparse.inc src/ext2_write.inc src/ext2_stream.inc src/ext2_remove.inc src/ext2_move.inc src/ext2_namespace.inc
 $(BUILD)/fat32.o: src/fat32_check.inc src/fat32_copy.inc src/fat32_stream.inc src/fat32_move.inc
-$(BUILD)/vfs.o: src/vfs_copy.inc src/vfs_read.inc src/vfs_transfer.inc src/vfs_move.inc src/vfs_namespace.inc
+$(BUILD)/vfs.o: src/vfs_copy.inc src/vfs_read.inc src/vfs_user_read.inc src/vfs_transfer.inc src/vfs_move.inc src/vfs_namespace.inc src/user_abi.inc
 $(BUILD)/disk.o $(BUILD)/ext2.o $(BUILD)/fat32.o $(BUILD)/vfs.o: src/volume.inc
 
 $(BUILD)/build_id.inc: $(BUILD_ID_INPUTS) | $(BUILD)
@@ -57,7 +57,7 @@ os-check: $(KERNEL)
 	readelf -l $(KERNEL)
 
 # Start the longer suites first when running with parallel make.
-test: os-check test-ext2 test-storage test-network test-console-and-storage test-acpi-power test-boot test-pages test-smp test-ramfs test-user test-tftp
+test: os-check test-ext2 test-storage test-network test-console-and-storage test-acpi-power test-boot test-pages test-smp test-ramfs test-user test-hexdump test-tftp
 
 hello: $(BUILD)/hello.tar
 
@@ -67,13 +67,26 @@ $(BUILD)/hello: apps/hello.asm src/user_abi.inc | $(BUILD)
 $(BUILD)/hello.tar: $(BUILD)/hello
 	tar --format=ustar -cf $@ -C $(BUILD) hello
 
+hexdump: $(BUILD)/hexdump.tar
+
+$(BUILD)/hexdump: apps/hexdump.asm src/user_abi.inc | $(BUILD)
+	$(NASM) -f bin -Isrc/ $< -o $@
+
+$(BUILD)/hexdump.tar: $(BUILD)/hexdump
+	tar --format=ustar -cf $@ -C $(BUILD) hexdump
+
 $(BUILD)/user-fixture-%: tests/user_fixture.asm src/user_abi.inc src/os_constants.inc | $(BUILD)
 	$(NASM) -f bin -Isrc/ -DTEST_$* $< -o $@
 
-USER_FIXTURES := $(addprefix $(BUILD)/user-fixture-,status fault kernel code stack bad_sp spin long_write)
+USER_FIXTURES := $(addprefix $(BUILD)/user-fixture-,status fault kernel code stack bad_sp spin long_write argv)
 
 test-user: $(KERNEL) $(BUILD)/hello.tar $(USER_FIXTURES)
 	bash tests/user_boot.sh "$(BUILD)"
+
+HEXDUMP_FIXTURES := $(addprefix $(BUILD)/user-fixture-,file_api file_fault file_spin)
+
+test-hexdump: $(KERNEL) $(BUILD)/hexdump.tar $(BUILD)/hello $(HEXDUMP_FIXTURES)
+	bash tests/hexdump_boot.sh "$(BUILD)"
 
 test-tftp: test-tftp-e1000 test-tftp-virtio test-tftp-disk-faults
 

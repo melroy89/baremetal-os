@@ -116,4 +116,14 @@ Both forms print `Hello, world!` and return to the prompt with exit status 0.
 
 The shell loads flat x86-64 binaries up to 4 KiB on CPUs with NX support. Writable RAM files, including TFTP downloads, hold up to 3,980 bytes each. Programs run in ring 3, one at a time in the foreground. Press **Ctrl+C** to stop a program and return to the shell.
 
-The entry point is the first byte of the image at `0x8000000000`. With `int 0x80`, use `rax=1` to write `rsi` bytes from `rdi` to the console. It returns the byte count or `-1` in `rax`. Use `rax=2` and set `edi` to the exit status to return to the shell. See [the example source](../apps/hello.asm).
+### Inspect a binary file with hexdump
+
+Run `make hexdump`, then boot with `make os-run INITRAMFS=build/hexdump.tar` or download `build/hexdump` to `/ram/hexdump` over TFTP.
+
+```text
+/ram/hexdump /ext/note.txt
+/ram/hexdump -s 0x100000000 -n 64 "/ext/sparse file.img"
+/ram/hexdump --help
+```
+
+The default shows the first 256 bytes. Use `-s` for the offset and `-n` for the length, up to 4,096 bytes. Both accept decimal or `0x` hexadecimal numbers. The dump stops at EOF. Use `--` before a path that starts with a dash.

@@ -21,34 +21,97 @@ default rel
 %define RESULT_STACK    2
 %define RESULT_CANCEL   3
 %define RESULT_POWER    4
+%define USER_ARG_MAX    64
 
 extern pml4_table, bsp_tss
 extern page_alloc, page_free
-extern ramfs_lookup, ramfs_not_found
+extern shell_word, vfs_program_lookup, ramfs_not_found
+extern user_file_open_at, user_file_read, user_file_close
 extern console_write_interruptible, console_write_cstr, console_putc, write_u64
 extern console_cancel_begin, console_cancel_check, interrupted_text
 extern acpi_power_poll
 extern ip_user_timer, ip_service, net_irq_rearm
 
 section .text
-global user_run_file, user_run_disk, user_syscall, user_fault, user_timer_irq
+global launch_program_path, user_syscall, user_fault, user_timer_irq
 
-; rdi = filename resolved within /ram.
-user_run_file:
+; A literal path wins over argument syntax, including a filename with spaces.
+launch_program_path:
+    push    rbx
+    push    r12
+    push    r13
+    mov     r12, rdi
+    lea     r13, [rel program_argv]
+    cmp     byte [r12], '"'
+    je      .parse
+    call    vfs_program_lookup
+    test    rax, rax
+    jz      .parse
+    mov     [r13], r12
+    mov     ebx, 1
+    jmp     .run
+.parse:
+    xor     ebx, ebx
+    mov     rdi, r12
+.next_arg:
+    cmp     ebx, USER_ARG_MAX
+    je      .bad_args
+    call    shell_word
+    jc      .bad_args
+    mov     [r13 + rbx * 8], rdi
+    inc     ebx
+    mov     rdi, rsi
+    cmp     byte [rdi], 0
+    jne     .next_arg
+    mov     rdi, [r13]
+    cmp     byte [rdi], '/'
+    je      .lookup
+    cmp     word [rdi], './'
+    je      .lookup
+    cmp     word [rdi], '..'
+    jne     .bad_args
+    cmp     byte [rdi + 2], '/'
+    jne     .bad_args
+.lookup:
+    call    vfs_program_lookup
+    test    rax, rax
+    jz      .error
+.run:
+    mov     dword [rel program_argc], ebx
+    mov     qword [r13 + rbx * 8], 0
+    mov     rdi, rax
+    mov     rsi, rdx
+    call    user_run
+    jmp     .done
+.bad_args:
+    lea     rdx, [rel args_text]
+.error:
+    test    rdx, rdx
+    jz      .missing
+    mov     rdi, rdx
+    call    console_write_cstr
+    jmp     .done
+.missing:
+    call    ramfs_not_found
+.done:
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+
+; rdi = image bytes, rsi = image size.
+user_run:
     push    rbx
     push    r12
     push    r13
     push    r14
     push    r15
-    call    ramfs_lookup
-    test    rax, rax
-    jz      .missing
-    test    rdx, rdx
+    test    rsi, rsi
     jz      .bad_size
-    cmp     rdx, PAGE_SIZE
+    cmp     rsi, PAGE_SIZE
     ja      .bad_size
-    mov     r12, rax
-    mov     r13, rdx
+    mov     r12, rdi
+    mov     r13, rsi
 
     mov     eax, 0x80000001
     cpuid
@@ -96,11 +159,16 @@ user_run_file:
     jnz     .free_pages
     mov     edi, 1
     call    ip_user_timer
+    mov     rdi, r15
+    call    user_stack_args
+    mov     rcx, rax
+    mov     edx, [rel program_argc]
     mov     rdi, r14
     mov     rsi, r15
     call    user_enter
     mov     ebx, eax
     mov     r12, rdx
+    call    user_file_close
     xor     edi, edi
     call    ip_user_timer
 .free_pages:
@@ -129,9 +197,6 @@ user_run_file:
     mov     edi, 10
     call    console_putc
     jmp     .done
-.missing:
-    call    ramfs_not_found
-    jmp     .done
 .bad_size:
     lea     rdi, [rel size_text]
     jmp     .print
@@ -153,11 +218,44 @@ user_run_file:
     pop     rbx
     ret
 
-user_run_disk:
-    lea     rdi, [rel volume_text]
-    jmp     console_write_cstr
+; Copy argument strings downward, then place argv on the aligned stack below
+; them. Convert each address to the user mapping before copying the vector.
+user_stack_args:
+    mov     r11, USER_STACK_BASE
+    sub     r11, rdi                    ; User virtual address minus physical address.
+    lea     r9, [rdi + PAGE_SIZE]
+    lea     r10, [rel program_argv]
+    mov     r8d, [rel program_argc]
+    xor     eax, eax
+.string:
+    dec     r8d
+    mov     rsi, [r10 + r8 * 8]
+    mov     rdi, rsi
+    mov     ecx, LINE_BUF_SIZE
+    repne   scasb
+    mov     rcx, rdi
+    sub     rcx, rsi
+    sub     r9, rcx
+    mov     rdi, r9
+    rep     movsb
+    lea     rdx, [r9 + r11]
+    mov     [r10 + r8 * 8], rdx
+    test    r8d, r8d
+    jnz     .string
+    mov     ecx, [rel program_argc]
+    inc     ecx                         ; Include the null argv terminator.
+    mov     rdx, rcx
+    shl     rdx, 3
+    sub     r9, rdx
+    and     r9, -16
+    mov     rdi, r9
+    mov     rsi, r10
+    rep     movsq
+    lea     rax, [r9 + r11]
+    ret
 
 ; rdi and rsi are the physical image and stack pages.
+; edx = argc, rcx = aligned initial stack pointer and argv address.
 ; Keep the kernel identity map supervisor-only in a separate PML4 slot.
 user_enter:
     push    rbx
@@ -200,8 +298,7 @@ user_enter:
     mov     fs, ax
     mov     gs, ax
     push    qword USER_DATA_SELECTOR
-    mov     rax, USER_STACK_TOP
-    push    rax
+    push    rcx
     push    qword 0x202                ; IF set, IOPL and DF clear.
     push    qword USER_CODE_SELECTOR
     mov     rax, USER_IMAGE_BASE
@@ -209,10 +306,10 @@ user_enter:
 
     xor     eax, eax
     xor     ebx, ebx
+    mov     edi, edx
+    mov     rsi, rcx
     xor     ecx, ecx
     xor     edx, edx
-    xor     edi, edi
-    xor     esi, esi
     xor     ebp, ebp
     xor     r8d, r8d
     xor     r9d, r9d
@@ -289,15 +386,10 @@ user_syscall:
     mov     rcx, USER_STACK_BASE
     cmp     [rsp + 32], rcx
     jb      .bad_stack
-    add     rcx, PAGE_SIZE
+    mov     rcx, USER_STACK_TOP
     cmp     [rsp + 32], rcx
     ja      .bad_stack
     pop     rcx
-    cmp     rax, USER_SYS_WRITE
-    jne     .invalid
-    test    rsi, rsi
-    jz      .return_zero
-
     push    rdi
     push    rsi
     push    rdx
@@ -306,34 +398,91 @@ user_syscall:
     push    r9
     push    r10
     push    r11
-    mov     rax, USER_STACK_BASE
-    cmp     rdi, rax
-    jae     .stack_buffer
-    mov     rax, USER_IMAGE_BASE
-    sub     rdi, rax
-    mov     eax, [rel user_pt]
-    jmp     .bounds
-.stack_buffer:
-    sub     rdi, rax
-    mov     eax, [rel user_pt + 2 * 8]
-.bounds:
-    cmp     rdi, PAGE_SIZE
-    jae     .bad_buffer
-    mov     edx, PAGE_SIZE
-    sub     rdx, rdi
-    cmp     rsi, rdx
-    ja      .bad_buffer
-    and     rax, -PAGE_SIZE
-    add     rdi, rax
-    push    rsi
+    sub     rsp, 8
+    cmp     rax, USER_SYS_OPEN_READ
+    je      .open
+    cmp     rax, USER_SYS_READ
+    je      .read
+    cmp     rax, USER_SYS_CLOSE
+    je      .close
+    cmp     rax, USER_SYS_WRITE
+    jne     .invalid
+    test    rsi, rsi
+    jz      .return_zero
+    xor     r8d, r8d
+    call    user_buffer
+    test    rax, rax
+    jz      .invalid
+    mov     rdi, rax
+    mov     [rsp], rsi
     call    console_write_interruptible
     test    rax, rax
     jnz     user_cancel
-    pop     rax
+    mov     rax, [rsp]
     jmp     .restore
-.bad_buffer:
+.open:
+    test    rsi, rsi
+    jz      .invalid
+    cmp     rsi, LINE_BUF_SIZE - 1
+    ja      .invalid
+    xor     r8d, r8d
+    call    user_buffer
+    test    rax, rax
+    jz      .invalid
+    mov     r8, rax
+    mov     rdi, rax
+    mov     rcx, rsi
+    xor     eax, eax
+    repne   scasb
+    je      .invalid                    ; The supplied bytes must contain no NUL.
+    lea     rdi, [rel user_path]
+    mov     rcx, rsi
+    mov     rsi, r8
+    rep     movsb
+    mov     byte [rdi], 0
+    lea     rdi, [rel user_path]
+    mov     rsi, rdx
+    call    user_file_open_at
+    jmp     .file_result
+.read:
+    cmp     rdi, USER_FILE_HANDLE
+    jne     .invalid
+    cmp     rdx, USER_READ_MAX
+    ja      .invalid
+    mov     rdi, rsi
+    mov     rsi, rdx
+    mov     r8d, 1
+    call    user_buffer
+    test    rax, rax
+    jz      .invalid
+    mov     [rsp], rax
+    lea     rdi, [rel user_read_buffer]
+    call    user_file_read
+    test    rax, rax
+    jle     .file_result
+    mov     rcx, rax
+    mov     rdi, [rsp]
+    lea     rsi, [rel user_read_buffer]
+    rep     movsb
+.file_result:
+    mov     [rsp], rax
+    call    console_cancel_check
+    test    rax, rax
+    jnz     user_cancel
+    mov     rax, [rsp]
+    jmp     .restore
+.close:
+    cmp     rdi, USER_FILE_HANDLE
+    jne     .invalid
+    call    user_file_close
+    jmp     .restore
+.return_zero:
+    xor     eax, eax
+    jmp     .restore
+.invalid:
     mov     rax, -1
 .restore:
+    add     rsp, 8
     pop     r11
     pop     r10
     pop     r9
@@ -343,18 +492,40 @@ user_syscall:
     pop     rsi
     pop     rdi
     iretq
-.return_zero:
-    xor     eax, eax
-    iretq
-.invalid:
-    mov     rax, -1
-    iretq
 .bad_stack:
     mov     eax, RESULT_STACK
     jmp     user_resume
 .exit:
     mov     edx, edi
     mov     eax, RESULT_EXIT
+    jmp     user_resume
+
+; Translate a buffer contained in one mapped user page. r8d is nonzero
+; when the caller needs a writable buffer. Preserve the syscall arguments.
+user_buffer:
+    mov     rax, USER_STACK_BASE
+    mov     ecx, [rel user_pt + 2 * 8]
+    cmp     rdi, rax
+    jae     .bounds
+    test    r8d, r8d
+    jnz     .invalid
+    mov     rax, USER_IMAGE_BASE
+    mov     ecx, [rel user_pt]
+.bounds:
+    neg     rax
+    add     rax, rdi
+    cmp     rax, PAGE_SIZE
+    jae     .invalid
+    mov     r8d, PAGE_SIZE
+    sub     r8, rax
+    cmp     rsi, r8
+    ja      .invalid
+    and     ecx, -PAGE_SIZE
+    add     rax, rcx
+    ret
+.invalid:
+    xor     eax, eax
+    ret
 
 ; Return to the suspended kernel call before the caller frees either page.
 user_resume:
@@ -386,7 +557,7 @@ stack_text:  db "Program fault: invalid stack pointer.", 10, 0
 size_text:   db "Program must be between 1 and 4096 bytes.", 10, 0
 nx_text:     db "Running programs requires CPU support for NX.", 10, 0
 memory_text: db "Not enough memory to run program.", 10, 0
-volume_text: db "Programs must be loaded from /ram.", 10, 0
+args_text:   db "Invalid program path or arguments (maximum 64 words).", 10, 0
 
 section .bss
 alignb PAGE_SIZE
@@ -395,3 +566,7 @@ user_pdpt:        resb PAGE_SIZE
 user_pd:          resb PAGE_SIZE
 user_pt:          resb PAGE_SIZE
 saved_kernel_rsp: resq 1
+program_argv:     resq USER_ARG_MAX + 1
+program_argc:     resd 1
+user_path:        resb LINE_BUF_SIZE
+user_read_buffer: resb USER_READ_MAX

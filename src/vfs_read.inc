@@ -5,7 +5,7 @@
 %endif
 
 section .text
-extern fat_copy_seek, crc32_foreground
+extern fat_range_open, fat_range_seek, fat_range_close, crc32_foreground
 global command_crc32range
 
 disk_reader_open:
@@ -19,6 +19,11 @@ disk_reader_open:
     mov     [rel reader_chunk], rax
     mov     qword [rel reader_offset], 0
     jmp     ext_open
+
+disk_range_open:
+    cmp     byte [rbp + mount_volume.type], FS_EXT2
+    je      ext_open
+    jmp     fat_range_open
 
 ext_chunk:
     sub     rsp, 8
@@ -107,7 +112,7 @@ command_crc32range:
     mov     rbx, rax
     jmp     .bounds
 .disk:
-    call    disk_reader_open
+    call    disk_range_open
     test    rax, rax
     jnz     .error
 .bounds:
@@ -156,12 +161,12 @@ command_crc32range:
     and     r15d, BLOCK_SIZE - 1
     mov     rdi, r12
     shr     rdi, 9
-    call    fat_copy_seek
+    call    fat_range_seek
     test    rax, rax
     jnz     .error
 .read:
     lea     rdi, [rel read_buffer]
-    call    [rel reader_chunk]
+    call    fat_copy_chunk
     test    rax, rax
     jnz     .error
     lea     rdi, [rel read_buffer]
@@ -198,6 +203,7 @@ command_crc32range:
     mov     rdi, rax
     call    console_write_cstr
 .done:
+    call    fat_range_close
     add     rsp, 8
     pop     r15
     pop     r14

@@ -36,7 +36,7 @@ global fat_write
 global fat_touch
 global fat_mkdir
 global fat_copy_open, fat_copy_chunk, fat_copy_write
-global fat_copy_seek
+global fat_range_open, fat_range_seek, fat_range_close
 global fat_rm
 global fat_find_dir
 global fat_validate_root
@@ -1468,7 +1468,8 @@ check_copy_chain:
     ; Copies already require matching mirrored links, so validate the length
     ; and both mirrors in one pass using the FAT sector cache.
     mov     dword [rel cached_fat_lba], -1
-    lea     rdx, [rel cached_fat_link]
+    mov     byte [rel fat_read_link_count], 0
+    lea     rdx, [rel fat_read_link]
 check_chain_with:
     push    rbx
     push    r12
@@ -1515,6 +1516,19 @@ check_chain_with:
     pop     r13
     pop     r12
     pop     rbx
+    ret
+
+; Read-only walks may span the entire chain. Poll every 64 links to avoid
+; reading the console I/O ports on every cached FAT lookup.
+fat_read_link:
+    inc     byte [rel fat_read_link_count]
+    test    byte [rel fat_read_link_count], 63
+    jnz     cached_fat_link
+    sub     rsp, 8
+    call    console_cancel_check
+    add     rsp, 8
+    test    rax, rax
+    jz      cached_fat_link
     ret
 
 free_chain:
@@ -1796,6 +1810,7 @@ new_head:            resd 1
 old_head:            resd 1
 cached_fat_lba:      resd 1
 alloc_cursor:        resd 1
+fat_read_link_count: resb 1
 slot_found:          resb 1
 slot_at_end:         resb 1
 slot_attr:           resb 1
