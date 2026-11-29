@@ -140,23 +140,13 @@ static void send_data(const struct transfer *transfer, unsigned int block,
 
 static void abort_after_packet(struct transfer *transfer, bool upload_request)
 {
-    unsigned char ack[] = { 0, ACK, 0, 0 };
-    unsigned char data[] = { 0, DATA, 0, 1, 'x' };
-    unsigned char error[] = "\0\5\0\0server aborted";
-    struct iovec packets[] = {
-        { .iov_base = upload_request ? ack : data,
-          .iov_len = upload_request ? sizeof(ack) : sizeof(data) },
-        { .iov_base = error, .iov_len = sizeof(error) },
-    };
-    struct mmsghdr messages[2] = {0};
-    for (size_t i = 0; i < 2; ++i) {
-        messages[i].msg_hdr.msg_name = &transfer->client;
-        messages[i].msg_hdr.msg_namelen = sizeof(transfer->client);
-        messages[i].msg_hdr.msg_iov = &packets[i];
-        messages[i].msg_hdr.msg_iovlen = 1;
-    }
-    if (sendmmsg(transfer->fd, messages, 2, 0) != 2)
-        err(1, "sendmmsg");
+    const char error[] = "server aborted";
+    // The guest test kernel holds the first packet until ERROR arrives.
+    if (upload_request)
+        send_packet(transfer, ACK, 0, NULL, 0);
+    else
+        send_packet(transfer, DATA, 1, "x", 1);
+    send_packet(transfer, ERROR, 0, error, sizeof(error));
 
     struct pollfd reply = { .fd = transfer->fd, .events = POLLIN };
     int ready = poll(&reply, 1, 250);

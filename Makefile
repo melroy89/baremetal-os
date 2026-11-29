@@ -89,12 +89,22 @@ test-tftp-virtio: $(KERNEL) $(BUILD)/hello $(BUILD)/tftp-peer
 	bash tests/tftp_boot.sh "$(BUILD)" virtio-net-pci,disable-legacy=on
 	bash tests/tftp_boot.sh "$(BUILD)" virtio-net-pci,disable-legacy=on disk
 
-test-tftp-disk-faults: $(KERNEL) $(BUILD)/hello $(BUILD)/tftp-peer $(BUILD)/smp-fixture-tftp_disk_memory.elf $(BUILD)/ext2-fixture-STREAM_FLUSH.elf
+test-tftp-disk-faults: $(KERNEL) $(BUILD)/hello $(BUILD)/tftp-peer $(BUILD)/smp-fixture-tftp_disk_memory.elf $(BUILD)/ext2-fixture-STREAM_FLUSH.elf $(BUILD)/tftp-abort-fixture.elf
 	bash tests/tftp_boot.sh "$(BUILD)" e1000 disk-low-memory
 	bash tests/tftp_boot.sh "$(BUILD)" e1000 disk-full
 	bash tests/tftp_boot.sh "$(BUILD)" e1000 disk-fault
 	bash tests/tftp_boot.sh "$(BUILD)" e1000 disk-last-block
 	bash tests/tftp_boot.sh "$(BUILD)" e1000 disk-server-abort
+
+$(BUILD)/tftp-abort-fixture.o: tests/tftp_abort_fixture.asm | $(BUILD)
+	$(NASM) -f elf64 $< -o $@
+
+$(BUILD)/tftp-abort-fixture.elf64: $(BUILD)/tftp-abort-fixture.o $(OBJECTS) src/linker.ld
+	$(LD) -m elf_x86_64 -T src/linker.ld -z max-page-size=0x1000 -z noexecstack \
+		--wrap=net_rx_poll $(filter %.o,$^) -o $@
+
+$(BUILD)/tftp-abort-fixture.elf: $(BUILD)/tftp-abort-fixture.elf64
+	$(OBJCOPY) --strip-all -O elf32-i386 $< $@
 
 test-boot: $(BUILD)/baremetal-os.iso
 	bash tests/boot_smoke.sh "$(BUILD)"

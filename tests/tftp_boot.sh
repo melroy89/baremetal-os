@@ -341,6 +341,7 @@ elif [[ $mode == disk* ]]; then
             check=check_ext2_last_block
             ;;
         disk-server-abort)
+            kernel="$build/tftp-abort-fixture.elf"
             check=check_server_abort
             ;;
     esac
