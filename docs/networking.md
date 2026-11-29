@@ -29,12 +29,24 @@ IPv4 fragmentation is unsupported. DNS uses UDP A queries and requires the guest
 
 ## Transfer files with TFTP
 
-Serve `example.bin` over TFTP and allow uploads to `example-back.bin`. With QEMU user networking, `10.0.2.2` is the host address.
+Bare Metal OS is the TFTP client. On a Debian or Ubuntu host, download and install the appropriate `.deb` from the [uftpd releases page](https://github.com/troglobit/uftpd/releases).
+
+On the host, create `~/tftp` once and reuse it for future transfers. Start `uftpd` in the foreground on port 6969.
 
 ```sh
-tftp get 10.0.2.2 example.bin /ram/example.bin
-tftp put 10.0.2.2 /ram/example.bin example-back.bin
+mkdir -p "$HOME/tftp"
+test -e "$HOME/tftp/example.bin" || printf 'TFTP test\n' > "$HOME/tftp/example.bin"
+uftpd -n -o ftp=0,tftp=6969,writable "$HOME/tftp"
 ```
+
+Leave the server running. With QEMU user networking, use `10.0.2.2:6969` at the Bare Metal OS prompt to download the file and upload it back as `example-back.bin`.
+
+```sh
+tftp get 10.0.2.2:6969 example.bin /ram/example.bin
+tftp put 10.0.2.2:6969 /ram/example.bin example-back.bin
+```
+
+For bridged networking, replace `10.0.2.2` in the guest commands with the host’s reachable address, such as `192.168.1.10`. Stop the server with Ctrl+C when done.
 
 Use `/ram` or a mounted FAT32 or ext2 volume for local paths. The server can be an IPv4 address or DNS name with an optional `:PORT` (default UDP 69). Double-quote filenames with spaces.
 

@@ -1,6 +1,6 @@
 # Optional applications
 
-To load an application into a running guest, serve its binary from `build/` over TFTP and [download it into `/ram`](networking.md#transfer-files-with-tftp) using the same filename.
+You can preload applications at boot or download them into `/ram` from a TFTP server.
 
 | Binary       | Description                                |
 | ------------ | ------------------------------------------ |
@@ -10,16 +10,38 @@ To load an application into a running guest, serve its binary from `build/` over
 
 ## Run the Hello World program
 
-Build with `make hello` and preload it with `make os-run INITRAMFS=build/hello.tar`.
-
-Run `/ram/hello` from anywhere or `./hello` from `/ram`. It prints `Hello, world!`.
-
-To try `hello` over TFTP, serve `build/hello` as `hello` on the host. In a running guest with QEMU user networking, enter these commands at the Bare Metal OS prompt.
+From the source checkout, build the app. This creates the `build/hello` binary and the `build/hello.tar` boot archive.
 
 ```sh
-tftp get 10.0.2.2 hello /ram/hello
+make hello
+```
+
+### Boot with the RAM disk
+
+On the host, start a new guest with the boot archive.
+
+```sh
+make os-run INITRAMFS=build/hello.tar
+```
+
+At the Bare Metal OS prompt, run `/ram/hello` or use `./hello` from `/ram`. It prints `Hello, world!`. This option works without networking.
+
+### Download over TFTP
+
+Optionally, load `hello` into a running guest over TFTP. Follow the [host server setup](networking.md#transfer-files-with-tftp), then copy the binary from the source checkout into `~/tftp`.
+
+```sh
+cp build/hello "$HOME/tftp/"
+```
+
+Download and run `hello` at the Bare Metal OS prompt.
+
+```sh
+tftp get 10.0.2.2:6969 hello /ram/hello
 /ram/hello
 ```
+
+To use QEMU’s built-in read-only TFTP server, place `hello` in a directory on the host and start QEMU with `-netdev user,id=net0,tftp=/path/to/directory -device e1000,netdev=net0` in place of `-nic none`. Use `10.0.2.2` without `:6969`. On UDP port 69, this address returns `Access violation` if QEMU’s TFTP directory is unset.
 
 ## Inspect a binary file with hexdump
 
