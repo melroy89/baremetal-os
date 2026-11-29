@@ -2,19 +2,19 @@
 
 Type `help` at the `baremetal>` prompt for the full command list.
 
-The VGA and serial editors support these shortcuts. Use an ANSI serial terminal with at least 80 columns.
+These shortcuts work in the on-screen console and over a serial connection. For serial access, use an ANSI-compatible terminal at least 80 columns wide.
 
-| Keys                                   | Action                                                                               |
-| -------------------------------------- | ------------------------------------------------------------------------------------ |
-| **Left**, **Right**, **Home**, **End** | Move the cursor. **Ctrl+A** and **Ctrl+E** also move to the start and end.           |
-| **Backspace**, **Delete**              | Erase before or after the cursor.                                                    |
-| **Up**, **Down**                       | Recall up to 16 commands. Going past the newest entry restores the draft and cursor. |
-| **Ctrl+W**, **Ctrl+U**, **Ctrl+K**     | Erase the preceding word, to the start, or to the end, respectively.                 |
-| **Ctrl+L**                             | Clear the visible screen and redraw the draft. Keeps scrollback.                     |
-| **Ctrl+D**                             | Delete forward in a draft. At an empty prompt, halt cleanly.                         |
+| Keys                                   | Action                                                                                |
+| -------------------------------------- | ------------------------------------------------------------------------------------- |
+| **Left**, **Right**, **Home**, **End** | Move the cursor. **Ctrl+A** and **Ctrl+E** also move to the start and end.            |
+| **Backspace**, **Delete**              | Erase before or after the cursor.                                                     |
+| **Up**, **Down**                       | Recall up to 16 commands. Going past the newest entry restores the draft and cursor.  |
+| **Ctrl+W**, **Ctrl+U**, **Ctrl+K**     | Erase the preceding word, to the start, or to the end, respectively.                  |
+| **Ctrl+L**                             | Clear the visible screen and redraw the draft. Keeps scrollback.                      |
+| **Ctrl+D**                             | Delete forward in a draft. At an empty prompt, halt cleanly.                          |
 | **Ctrl+C**                             | Discard the draft, stop a program, or interrupt `cat`, `echo`, `cp`, `mv`, or `tftp`. |
-| **Tab**                                | Complete a command, path, or mount partition using the text before the cursor.       |
-| **Page Up**, **Page Down**             | Browse up to 256 rows of VGA scrollback.                                             |
+| **Tab**                                | Complete a command, path, or mount partition using the text before the cursor.        |
+| **Page Up**, **Page Down**             | Browse up to 256 rows of VGA scrollback.                                              |
 
 Long lines scroll horizontally and can be up to 1,023 bytes. In a serial session, use your terminal’s scrollback. File updates continue once they can no longer be cancelled safely.
 
@@ -103,18 +103,9 @@ Archive files (like this `hello.txt` example file) are read-only. Removing a wri
 
 ### Run the Hello World program
 
-From the source checkout, build the example with `make hello`. To preload it from the boot archive, run `make os-run INITRAMFS=build/hello.tar`. You can also [download `build/hello` into `/ram/hello` with TFTP](networking.md#transfer-files-with-tftp) after booting with networking enabled.
+Build with `make hello` and preload it with `make os-run INITRAMFS=build/hello.tar`. With networking enabled, you can also [download `build/hello` to `/ram/hello` over TFTP](networking.md#transfer-files-with-tftp).
 
-At the prompt, enter `/ram/hello` from any directory, or use a relative path.
-
-```text
-cd /ram
-./hello
-```
-
-Both forms print `Hello, world!` and return to the prompt with exit status 0.
-
-The shell loads flat x86-64 binaries up to 4 KiB on CPUs with NX support. Writable RAM files, including TFTP downloads, hold up to 3,980 bytes each. Programs run in ring 3, one at a time in the foreground. Press **Ctrl+C** to stop a program and return to the shell.
+Run `/ram/hello` from anywhere or `./hello` from `/ram`. It prints `Hello, world!`.
 
 ### Inspect a binary file with hexdump
 

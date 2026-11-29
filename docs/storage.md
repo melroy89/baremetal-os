@@ -1,6 +1,6 @@
 # Disk storage
 
-`disk0` is the PIIX3 primary master. `disk1` is the first usable modern virtio-blk device, even when it is the only disk. Both drivers use 512-byte logical sectors. Disk inspection commands default to the first available disk.
+In QEMU, a disk in the first IDE slot (`index=0`) appears as `disk0`. The first supported VirtIO block disk appears as `disk1`, even if it is the only disk. Disk inspection commands default to the first available disk.
 
 For direct QEMU boot with `-machine pc`, add one of these drives. Use `format=qcow2` for a QCOW2 image.
 
@@ -33,13 +33,13 @@ Use `-o ro` for read-only mounts. Writable mounts require a device that can flus
 
 ## Ext2
 
-On Linux, create a 64 MiB ext2 image.
+On Linux, create a 64 MiB ext2 filesystem image.
 
 ```sh
 mke2fs -t ext2 volume.img 64M
 ```
 
-If the ext2 volume is on GPT partition 2 of `disk0`, mount it in the guest.
+Copy the filesystem image into GPT partition 2 of a disk image, then attach that disk as `disk0`. Run these commands in the guest.
 
 ```text
 mount disk0p2 /ext
@@ -62,7 +62,7 @@ This example assumes GPT partition 1 contains a FAT32 volume.
 
 File commands work in existing FAT32 directories with ASCII 8.3 names. You can read and replace files through short aliases such as `LONGFI~1.TXT`. Use `mkdir PATH` to create one directory with an 8.3 name. Use `rm PATH` to remove a file or an empty directory. FAT32 entries with long-name records or the read-only attribute are protected from removal, as are the current directory and its ancestors.
 
-`mv` accepts short names in the same directory when the destination is unused and the directory has no live long-name entries.
+`mv` renames writable files within the same directory. Use an unused 8.3 name in a directory with no live long-name entries.
 
 ```text
 mount disk0p1 /disk

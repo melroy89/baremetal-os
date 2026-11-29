@@ -29,7 +29,7 @@ IPv4 fragmentation is unsupported. DNS uses UDP A queries and requires the guest
 
 ## Transfer files with TFTP
 
-Run `make hello`, serve `build/hello` over TFTP, and allow uploads to `hello-back`. In QEMU user networking, `10.0.2.2` reaches the host.
+Build with `make hello`, serve `build/hello` over TFTP, and enable writes for `hello-back`. With QEMU user networking, `10.0.2.2` is the host address.
 
 ```text
 tftp get 10.0.2.2 hello /ram/hello
@@ -37,11 +37,7 @@ tftp get 10.0.2.2 hello /ram/hello
 tftp put 10.0.2.2 /ram/hello hello-back
 ```
 
-Local paths can be on `/ram` or mounted FAT32 and ext2 volumes. For example, `tftp get 10.0.2.2 backup.bin /ext/backup.bin` streams to disk. Disk transfers support up to 33,553,919 bytes, and `/ram` downloads hold up to 3,980 bytes.
-
-Use an IPv4 address or DNS name, with optional `:PORT` (default UDP 69). Double-quote filenames with spaces.
-
-Ctrl+C cancels before the download commits. Cancellation, timeout, or insufficient space leaves the destination untouched. Interrupted uploads may leave a partial remote file. Use TFTP on a trusted network.
+Use `/ram` or a mounted FAT32 or ext2 volume for local paths. The server can be an IPv4 address or DNS name with an optional `:PORT` (default UDP 69). Double-quote filenames with spaces.
 
 ## Send a raw frame
 
