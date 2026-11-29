@@ -41,7 +41,7 @@ mke2fs -t ext2 volume.img 64M
 
 Copy the filesystem image into GPT partition 2 of a disk image, then attach that disk as `disk0`. Run these commands in the guest.
 
-```text
+```sh
 mount disk0p2 /ext
 echo "Saved on ext2" > /ext/note.txt
 cat /ext/note.txt
@@ -64,7 +64,7 @@ File commands work in existing FAT32 directories with ASCII 8.3 names. You can r
 
 `mv` renames writable files within the same directory. Use an unused 8.3 name in a directory with no live long-name entries.
 
-```text
+```sh
 mount disk0p1 /disk
 cd /disk
 echo "Saved on disk" > note.txt

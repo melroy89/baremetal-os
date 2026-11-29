@@ -20,7 +20,7 @@ Attach a modern `virtio-net` or QEMU `e1000` adapter. The kernel prefers a usabl
 
 For direct boot with QEMU's user network, replace `-nic none` with `-netdev user,id=net0 -device virtio-net-pci,netdev=net0,disable-legacy=on`. For `e1000`, use `-nic user,model=e1000`. Wait for `net info` to show an IPv4 address before running the ping.
 
-```text
+```sh
 net info
 ping 10.0.2.2
 ```
@@ -29,12 +29,11 @@ IPv4 fragmentation is unsupported. DNS uses UDP A queries and requires the guest
 
 ## Transfer files with TFTP
 
-Build with `make hello`, serve `build/hello` over TFTP, and enable writes for `hello-back`. With QEMU user networking, `10.0.2.2` is the host address.
+Serve `example.bin` over TFTP and allow uploads to `example-back.bin`. With QEMU user networking, `10.0.2.2` is the host address.
 
-```text
-tftp get 10.0.2.2 hello /ram/hello
-/ram/hello
-tftp put 10.0.2.2 /ram/hello hello-back
+```sh
+tftp get 10.0.2.2 example.bin /ram/example.bin
+tftp put 10.0.2.2 /ram/example.bin example-back.bin
 ```
 
 Use `/ram` or a mounted FAT32 or ext2 volume for local paths. The server can be an IPv4 address or DNS name with an optional `:PORT` (default UDP 69). Double-quote filenames with spaces.
@@ -43,7 +42,7 @@ Use `/ram` or a mounted FAT32 or ext2 volume for local paths. The server can be 
 
 Use the peer's colon-separated MAC address and a four-digit hexadecimal EtherType of `0600` or higher.
 
-```text
+```sh
 net off
 echo Hello Ethernet > /ram/payload.txt
 net send 52:54:00:AB:CD:EF 88B5 payload.txt

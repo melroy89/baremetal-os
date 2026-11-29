@@ -87,6 +87,7 @@ The console starts at `/`. Run `help` for commands or `ls` to see available volu
 - [Console commands and RAM files](docs/console.md)
 - [Disk setup, GPT, ext2, and FAT32](docs/storage.md)
 - [IPv4 setup, Ethernet commands, and TFTP](docs/networking.md)
+- [Optional applications](docs/applications.md)
 - [Run with libvirt or Proxmox VE](docs/virtualization.md)
 
 ---

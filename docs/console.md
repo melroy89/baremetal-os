@@ -74,7 +74,7 @@ The console starts at `/`. Use `ls` there to see mounted volumes, or `cd /ram` t
 | `crc32 FILE`                    | Checksum a file in `/ram` from anywhere.                    |
 | `crc32range OFFSET LENGTH PATH` | Checksum up to 64 MiB of a file using decimal byte offsets. |
 
-```text
+```sh
 cd /ram
 echo "3 > 2" > comparison.txt
 cat comparison.txt
@@ -101,20 +101,4 @@ From source, use `make os-run INITRAMFS=ramfs.tar`. In GRUB, add `module /boot/r
 
 Archive files (like this `hello.txt` example file) are read-only. Removing a writable replacement restores the archived file. For duplicate archive names, the last entry wins.
 
-### Run the Hello World program
-
-Build with `make hello` and preload it with `make os-run INITRAMFS=build/hello.tar`. With networking enabled, you can also [download `build/hello` to `/ram/hello` over TFTP](networking.md#transfer-files-with-tftp).
-
-Run `/ram/hello` from anywhere or `./hello` from `/ram`. It prints `Hello, world!`.
-
-### Inspect a binary file with hexdump
-
-Run `make hexdump`, then boot with `make os-run INITRAMFS=build/hexdump.tar` or download `build/hexdump` to `/ram/hexdump` over TFTP.
-
-```text
-/ram/hexdump /ext/note.txt
-/ram/hexdump -s 0x100000000 -n 64 "/ext/sparse file.img"
-/ram/hexdump --help
-```
-
-The default shows the first 256 bytes. Use `-s` for the offset and `-n` for the length, up to 4,096 bytes. Both accept decimal or `0x` hexadecimal numbers. The dump stops at EOF. Use `--` before a path that starts with a dash.
+See [Optional applications](applications.md) for ready-to-build programs and their boot archives.
