@@ -65,7 +65,7 @@ The console starts at `/`. Run `help` for commands or `ls` to see available volu
 | `lspci`                    | List PCI devices.                                     |
 | `disk list`                | List disks, GPT partitions, and detected filesystems. |
 | `net info`                 | Show the Ethernet adapter and IPv4 configuration.     |
-| `tftp get`, `tftp put`     | Transfer binary files to and from `/ram`.              |
+| `tftp get`, `tftp put`     | Transfer files to or from `/ram` and mounted disks.   |
 | `ls [PATH]`                | List a directory or show mounts at `/`.               |
 | `cd PATH`, `pwd`           | Change or show the current directory.                 |
 | `cat PATH`                 | Print a file.                                         |
@@ -115,7 +115,7 @@ The image is `build/baremetal-os.iso`. If you added a GRUB platform after buildi
 
 ### Run the tests
 
-Run `make test` for the same suite as GitHub Actions, or use a focused target such as `make test-fat32`, `make test-tftp`, or `make test-boot`. The full suite needs the build and ISO tools above, plus QEMU, OVMF, `qemu-img`, `sgdisk`, `dosfstools`, `e2fsprogs`, `socat`, and Python 3.
+Run `make test` for the same suite as GitHub Actions, or use a focused target such as `make test-fat32`, `make test-tftp`, or `make test-boot`. The full suite needs the build and ISO tools above, plus QEMU, OVMF, `qemu-img`, `sgdisk`, `dosfstools`, `e2fsprogs`, `socat`, and a host C compiler with libc headers for the TFTP test peer.
 
 ### Kernel overview
 

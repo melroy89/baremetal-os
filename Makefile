@@ -2,6 +2,7 @@ NASM    ?= nasm
 LD      ?= ld
 OBJCOPY ?= objcopy
 QEMU    ?= qemu-system-x86_64
+HOSTCC  ?= cc
 
 BUILD   := build
 KERNEL  := $(BUILD)/baremetal-os.elf
@@ -18,7 +19,7 @@ INITRAMFS ?=
 	test test-boot test-pages test-smp test-ramfs test-ata test-gpt test-fat32 test-storage \
 	test-network test-network-e1000 test-network-virtio test-network-dhcp-e1000 \
 	test-network-dhcp-virtio test-ext2 test-ext2-extended \
-	test-network-irq test-console-and-storage test-acpi-power test-user test-tftp test-tftp-e1000 test-tftp-virtio
+	test-network-irq test-console-and-storage test-acpi-power test-user test-tftp test-tftp-e1000 test-tftp-virtio test-tftp-disk-faults
 
 all: os
 
@@ -35,9 +36,9 @@ $(BUILD)/boot.o $(BUILD)/user.o: src/user_abi.inc
 $(BUILD)/virtio_pci.o $(BUILD)/virtio_blk.o $(BUILD)/virtio_net.o: src/virtio_pci.inc
 $(BUILD)/drivers.o: src/history.inc src/console_edit.inc src/console_input.inc
 $(BUILD)/ip.o: src/udp.inc src/dhcp.inc src/dns.inc src/tftp.inc
-$(BUILD)/ext2.o: src/ext2_verify.inc src/ext2_features.inc src/ext2_tree.inc src/ext2_sparse.inc src/ext2_write.inc src/ext2_remove.inc src/ext2_move.inc src/ext2_namespace.inc
-$(BUILD)/fat32.o: src/fat32_check.inc src/fat32_copy.inc src/fat32_move.inc
-$(BUILD)/vfs.o: src/vfs_copy.inc src/vfs_read.inc src/vfs_move.inc src/vfs_namespace.inc
+$(BUILD)/ext2.o: src/ext2_verify.inc src/ext2_features.inc src/ext2_tree.inc src/ext2_sparse.inc src/ext2_write.inc src/ext2_stream.inc src/ext2_remove.inc src/ext2_move.inc src/ext2_namespace.inc
+$(BUILD)/fat32.o: src/fat32_check.inc src/fat32_copy.inc src/fat32_stream.inc src/fat32_move.inc
+$(BUILD)/vfs.o: src/vfs_copy.inc src/vfs_read.inc src/vfs_transfer.inc src/vfs_move.inc src/vfs_namespace.inc
 $(BUILD)/disk.o $(BUILD)/ext2.o $(BUILD)/fat32.o $(BUILD)/vfs.o: src/volume.inc
 
 $(BUILD)/build_id.inc: $(BUILD_ID_INPUTS) | $(BUILD)
@@ -74,14 +75,26 @@ USER_FIXTURES := $(addprefix $(BUILD)/user-fixture-,status fault kernel code sta
 test-user: $(KERNEL) $(BUILD)/hello.tar $(USER_FIXTURES)
 	bash tests/user_boot.sh "$(BUILD)"
 
-test-tftp: test-tftp-e1000 test-tftp-virtio
+test-tftp: test-tftp-e1000 test-tftp-virtio test-tftp-disk-faults
 
-test-tftp-e1000: $(KERNEL) $(BUILD)/hello $(BUILD)/smp-fixture-tftp_low_memory.elf
+$(BUILD)/tftp-peer: tests/tftp_peer.c | $(BUILD)
+	$(HOSTCC) $(HOSTCFLAGS) -std=c11 -Wall -Wextra $< -o $@
+
+test-tftp-e1000: $(KERNEL) $(BUILD)/hello $(BUILD)/tftp-peer $(BUILD)/smp-fixture-tftp_low_memory.elf
 	bash tests/tftp_boot.sh "$(BUILD)" e1000
 	bash tests/tftp_boot.sh "$(BUILD)" e1000 low-memory
+	bash tests/tftp_boot.sh "$(BUILD)" e1000 disk
 
-test-tftp-virtio: $(KERNEL) $(BUILD)/hello
+test-tftp-virtio: $(KERNEL) $(BUILD)/hello $(BUILD)/tftp-peer
 	bash tests/tftp_boot.sh "$(BUILD)" virtio-net-pci,disable-legacy=on
+	bash tests/tftp_boot.sh "$(BUILD)" virtio-net-pci,disable-legacy=on disk
+
+test-tftp-disk-faults: $(KERNEL) $(BUILD)/hello $(BUILD)/tftp-peer $(BUILD)/smp-fixture-tftp_disk_memory.elf $(BUILD)/ext2-fixture-STREAM_FLUSH.elf
+	bash tests/tftp_boot.sh "$(BUILD)" e1000 disk-low-memory
+	bash tests/tftp_boot.sh "$(BUILD)" e1000 disk-full
+	bash tests/tftp_boot.sh "$(BUILD)" e1000 disk-fault
+	bash tests/tftp_boot.sh "$(BUILD)" e1000 disk-last-block
+	bash tests/tftp_boot.sh "$(BUILD)" e1000 disk-server-abort
 
 test-boot: $(BUILD)/baremetal-os.iso
 	bash tests/boot_smoke.sh "$(BUILD)"
@@ -100,7 +113,7 @@ $(BUILD)/smp-fixture-%.o: tests/smp_boot_fixture.asm src/os_constants.inc | $(BU
 	$(NASM) -f elf64 -Isrc/ -DTEST_$* $< -o $@
 
 $(BUILD)/smp-fixture-missing_map.elf64 $(BUILD)/smp-fixture-one_page.elf64: SMP_WRAPPERS := --wrap=smp_init
-$(BUILD)/smp-fixture-tftp_low_memory.elf64: SMP_WRAPPERS := --wrap=smp_init
+$(BUILD)/smp-fixture-tftp_low_memory.elf64 $(BUILD)/smp-fixture-tftp_disk_memory.elf64: SMP_WRAPPERS := --wrap=smp_init
 $(BUILD)/smp-fixture-delayed_ap.elf64: SMP_WRAPPERS := --wrap=pit_delay_us --wrap=console_readline --wrap=smp_ping_irq --wrap=apic_send_ipi
 $(BUILD)/smp-fixture-lost_ping.elf64: SMP_WRAPPERS := --wrap=apic_send_ipi
 $(BUILD)/smp-fixture-crc32_work.elf64: SMP_WRAPPERS := --wrap=apic_send_ipi --wrap=console_readline --wrap=crc32_buffer
@@ -264,7 +277,7 @@ bench-ext2: $(addprefix $(BUILD)/ext2-bench-,4.elf 16.elf 64.elf)
 $(BUILD)/ext2-bench.o: tests/ext2_bench.asm | $(BUILD)
 	$(NASM) -f elf64 $< -o $@
 
-$(BUILD)/vfs-bench-%.o: src/vfs.asm src/vfs_copy.inc src/vfs_read.inc src/vfs_move.inc src/vfs_namespace.inc src/volume.inc src/os_constants.inc | $(BUILD)
+$(BUILD)/vfs-bench-%.o: src/vfs.asm src/vfs_copy.inc src/vfs_read.inc src/vfs_transfer.inc src/vfs_move.inc src/vfs_namespace.inc src/volume.inc src/os_constants.inc | $(BUILD)
 	$(NASM) -f elf64 -Isrc/ -DEXT_RANGE_BUFFER='($* * 1024)' $< -o $@
 
 $(BUILD)/ext2-bench-%.elf64: $(BUILD)/vfs-bench-%.o $(BUILD)/ext2-bench.o $(filter-out $(BUILD)/vfs.o,$(OBJECTS)) src/linker.ld

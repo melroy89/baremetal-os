@@ -25,7 +25,8 @@ jobs:
           sudo apt-get -o Acquire::Languages=none update
           sudo apt-get install -y --no-install-recommends \
             nasm grub-common grub-pc-bin grub-efi-amd64-bin \
-            mtools xorriso qemu-system-x86 qemu-utils ovmf-generic gdisk dosfstools e2fsprogs socat
+            mtools xorriso qemu-system-x86 qemu-utils ovmf-generic gdisk dosfstools e2fsprogs socat \
+            gcc libc6-dev
 
       - name: Build and test
         run: make -j"$(nproc)" --output-sync=target test

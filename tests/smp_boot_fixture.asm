@@ -7,6 +7,8 @@ default rel
 %define TEST_PAGE_COUNT 1
 %elifdef TEST_tftp_low_memory
 %define TEST_PAGE_COUNT 7            ; Six e1000 DMA pages and one RAM file.
+%elifdef TEST_tftp_disk_memory
+%define TEST_PAGE_COUNT 32           ; Fewer bytes than the 160 KiB disk payload.
 %endif
 
 %ifdef TEST_delayed_ap

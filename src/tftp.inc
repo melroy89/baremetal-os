@@ -2,7 +2,7 @@
 %define TFTP_PORT          69
 %define TFTP_BLOCK_SIZE    512
 %define TFTP_MAX_PACKET    (4 + TFTP_BLOCK_SIZE)
-%define TFTP_MAX_UPLOAD    (65535 * TFTP_BLOCK_SIZE - 1)
+%define TFTP_MAX_FILE    (65535 * TFTP_BLOCK_SIZE - 1)
 %define TFTP_RETRY_NS      1000000000
 %define TFTP_DALLY_NS      10000000000
 %define TFTP_DALLY_SLOTS   16
@@ -15,9 +15,12 @@
 %define TFTP_ERROR         0x0500
 %define TFTP_GET           1
 %define TFTP_PUT           2
-%define TFTP_FINAL_ACK     3
-%define TFTP_DONE          4
-%define TFTP_FINAL_ERROR   5
+%define TFTP_RX_READY      3
+%define TFTP_TX_READY      4
+%define TFTP_COMMITTING    5
+%define TFTP_FINAL_ACK     6
+%define TFTP_DONE          7
+%define TFTP_FINAL_ERROR   8
 
 struc tftp_dally
     .until:     resq 1
@@ -29,9 +32,9 @@ struc tftp_dally
 endstruc
 
 extern copy_operand, parse_lba, acpi_power_poll
-extern console_cancel_begin, page_free
-extern ramfs_lookup, ramfs_reserve_write, ramfs_publish_write
-extern ramfs_not_found, ramfs_filename_length
+extern console_cancel_begin, console_cancel_pending, interrupted_text
+extern vfs_transfer_open, vfs_transfer_read, vfs_transfer_begin, vfs_transfer_append
+extern vfs_transfer_commit, vfs_transfer_abort, vfs_transfer_no_space
 
 section .text
 global command_tftp
@@ -76,34 +79,7 @@ command_tftp:
     jne     .local
     xchg    r14, rdi
 .local:
-    cmp     dword [rdi], '/ram'
-    jne     .bad_local
-    cmp     byte [rdi + 4], '/'
-    jne     .bad_local
-    add     rdi, 5
-    cmp     word [rdi], '.'
-    je      .bad_local
-    cmp     word [rdi], '..'
-    jne     .filename_validity
-    cmp     byte [rdi + 2], 0
-    je      .bad_local
-.filename_validity:
-    call    ramfs_filename_length
-    test    eax, eax
-    jz      .bad_local
     mov     r15, rdi
-    mov     dword [rel tftp_size], 0
-    cmp     r12d, TFTP_PUT
-    jne     .request
-    mov     rdi, r15
-    call    ramfs_lookup
-    test    rax, rax
-    jz      .missing_file
-    cmp     rdx, TFTP_MAX_UPLOAD
-    ja      .too_large
-    mov     [rel tftp_source], rax
-    mov     [rel tftp_size], edx
-.request:
     ; Prepare the request before DNS or transfer I/O. Each string is NUL-ended.
     lea     rdi, [rel tftp_packet]
     mov     eax, TFTP_RRQ
@@ -137,7 +113,34 @@ command_tftp:
     call    tftp_server
     jc      .print_error
 
+    mov     rdi, r15
+    cmp     r12d, TFTP_PUT
+    je      .open_upload
+    call    vfs_transfer_begin
+    test    rax, rax
+    jnz     .print_error
+    mov     eax, TFTP_MAX_FILE
+    cmp     edx, eax
+    cmova   edx, eax
+    mov     [rel tftp_limit], edx
+    xor     edx, edx
+    jmp     .transfer
+.open_upload:
+    call    vfs_transfer_open
+    test    rax, rax
+    jnz     .print_error
+    cmp     rdx, TFTP_MAX_FILE
+    ja      .too_large
+.transfer:
+    mov     [rel tftp_size], edx
     call    tftp_transfer
+    cmp     r12d, TFTP_PUT
+    je      .result
+    mov     rbx, rax
+    call    vfs_transfer_abort
+    test    rax, rax
+    cmovz   rax, rbx
+.result:
     test    rax, rax
     jnz     .print_error
     cmp     r12d, TFTP_PUT
@@ -151,12 +154,6 @@ command_tftp:
     mov     edi, [rel tftp_size]
     call    write_u64
     lea     rdi, [rel tftp_bytes]
-    jmp     .print
-.missing_file:
-    call    ramfs_not_found
-    jmp     .done
-.bad_local:
-    lea     rdi, [rel tftp_local_error]
     jmp     .print
 .too_large:
     lea     rdi, [rel tftp_size_error]
@@ -231,16 +228,12 @@ tftp_server:
     pop     rbx
     ret
 
-; r12d = GET or PUT, r15 = local RAM filename.
-; Returns zero on success or a printable error.
+; r12d = GET or PUT. rbp holds the reserved dally slot for a download.
+; Return zero on success or a printable error.
 tftp_transfer:
     push    rbx
     push    rbp
     push    r13
-    push    r14
-    sub     rsp, 8
-    xor     r13d, r13d                 ; Reserved page, or local allocation error.
-    xor     r14d, r14d                 ; Nonzero only for a new, unpublished page.
     call    timer_ns
     mov     r10, rax
     cmp     r12d, TFTP_GET
@@ -273,19 +266,29 @@ tftp_transfer:
     mov     [rel tftp_block], ax
     call    tftp_progress
 .wait:
+    cmp     byte [rel tftp_state], TFTP_FINAL_ACK
+    je      .service                    ; The file is already committed.
+    cmp     byte [rel tftp_state], TFTP_FINAL_ERROR
+    je      .service
     call    acpi_power_poll
     test    eax, eax
     jnz     .abort
-    call    console_cancel_check
+    call    console_cancel_pending
     test    rax, rax
     jnz     .finish
+.service:
     call    ip_service
     mov     ebx, eax
     mov     rax, [rel tftp_error]
     test    rax, rax
-    jnz     .finish
+    jnz     .transport_error
+    cmp     byte [rel tftp_state], TFTP_RX_READY
+    je      .received_data
+    cmp     byte [rel tftp_state], TFTP_TX_READY
+    je      .received_ack
     cmp     byte [rel tftp_state], TFTP_DONE
     je      .finish
+.send_when_due:
     mov     rax, [rel ip_now]
     cmp     rax, [rel tftp_retry_at]
     jb      .sleep
@@ -294,23 +297,6 @@ tftp_transfer:
     dec     byte [rel tftp_attempts]
     add     rax, TFTP_RETRY_NS
     mov     [rel tftp_retry_at], rax
-
-    cmp     byte [rel tftp_state], TFTP_FINAL_ACK
-    jne     .ports
-    call    console_cancel_check
-    test    rax, rax
-    jnz     .finish
-    test    r13, r13
-    jnz     .ports
-    mov     rdi, r15
-    call    ramfs_reserve_write
-    mov     r13, rax
-    jc      .no_space
-    mov     r14, rdx
-    jmp     .ports
-.no_space:
-    mov     byte [rel tftp_state], TFTP_FINAL_ERROR
-.ports:
     movzx   edx, word [rel tftp_peer_port]
     test    edx, edx
     jnz     .send
@@ -322,62 +308,184 @@ tftp_transfer:
     mov     edi, [rel tftp_peer_ip]
     lea     rsi, [rel tftp_packet]
     mov     ecx, [rel tftp_packet_size]
-    cmp     byte [rel tftp_state], TFTP_FINAL_ERROR
-    jne     .submit
-    lea     rsi, [rel tftp_no_space]
-    mov     ecx, tftp_no_space_length
-.submit:
     xor     r8d, r8d
     call    udp_send
     test    eax, eax
     jnz     .sleep
     cmp     byte [rel tftp_state], TFTP_FINAL_ERROR
-    je      .allocation_error
+    je      .local_error
     cmp     byte [rel tftp_state], TFTP_FINAL_ACK
-    jne     .sleep
-
-    ; The destination is ready and the final ACK is queued. Publish without
-    ; another cancellation point or any operation that could fail.
-    lea     rsi, [rel tftp_download]
-    mov     edx, [rel tftp_size]
-    mov     rdi, r13
-    mov     rcx, r14
-    call    ramfs_publish_write
-    xor     r14d, r14d
-    call    tftp_remember_ack
-    xor     eax, eax
-    jmp     .finish
+    je      .finish
 .sleep:
     mov     eax, ebx
     call    ip_wait_rx
     jmp     .wait
+.received_ack:
+    call    tftp_prepare_upload
+    test    rax, rax
+    jnz     .upload_error
+    jmp     .wait
+.received_data:
+    call    tftp_stage_download
+    test    rax, rax
+    jz      .wait
+    lea     rcx, [rel interrupted_text]
+    cmp     rax, rcx
+    je      .finish
+    mov     r13, rax
+    mov     rax, [rel tftp_error]
+    test    rax, rax
+    jnz     .transport_error
+    mov     rax, r13
+    call    vfs_transfer_no_space
+    lea     rcx, [rel tftp_size_error]
+    cmp     r13, rcx
+    sete    cl
+    or      al, cl
+    jmp     .download_error
+.upload_error:
+    lea     rcx, [rel interrupted_text]
+    cmp     rax, rcx
+    je      .finish
+    mov     r13, rax
+    mov     rax, [rel tftp_error]
+    test    rax, rax
+    jnz     .transport_error
+    xor     eax, eax
+.download_error:
+    ; ERROR 3 for local capacity failures, ERROR 0 for other file errors.
+    lea     rsi, [rel tftp_file_error]
+    mov     ecx, tftp_file_error_length
+    test    eax, eax
+    jz      .error_packet
+    lea     rsi, [rel tftp_no_space]
+    mov     ecx, tftp_no_space_length
+.error_packet:
+    mov     [rel tftp_packet_size], ecx
+    lea     rdi, [rel tftp_packet]
+    rep     movsb
+    mov     byte [rel tftp_state], TFTP_FINAL_ERROR
+    call    tftp_progress
+    jmp     .send_when_due
 .abort:
     lea     rax, [rel interrupted_text]
     jmp     .finish
 .timeout:
-    cmp     byte [rel tftp_state], TFTP_FINAL_ERROR
-    je      .allocation_error
     lea     rax, [rel tftp_timeout]
-    jmp     .finish
-.allocation_error:
+.transport_error:
+    cmp     byte [rel tftp_state], TFTP_FINAL_ACK
+    je      .saved
+    cmp     byte [rel tftp_state], TFTP_FINAL_ERROR
+    jne     .finish
+.local_error:
     mov     rax, r13
+    jmp     .finish
+.saved:
+    lea     rax, [rel tftp_saved_no_ack]
 .finish:
     mov     word [rel tftp_port], 0
     mov     byte [rel tftp_state], 0
-    test    r14, r14
-    jz      .return
-    mov     rbx, rax
-    mov     rdi, r13
-    call    page_free
-    mov     rax, rbx
     jmp     .return
 .dally_full:
     lea     rax, [rel tftp_dally_full]
 .return:
-    add     rsp, 8
-    pop     r14
     pop     r13
     pop     rbp
+    pop     rbx
+    ret
+
+; The RX callback is locked out while the foreground owns this DATA block.
+tftp_stage_download:
+    push    rbx
+    mov     ebx, [rel tftp_pending_size]
+    mov     eax, [rel tftp_size]
+    add     eax, ebx
+    cmp     eax, [rel tftp_limit]
+    ja      .large
+    mov     [rel tftp_size], eax
+    lea     rdi, [rel tftp_pending_data]
+    mov     esi, ebx
+    call    vfs_transfer_append
+    test    rax, rax
+    jnz     .done
+    mov     rax, [rel tftp_error]        ; A lease can be lost during disk I/O.
+    test    rax, rax
+    jnz     .done
+    call    console_cancel_pending
+    test    rax, rax
+    jnz     .done
+    mov     ax, [rel tftp_block]
+    rol     ax, 8
+    mov     word [rel tftp_packet], TFTP_ACK
+    mov     [rel tftp_packet + 2], ax
+    mov     dword [rel tftp_packet_size], 4
+    inc     word [rel tftp_block]
+    cmp     ebx, TFTP_BLOCK_SIZE
+    jb      .final
+    mov     byte [rel tftp_state], TFTP_GET
+    jmp     .progress
+.final:
+    mov     edx, [rel tftp_size]
+    lea     rsi, [rel tftp_commit_check]
+    call    vfs_transfer_commit
+    test    rax, rax
+    jnz     .done
+    mov     byte [rel tftp_state], TFTP_FINAL_ACK
+    cmp     qword [rel tftp_error], 0
+    jne     .progress
+    call    tftp_remember_ack
+.progress:
+    call    tftp_progress
+    xor     eax, eax
+    jmp     .done
+.large:
+    lea     rax, [rel tftp_size_error]
+.done:
+    pop     rbx
+    ret
+
+; Device I/O may service packets during staging. Check once more at the
+; publication boundary, then let the filesystem finish its ordered commit.
+tftp_commit_check:
+    sub     rsp, 8
+    call    ip_service
+    mov     rax, [rel tftp_error]
+    test    rax, rax
+    jnz     .done
+    call    console_cancel_pending
+    test    rax, rax
+    jnz     .done
+    mov     byte [rel tftp_state], TFTP_COMMITTING
+.done:
+    add     rsp, 8
+    ret
+
+; Keep the packet unchanged until ACKed, including retries after TX backpressure.
+tftp_prepare_upload:
+    push    rbx
+    mov     ax, [rel tftp_block]
+    rol     ax, 8
+    mov     word [rel tftp_packet], TFTP_DATA
+    mov     [rel tftp_packet + 2], ax
+    mov     ebx, [rel tftp_size]
+    sub     ebx, [rel tftp_offset]
+    mov     eax, TFTP_BLOCK_SIZE
+    cmp     ebx, eax
+    cmova   ebx, eax
+    test    ebx, ebx
+    jz      .ready
+    lea     rdi, [rel tftp_packet + 4]
+    mov     esi, ebx
+    call    vfs_transfer_read
+    test    rax, rax
+    jnz     .done
+.ready:
+    lea     eax, [rbx + 4]
+    mov     [rel tftp_packet_size], eax
+    mov     byte [rel tftp_state], TFTP_PUT
+    call    tftp_progress
+    xor     eax, eax
+.done:
     pop     rbx
     ret
 
@@ -437,7 +545,7 @@ tftp_receive:
     mov     ecx, tftp_bad_tid_length
     jmp     tftp_send_reply
 
-; Accept each DATA block once. Re-ACK a duplicate without extending the deadline.
+; Queue one DATA block for the foreground. Re-ACK only staged data.
 tftp_receive_data:
     cmp     ax, TFTP_DATA
     jne     .ignore
@@ -447,43 +555,21 @@ tftp_receive_data:
     jne     .duplicate
     mov     [rel tftp_peer_port], r8w
     sub     esi, 4
-    mov     eax, [rel tftp_size]
-    lea     edx, [rax + rsi]
-    cmp     edx, RAMFS_FILE_MAX
-    ja      .too_large
-    mov     [rel tftp_size], edx
-    lea     r10, [rel tftp_download]
-    add     r10, rax
-    mov     r11d, esi
+    mov     [rel tftp_pending_size], esi
+    mov     ecx, esi
     lea     rsi, [rdi + 4]
-    mov     rdi, r10
-    mov     ecx, r11d
+    lea     rdi, [rel tftp_pending_data]
     rep     movsb
-    mov     ax, [rel tftp_block]
-    rol     ax, 8
-    mov     word [rel tftp_packet], TFTP_ACK
-    mov     [rel tftp_packet + 2], ax
-    mov     dword [rel tftp_packet_size], 4
-    inc     word [rel tftp_block]
-    cmp     r11d, TFTP_BLOCK_SIZE
-    je      tftp_progress
-    mov     byte [rel tftp_state], TFTP_FINAL_ACK
-    jmp     tftp_progress
+    mov     byte [rel tftp_state], TFTP_RX_READY
+    ret
 .duplicate:
-    cmp     word [rel tftp_peer_port], 0
-    je      .ignore
+    cmp     word [rel tftp_packet], TFTP_ACK
+    jne     .ignore
     inc     cx
     cmp     cx, [rel tftp_block]
     jne     .ignore
     lea     rsi, [rel tftp_packet]
     mov     ecx, 4
-    jmp     tftp_send_reply
-.too_large:
-    lea     rax, [rel tftp_size_error]
-    mov     [rel tftp_error], rax
-    lea     rsi, [rel tftp_no_space]
-    mov     ecx, tftp_no_space_length
-    mov     edx, [rel tftp_peer_ip]
     jmp     tftp_send_reply
 .ignore:
     ret
@@ -497,42 +583,25 @@ tftp_receive_ack:
     cmp     cx, [rel tftp_block]
     jne     .ignore
     mov     [rel tftp_peer_port], r8w
-    mov     eax, [rel tftp_offset]
     test    cx, cx
     jz      .next
-    mov     edx, [rel tftp_packet_size]
-    sub     edx, 4
-    cmp     edx, TFTP_BLOCK_SIZE
+    mov     eax, [rel tftp_packet_size]
+    sub     eax, 4
+    cmp     eax, TFTP_BLOCK_SIZE
     jb      .complete
-    add     eax, edx
-    mov     [rel tftp_offset], eax
+    add     [rel tftp_offset], eax
 .next:
-    inc     cx
-    mov     [rel tftp_block], cx
-    rol     cx, 8
-    lea     rdi, [rel tftp_packet]
-    mov     word [rdi], TFTP_DATA
-    mov     [rdi + 2], cx
-    add     rdi, 4
-    mov     rsi, [rel tftp_source]
-    add     rsi, rax
-    mov     ecx, [rel tftp_size]
-    sub     ecx, eax
-    mov     edx, TFTP_BLOCK_SIZE
-    cmp     ecx, edx
-    cmova   ecx, edx
-    lea     eax, [rcx + 4]
-    mov     [rel tftp_packet_size], eax
-    rep     movsb
-    jmp     tftp_progress
+    inc     word [rel tftp_block]
+    mov     byte [rel tftp_state], TFTP_TX_READY
+    ret
 .complete:
     mov     byte [rel tftp_state], TFTP_DONE
 .ignore:
     ret
 
 tftp_server_error:
-    cmp     byte [rel tftp_state], TFTP_DONE
-    jae     .ignore
+    cmp     byte [rel tftp_state], TFTP_TX_READY
+    ja      .ignore
     cmp     esi, 5
     jb      .ignore
     cmp     byte [rdi + rsi - 1], 0
@@ -593,8 +662,11 @@ tftp_remember_ack:
     mov     [rbp + tftp_dally.ip], eax
     mov     eax, [rel tftp_packet]
     mov     [rbp + tftp_dally.ack], eax
-    mov     rax, TFTP_DALLY_NS
-    add     rax, [rel ip_now]
+    sub     rsp, 8
+    call    timer_ns
+    add     rsp, 8
+    mov     rcx, TFTP_DALLY_NS
+    add     rax, rcx
     mov     [rbp + tftp_dally.until], rax
     ret
 
@@ -637,13 +709,13 @@ tftp_send_reply:
 section .rodata
 tftp_get_name:    db "get", 0
 tftp_put_name:    db "put", 0
-tftp_usage:       db "Usage: tftp get SERVER[:PORT] REMOTE_FILE /ram/LOCAL_FILE", 10
-                  db "       tftp put SERVER[:PORT] /ram/LOCAL_FILE REMOTE_FILE", 10, 0
-tftp_local_error: db "Expected a valid /ram/NAME.", 10, 0
+tftp_usage:       db "Usage: tftp get SERVER[:PORT] REMOTE_FILE LOCAL_PATH", 10
+                  db "       tftp put SERVER[:PORT] LOCAL_PATH REMOTE_FILE", 10, 0
 tftp_name_long:   db "TFTP remote filename is too long.", 10, 0
 tftp_bad_server:  db "Invalid TFTP server address or port.", 10, 0
 tftp_size_error:  db "TFTP file exceeds the transfer size limit.", 10, 0
 tftp_dally_full:  db "Too many recent TFTP downloads. Try again shortly.", 10, 0
+tftp_saved_no_ack: db "File saved, but TFTP could not send the final ACK.", 10, 0
 tftp_timeout:     db "TFTP transfer timed out.", 10, 0
 tftp_get_ok:      db "TFTP received ", 0
 tftp_put_ok:      db "TFTP sent ", 0
@@ -654,6 +726,9 @@ tftp_bad_tid_length equ $ - tftp_bad_tid
 tftp_no_space:    dw TFTP_ERROR, 0x0300
                   db "Allocation exceeded", 0
 tftp_no_space_length equ $ - tftp_no_space
+tftp_file_error:  dw TFTP_ERROR, 0
+                  db "Local file transfer failed", 0
+tftp_file_error_length equ $ - tftp_file_error
 
 section .data
 tftp_server_error_text: db "TFTP server error: "
@@ -664,10 +739,11 @@ alignb 8
 tftp_dally_slots:     resb TFTP_DALLY_SLOTS * tftp_dally_size
 tftp_retry_at:        resq 1
 tftp_error:           resq 1
-tftp_source:          resq 1
 tftp_peer_ip:         resd 1
 tftp_packet_size:     resd 1
 tftp_size:            resd 1
+tftp_limit:           resd 1
+tftp_pending_size:    resd 1
 tftp_offset:          resd 1
 tftp_port:            resw 1
 tftp_port_cursor:     resw 1
@@ -677,4 +753,4 @@ tftp_block:           resw 1
 tftp_state:           resb 1
 tftp_attempts:        resb 1
 tftp_packet:          resb TFTP_MAX_PACKET
-tftp_download:        resb RAMFS_FILE_MAX
+tftp_pending_data:    resb TFTP_BLOCK_SIZE

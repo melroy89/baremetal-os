@@ -1,6 +1,7 @@
 ; Ordered ext2 mutations. Publish names and inode pointers only after
 ; their backing allocations are durable.
 %define EXT_LINK_MAX 32000
+%define EXT_STAGED_WRITE 7
 %define EXT_PROTECTED_FLAGS 0x30     ; Immutable or append-only.
 
 section .text
@@ -389,6 +390,8 @@ ext_create:
     mov     byte [rel create_resize], 0
     cmp     r15d, 5
     jb      .reader_mode
+    cmp     r15d, EXT_STAGED_WRITE
+    je      .reader_mode
     mov     byte [rel create_sparse], 1
     cmp     r15d, 6
     sete    byte [rel create_resize]
@@ -466,10 +469,10 @@ ext_create:
     jne     .payload
     call    rw_make_directory
 .payload:
-    call    rw_write_data
+    call    ext_create_payload
     test    rax, rax
     jnz     .stage_error
-    call    console_cancel_commit
+    call    ext_create_commit_check
     test    rax, rax
     jnz     .error
     call    rw_clear_parent_index
@@ -517,6 +520,8 @@ ext_create:
     test    rax, rax
     jnz     .write_error
     cmp     r15d, 1
+    je      .done
+    cmp     r15d, EXT_STAGED_WRITE
     je      .done
     lea     rdi, [rel ext_saved]
     lea     rax, [rel ext_dir_saved]
@@ -567,10 +572,10 @@ ext_create:
     mov     [rel replace_time], eax
     mov     [rel create_size], r13
     mov     [rel create_data], r12
-    call    rw_write_data
+    call    ext_create_payload
     test    rax, rax
     jnz     .stage_error
-    call    console_cancel_commit
+    call    ext_create_commit_check
     test    rax, rax
     jnz     .error
     call    rw_reserve_allocations
@@ -590,6 +595,8 @@ ext_create:
     test    rax, rax
     jnz     .write_error
 .saved:
+    cmp     r15d, EXT_STAGED_WRITE
+    je      .done
     lea     rdi, [rel ext_saved]
     jmp     .print
 .shorten:
@@ -620,6 +627,8 @@ ext_create:
 .write_error:
     mov     byte [rbp + mount_volume.write_error], 1
 .error:
+    cmp     r15d, EXT_STAGED_WRITE
+    je      .done
     mov     rdi, rax
 .print:
     call    console_write_cstr
@@ -643,6 +652,23 @@ ext_create:
 .link_limit:
     lea     rax, [rel ext_dir_link_limit]
     jmp     .error
+
+; The streamed payload already occupies the first entries of create_plan.
+ext_create_payload:
+    cmp     r15d, EXT_STAGED_WRITE
+    je      rw_write_mapping
+    jmp     rw_write_data
+
+; Staged writers can still abort until the allocation or namespace changes.
+ext_create_commit_check:
+    cmp     r15d, EXT_STAGED_WRITE
+    jne     console_cancel_commit
+    sub     rsp, 8
+    call    r12
+    add     rsp, 8
+    test    rax, rax
+    jz      console_cancel_commit
+    ret
 
 ; Resolve the root sentinel, and find a unique matching entry and a slot.
 ; rdi = name, esi = parent.
@@ -1188,11 +1214,26 @@ rw_select_free:
     xor     ebx, ebx
     mov     dword [rel create_inode], 0
     xor     r12d, r12d
+    cmp     byte [rel ext_stream_active], 0
+    je      .start
+    ; The streamed plan already owns every free block below the cursor.
+    ; A new file still needs an inode, which may be in an earlier group.
+    mov     r12d, [rel ext_stream_count]
+    cmp     byte [rel create_inode_needed], 0
+    jne     .start
+    mov     eax, [rel ext_stream_floor]
+    sub     eax, [rbp + mount_volume.ext_first_data]
+    xor     edx, edx
+    div     dword [rbp + mount_volume.ext_blocks_group]
+    mov     ebx, eax
+.start:
     cmp     byte [rel create_inode_needed], 0
     jne     .group
-    cmp     dword [rel create_total], 0
+    cmp     r12d, [rel create_total]
     je      .ok
 .group:
+    cmp     ebx, [rbp + mount_volume.ext_groups]
+    jae     .no_space
     call    console_cancel_check
     test    rax, rax
     jnz     .done
@@ -1235,6 +1276,13 @@ rw_select_free:
     jnz     .done
     lea     r13, [rel block_bitmap]
     xor     ecx, ecx
+    cmp     byte [rel ext_stream_active], 0
+    je      .block_bit
+    mov     eax, [rel ext_stream_floor]
+    sub     eax, [rel group_start]
+    cmova   ecx, eax
+    cmp     ecx, [rel group_blocks]
+    jae     .group_done
 .block_bit:
     test    ecx, 255
     jnz     .test_bit
@@ -1272,6 +1320,7 @@ rw_select_free:
     inc     ebx
     cmp     ebx, [rbp + mount_volume.ext_groups]
     jb      .group
+.no_space:
     lea     rax, [rel ext_no_space]
     jmp     .done
 .bad:

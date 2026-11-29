@@ -377,7 +377,7 @@ help_text:
     help_row "disk",     "Inspect a disk or check and repair FAT32"
     help_row "net",      "Configure IPv4 or inspect Ethernet frames"
     help_row "ping HOST", "Send an IPv4 echo request"
-    help_row "tftp",     "Download or upload binary files in /ram"
+    help_row "tftp",     "Transfer files to or from /ram and mounted disks"
     help_row "ls [PATH]", "List a directory or show mounts at /"
     help_row "cd PATH", "Change the current directory"
     help_row "pwd", "Print the current directory"

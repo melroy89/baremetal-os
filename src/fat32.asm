@@ -911,89 +911,16 @@ fat_store:
     call    console_cancel_pending
     test    rax, rax
     jnz     .source_error
-    xor     r14d, r14d
-    cmp     qword [rel slot_lba], 0
-    jne     .end_marker
-    ; Directory growth can link a new cluster so it must run to completion.
-    inc     r14d
-    call    extend_directory
-    test    rax, rax
-    jnz     .write_error
-    cmp     qword [rel slot_lba], 0
-    je      .no_space
-.end_marker:
-    call    preserve_end_marker
-    test    rax, rax
-    jnz     .write_error
-    call    fat_flush
-    test    rax, rax
-    jnz     .write_error
-    mov     rdi, [rel slot_lba]
-    call    read_sector
-    test    rax, rax
-    jnz     .write_error
-    lea     rbx, [rel sector_buffer]
-    mov     eax, [rel slot_offset]
-    add     rbx, rax
-    cmp     byte [rel slot_at_end], 0
-    je      .build_entry
-    cmp     eax, BLOCK_SIZE - FAT_ENTRY_SIZE
-    jae     .build_entry
-    mov     byte [rbx + FAT_ENTRY_SIZE], 0
-.build_entry:
-    cmp     byte [rel slot_found], 0
-    jne     .replace_entry
-    mov     rdi, rbx
-    mov     ecx, FAT_ENTRY_SIZE / 8
-    xor     eax, eax
-    rep     stosq
-    mov     rdi, rbx
-    lea     rsi, [rel name_buf]
-    mov     ecx, 11
-    rep     movsb
-    mov     word [rbx + 16], 0x21      ; 1980-01-01, since there is no RTC API.
-    jmp     .set_attributes
-.replace_entry:
-    ; Keep the stored name, case flags, and creation timestamp.
-    mov     al, [rel slot_attr]
-    and     al, 0x06                 ; Keep hidden and system on replacement.
-.set_attributes:
-    or      al, 0x20                 ; Mark new or modified files for archiving.
+    xor     esi, esi
     cmp     dword [rsp], STORE_DIRECTORY
-    jne     .store_attributes
-    mov     al, FAT_ATTR_DIRECTORY
-.store_attributes:
-    mov     [rbx + 11], al
-    mov     word [rbx + 22], 0
-    mov     word [rbx + 18], 0x21
-    mov     word [rbx + 24], 0x21
-    mov     eax, [rel new_head]
-    mov     [rbx + 26], ax
-    shr     eax, 16
-    mov     [rbx + 20], ax
-    mov     eax, [rel new_size]
-    mov     [rbx + 28], eax
-    test    r14d, r14d
-    jnz     .publish
-    call    console_cancel_pending
+    sete    sil
+    call    fat_publish_store
     test    rax, rax
-    jnz     .source_error
-.publish:
-    mov     rdi, [rel slot_lba]
-    call    write_sector
-    test    rax, rax
-    jnz     .write_error
-    call    fat_flush               ; Publish before reclaiming the old chain.
-    test    rax, rax
-    jnz     .write_error
-    mov     edi, [rel old_head]
-    call    free_chain
-    test    rax, rax
-    jnz     .write_error
-    call    fat_flush
-    test    rax, rax
-    jnz     .write_error
-    mov     byte [rbp + mount_volume.pending_write], 0
+    jz      .saved
+    cmp     byte [rbp + mount_volume.write_error], 0
+    jne     .error
+    jmp     .source_error
+.saved:
     cmp     dword [rsp], STORE_DIRECTORY
     je      .directory_saved
     cmp     dword [rsp], 0
@@ -1056,6 +983,107 @@ fat_store:
     pop     r14
     pop     r13
     pop     r12
+    pop     rbx
+    ret
+
+; esi = nonzero for a directory. Return an error without printing it.
+fat_publish_store:
+    push    rbx
+    push    r14
+    sub     rsp, 8
+    mov     [rsp], esi
+    xor     r14d, r14d
+    cmp     qword [rel slot_lba], 0
+    jne     .end_marker
+    ; Directory growth can link a new cluster so it must run to completion.
+    inc     r14d
+    call    extend_directory
+    test    rax, rax
+    jnz     .io_error
+    cmp     qword [rel slot_lba], 0
+    je      .no_space
+.end_marker:
+    call    preserve_end_marker
+    test    rax, rax
+    jnz     .io_error
+    call    fat_flush
+    test    rax, rax
+    jnz     .io_error
+    mov     rdi, [rel slot_lba]
+    call    read_sector
+    test    rax, rax
+    jnz     .io_error
+    lea     rbx, [rel sector_buffer]
+    mov     eax, [rel slot_offset]
+    add     rbx, rax
+    cmp     byte [rel slot_at_end], 0
+    je      .build_entry
+    cmp     eax, BLOCK_SIZE - FAT_ENTRY_SIZE
+    jae     .build_entry
+    mov     byte [rbx + FAT_ENTRY_SIZE], 0
+.build_entry:
+    cmp     byte [rel slot_found], 0
+    jne     .replace_entry
+    mov     rdi, rbx
+    mov     ecx, FAT_ENTRY_SIZE / 8
+    xor     eax, eax
+    rep     stosq
+    mov     rdi, rbx
+    lea     rsi, [rel name_buf]
+    mov     ecx, 11
+    rep     movsb
+    mov     word [rbx + 16], 0x21      ; 1980-01-01, since there is no RTC API.
+    jmp     .set_attributes
+.replace_entry:
+    ; Keep the stored name, case flags, and creation timestamp.
+    mov     al, [rel slot_attr]
+    and     al, 0x06                 ; Keep hidden and system on replacement.
+.set_attributes:
+    or      al, 0x20                 ; Mark new or modified files for archiving.
+    cmp     dword [rsp], 0
+    je      .store_attributes
+    mov     al, FAT_ATTR_DIRECTORY
+.store_attributes:
+    mov     [rbx + 11], al
+    mov     word [rbx + 22], 0
+    mov     word [rbx + 18], 0x21
+    mov     word [rbx + 24], 0x21
+    mov     eax, [rel new_head]
+    mov     [rbx + 26], ax
+    shr     eax, 16
+    mov     [rbx + 20], ax
+    mov     eax, [rel new_size]
+    mov     [rbx + 28], eax
+    test    r14d, r14d
+    jnz     .publish
+    call    console_cancel_pending
+    test    rax, rax
+    jnz     .done
+.publish:
+    mov     rdi, [rel slot_lba]
+    call    write_sector
+    test    rax, rax
+    jnz     .io_error
+    call    fat_flush               ; Publish before reclaiming the old chain.
+    test    rax, rax
+    jnz     .io_error
+    mov     edi, [rel old_head]
+    call    free_chain
+    test    rax, rax
+    jnz     .io_error
+    call    fat_flush
+    test    rax, rax
+    jnz     .io_error
+    mov     byte [rbp + mount_volume.pending_write], 0
+    jmp     .done
+.no_space:
+    lea     rax, [rel volume_full]
+    jmp     .done
+.io_error:
+    mov     byte [rbp + mount_volume.write_error], 1
+.done:
+    add     rsp, 8
+    pop     r14
     pop     rbx
     ret
 
@@ -1780,6 +1808,7 @@ sector_buffer:       resb BLOCK_SIZE
 
 %include "fat32_check.inc"
 %include "fat32_copy.inc"
+%include "fat32_stream.inc"
 %include "fat32_move.inc"
 
 section .text
