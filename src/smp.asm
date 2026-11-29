@@ -33,6 +33,7 @@ extern apic_wait_icr
 extern apic_send_ipi
 extern crc32_buffer, crc32_foreground
 extern ip_checkpoint_at, acpi_find_table
+extern user_worker_poll, user_ap_irq_return
 
 section .text
 
@@ -45,6 +46,7 @@ global smp_ping_irq
 global smp_ping_drain_irq
 global smp_crc32
 global smp_crc_irq
+global g_smp_apic_base, bsp_apic_id, ap_started
 
 ; rdi = Multiboot info.
 smp_init:
@@ -365,7 +367,7 @@ smp_crc_irq:
     mov     rax, [rel g_smp_apic_base]
     mov     dword [rax + APIC_REG_EOI], 0
     pop     rax
-    iretq
+    jmp     user_ap_irq_return
 
 command_cpu_ping:
     push    rbx
@@ -520,7 +522,7 @@ smp_ping_irq:
     mov     byte [rcx + rax], 0
     pop     rcx
     pop     rax
-    iretq
+    jmp     user_ap_irq_return
 
 smp_ping_drain_irq:
     push    rax
@@ -542,7 +544,7 @@ smp_ping_drain_irq:
     pop     rdx
     pop     rcx
     pop     rax
-    iretq
+    jmp     user_ap_irq_return
 
 ; ----------------------------------------------------------------------------
 ; Internal: Copy 16->32->64 trampoline to 0x8000 and populate mailbox fields
@@ -725,6 +727,8 @@ ap_entry64:
     mov     dword [rel crc_job_state], CRC_DONE
     jmp     .ap_idle
 .ap_sleep:
+    lea     edi, [r12 - CRC_POSTED_BASE]
+    call    user_worker_poll
     sti
     hlt
     jmp     .ap_idle

@@ -17,6 +17,22 @@
 ; rdi = handle. Return 0 on success or -1.
 %define USER_SYS_CLOSE       5
 
+; Init maps a shared, writable work page and returns the lane count (1–4),
+; or -1 if it cannot be mapped. Lane zero is the original program.
+%define USER_SYS_WORKERS_INIT  6
+%define USER_WORK_PAGE         (USER_IMAGE_BASE + 0x4000)
+; rdi = entry offset in the image. Return 0, -1 on rejection or -2 if a
+; dispatched worker could not be stopped. A worker starts with
+; rdi = lane index, rsi = lane count, rdx = USER_WORK_PAGE. Exit is its only call.
+%define USER_SYS_WORKERS_START 7
+; Return 0 for a completed batch, -1 on failure or -2 if a wake was missed
+; and the safely withdrawn batch can be retried locally.
+%define USER_SYS_WORKERS_JOIN  8
+; rdi = packed printable ASCII, esi = width, edx = height. Return 0 or -1.
+%define USER_SYS_PRESENT_TEXT  9
+%define USER_FRAME_WIDTH_MAX   79
+%define USER_FRAME_HEIGHT_MAX  23
+
 %define USER_FILE_HANDLE     1
 %define USER_READ_MAX        512
 %define USER_OFFSET_ERROR    -2

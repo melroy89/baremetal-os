@@ -6,7 +6,7 @@
 section .text
 global console_cancel_begin, console_cancel_check, console_cancel_commit
 global console_cancel_pending, console_cancel_end
-global interrupted_text
+global interrupted_text, interrupted_line
 
 console_device_key:
     call    serial_try_getc
@@ -126,7 +126,8 @@ console_cancel_end:
     ret
 
 section .rodata
-interrupted_text: db 10, "Interrupted.", 10, 0
+interrupted_text: db 10
+interrupted_line: db "Interrupted.", 10, 0
 
 section .bss
 alignb 4

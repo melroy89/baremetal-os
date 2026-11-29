@@ -596,6 +596,8 @@ console_putc:
     pop     rbx
     ret
 
+%include "console_frame.inc"
+
 ; rdi = bytes, rsi = length. The interruptible form returns an error
 ; string or zero. Both forms batch the VGA hardware cursor update.
 console_write:

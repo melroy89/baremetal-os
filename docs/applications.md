@@ -57,4 +57,6 @@ The default shows the first 256 bytes. Use `-s` for the offset and `-n` for the 
 
 ## Draw an ASCII Mandelbrot fractal
 
-Build with `make mandelbrot` and boot with `make os-run INITRAMFS=build/mandelbrot.tar`. Run `/ram/mandelbrot` to draw the fractal in the console.
+Build with `make mandelbrot` and boot with `make os-run INITRAMFS=build/mandelbrot.tar`. Use `SMP=4` to give the guest four virtual CPUs. You can also copy `build/mandelbrot` to the TFTP directory and download it to `/ram/mandelbrot`.
+
+Run `/ram/mandelbrot` to animate the fractal on up to four CPUs. Press **Ctrl+C** to return to the prompt. Run `/ram/mandelbrot --once` to draw one frame and exit.

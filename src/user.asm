@@ -1,4 +1,4 @@
-; One foreground ring-3 program on the boot CPU.
+; One foreground ring-3 program, coordinated by the boot CPU.
 bits 64
 default rel
 
@@ -28,9 +28,11 @@ extern page_alloc, page_free
 extern shell_word, vfs_program_lookup, ramfs_not_found
 extern user_file_open_at, user_file_read, user_file_close
 extern console_write_interruptible, console_write_cstr, console_putc, write_u64
-extern console_cancel_begin, console_cancel_check, interrupted_text
+extern console_cancel_begin, console_cancel_check, interrupted_text, interrupted_line
 extern acpi_power_poll
 extern ip_user_timer, ip_service, net_irq_rearm
+extern ip_checkpoint, timer_ns, console_present_text
+extern gdt64_ptr, ap_started, bsp_apic_id, g_smp_apic_base, apic_send_ipi
 
 section .text
 global launch_program_path, user_syscall, user_fault, user_timer_irq
@@ -112,26 +114,11 @@ user_run:
     ja      .bad_size
     mov     r12, rdi
     mov     r13, rsi
-
-    mov     eax, 0x80000001
-    cpuid
-    test    edx, 1 << 20                ; NX
+    mov     [rel program_image_size], esi
+    call    user_cpu_prepare
+    test    eax, eax
     jz      .no_nx
-    mov     ecx, EFER_MSR
-    rdmsr
-    or      eax, EFER_NXE
-    and     eax, ~EFER_SCE             ; int 0x80 is the only user-callable entry.
-    wrmsr
-    mov     eax, 1
-    cpuid
-    test    edx, 1 << 11               ; SEP (SYSENTER/SYSEXIT)
-    jz      .alloc
-    mov     ecx, SYSENTER_CS_MSR
-    xor     eax, eax
-    xor     edx, edx
-    wrmsr
 
-.alloc:
     call    page_alloc
     test    rax, rax
     jz      .no_memory
@@ -153,6 +140,9 @@ user_run:
     mov     rcx, r13
     rep     movsb
 
+    xor     r13d, r13d                  ; Unless a worker still owns the image.
+    mov     dword [rel program_frame_shape], 0
+    mov     qword [rel program_frame_deadline], 0
     call    console_cancel_begin
     mov     ebx, RESULT_CANCEL
     test    rax, rax
@@ -168,20 +158,25 @@ user_run:
     call    user_enter
     mov     ebx, eax
     mov     r12, rdx
+    mov     rdi, r14
+    call    user_workers_finish
+    mov     r13d, eax
     call    user_file_close
     xor     edi, edi
     call    ip_user_timer
 .free_pages:
     mov     rdi, r15
     call    page_free
+    test    r13d, r13d
+    jnz     .report_result
     mov     rdi, r14
     call    page_free
 
+.report_result:
     cmp     ebx, RESULT_POWER
     je      .done                     ; The shell consumes the pending ACPI event.
-    lea     rdi, [rel interrupted_text]
     cmp     ebx, RESULT_CANCEL
-    je      .print
+    je      .cancelled
     lea     rdi, [rel exit_text]
     cmp     ebx, RESULT_EXIT
     je      .report
@@ -197,6 +192,12 @@ user_run:
     mov     edi, 10
     call    console_putc
     jmp     .done
+.cancelled:
+    lea     rdi, [rel interrupted_text]
+    lea     rax, [rel interrupted_line]
+    cmp     dword [rel program_frame_shape], 0
+    cmovne  rdi, rax                    ; A frame already ended at a fresh row.
+    jmp     .print
 .bad_size:
     lea     rdi, [rel size_text]
     jmp     .print
@@ -215,6 +216,33 @@ user_run:
     pop     r14
     pop     r13
     pop     r12
+    pop     rbx
+    ret
+
+; Set the CPU-local controls before either context enters ring 3.
+user_cpu_prepare:
+    push    rbx
+    mov     eax, 0x80000001
+    cpuid
+    xor     eax, eax
+    test    edx, 1 << 20                ; NX
+    jz      .done
+    mov     ecx, EFER_MSR
+    rdmsr
+    or      eax, EFER_NXE
+    and     eax, ~EFER_SCE              ; int 0x80 is the only user-callable entry.
+    wrmsr
+    mov     eax, 1
+    cpuid
+    test    edx, 1 << 11                ; SEP (SYSENTER/SYSEXIT)
+    jz      .ready
+    mov     ecx, SYSENTER_CS_MSR
+    xor     eax, eax
+    xor     edx, edx
+    wrmsr
+.ready:
+    mov     eax, 1
+.done:
     pop     rbx
     ret
 
@@ -325,6 +353,10 @@ user_enter:
 user_fault:
     mov     edx, edi
     mov     eax, RESULT_FAULT
+    mov     rdi, cr3
+    lea     rcx, [rel user_pml4]
+    cmp     rdi, rcx
+    jne     user_worker_fault
     jmp     user_resume
 
 ; IRQ0 reached ring 3. Preserve the app's volatile registers and service one
@@ -379,6 +411,14 @@ user_cancel:
 
 user_syscall:
     cld
+    push    r11
+    push    r10
+    mov     r11, cr3
+    lea     r10, [rel user_pml4]
+    cmp     r11, r10
+    pop     r10
+    pop     r11
+    jne     user_worker_syscall
     cmp     rax, USER_SYS_EXIT
     je      .exit
     ; Reject an invalid saved RSP before an IRET could fault in ring 0.
@@ -399,6 +439,14 @@ user_syscall:
     push    r10
     push    r11
     sub     rsp, 8
+    cmp     rax, USER_SYS_WORKERS_INIT
+    je      .workers_init
+    cmp     rax, USER_SYS_WORKERS_START
+    je      .workers_start
+    cmp     rax, USER_SYS_WORKERS_JOIN
+    je      .workers_join
+    cmp     rax, USER_SYS_PRESENT_TEXT
+    je      .present_text
     cmp     rax, USER_SYS_OPEN_READ
     je      .open
     cmp     rax, USER_SYS_READ
@@ -415,10 +463,23 @@ user_syscall:
     jz      .invalid
     mov     rdi, rax
     mov     [rsp], rsi
+    mov     dword [rel program_frame_shape], 0
     call    console_write_interruptible
     test    rax, rax
     jnz     user_cancel
     mov     rax, [rsp]
+    jmp     .restore
+.workers_init:
+    call    user_workers_init
+    jmp     .restore
+.workers_start:
+    call    user_workers_start
+    jmp     .restore
+.workers_join:
+    call    user_workers_join
+    jmp     .restore
+.present_text:
+    call    user_present_text
     jmp     .restore
 .open:
     test    rsi, rsi
@@ -503,6 +564,14 @@ user_syscall:
 ; Translate a buffer contained in one mapped user page. r8d is nonzero
 ; when the caller needs a writable buffer. Preserve the syscall arguments.
 user_buffer:
+    mov     rax, USER_WORK_PAGE
+    cmp     rdi, rax
+    jb      .stack
+    mov     ecx, [rel user_pt + 4 * 8]
+    test    cl, PTE_PRESENT
+    jz      .invalid
+    jmp     .bounds
+.stack:
     mov     rax, USER_STACK_BASE
     mov     ecx, [rel user_pt + 2 * 8]
     cmp     rdi, rax
@@ -533,6 +602,7 @@ user_resume:
     mov     cr3, rcx
     mov     qword [rel user_pt], 0
     mov     qword [rel user_pt + 2 * 8], 0
+    mov     qword [rel user_pt + 4 * 8], 0
     mov     rsp, [rel saved_kernel_rsp]
     mov     ecx, 0x10
     mov     ds, cx
@@ -550,6 +620,98 @@ user_resume:
     pop     rbx
     ret
 
+; Called on the BSP's syscall stack. A cancellation abandons the syscall.
+user_wait_tick:
+    call    acpi_power_poll
+    test    eax, eax
+    jnz     .power
+    call    console_cancel_check
+    test    rax, rax
+    jnz     user_cancel
+    call    ip_checkpoint
+    sti
+    hlt
+    cli
+    ret
+.power:
+    mov     eax, RESULT_POWER
+    jmp     user_resume
+
+; Accept a packed ASCII frame only after all workers have finished writing it.
+user_present_text:
+    cmp     byte [rel workers_busy], 0
+    jne     worker_invalid
+    test    rsi, rsi
+    jz      worker_invalid
+    cmp     rsi, USER_FRAME_WIDTH_MAX
+    ja      worker_invalid
+    test    rdx, rdx
+    jz      worker_invalid
+    cmp     rdx, USER_FRAME_HEIGHT_MAX
+    ja      worker_invalid
+    push    rbx
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    mov     r12d, esi
+    mov     r13d, edx
+    mov     esi, r12d
+    imul    esi, r13d
+    xor     r8d, r8d
+    call    user_buffer
+    test    rax, rax
+    jz      .invalid
+    mov     r14, rax
+    lea     rcx, [rax + rsi]
+.validate:
+    movzx   edx, byte [rax]
+    sub     edx, 32
+    cmp     edx, 94
+    ja      .invalid
+    inc     rax
+    cmp     rax, rcx
+    jb      .validate
+
+    mov     r15d, r13d
+    shl     r15d, 8
+    or      r15d, r12d
+    mov     ebx, [rel program_frame_shape]
+    test    ebx, ebx
+    jz      .wait
+    cmp     r15d, ebx
+    jne     .invalid
+.wait:
+    call    timer_ns
+    cmp     rax, [rel program_frame_deadline]
+    jae     .draw
+    call    user_wait_tick
+    jmp     .wait
+.draw:
+    lea     rax, [rax + 250000000]      ; At most four frames per second.
+    mov     [rel program_frame_deadline], rax
+    mov     rdi, r14
+    mov     esi, r12d
+    mov     edx, r13d
+    mov     ecx, ebx
+    call    console_present_text
+    mov     [rel program_frame_shape], r15d
+    call    console_cancel_check
+    test    rax, rax
+    jnz     user_cancel
+    jmp     .return
+.invalid:
+    mov     rax, -1
+.return:
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+
+%include "user_workers.inc"
+
 section .rodata
 exit_text:   db "Program exited with status ", 0
 fault_text:  db "Program fault (CPU exception vector) ", 0
@@ -566,6 +728,9 @@ user_pdpt:        resb PAGE_SIZE
 user_pd:          resb PAGE_SIZE
 user_pt:          resb PAGE_SIZE
 saved_kernel_rsp: resq 1
+program_image_size: resd 1
+program_frame_shape: resd 1
+program_frame_deadline: resq 1
 program_argv:     resq USER_ARG_MAX + 1
 program_argc:     resd 1
 user_path:        resb LINE_BUF_SIZE

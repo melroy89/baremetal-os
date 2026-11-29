@@ -15,7 +15,7 @@ RAM     ?= 64M
 SMP     ?= 1
 INITRAMFS ?=
 
-.PHONY: all os os-check os-run os-iso hello hexdump mandelbrot clean \
+.PHONY: all os os-check os-run os-iso hello hexdump mandelbrot clean test-mandelbrot \
 	test test-boot test-pages test-smp test-ramfs test-ata test-gpt test-fat32 test-storage \
 	test-network test-network-e1000 test-network-virtio test-network-dhcp-e1000 \
 	test-network-dhcp-virtio test-ext2 test-ext2-extended \
@@ -33,6 +33,8 @@ $(BUILD)/%.o: src/%.asm src/os_constants.inc | $(BUILD)
 
 $(BUILD)/kernel.o: $(BUILD)/build_id.inc src/completion.inc src/completion_operand.inc
 $(BUILD)/boot.o $(BUILD)/user.o: src/user_abi.inc
+$(BUILD)/user.o: src/user_workers.inc
+$(BUILD)/drivers.o: src/console_frame.inc
 $(BUILD)/virtio_pci.o $(BUILD)/virtio_blk.o $(BUILD)/virtio_net.o: src/virtio_pci.inc
 $(BUILD)/drivers.o: src/history.inc src/console_edit.inc src/console_input.inc
 $(BUILD)/ip.o: src/udp.inc src/dhcp.inc src/dns.inc src/tftp.inc
@@ -57,7 +59,7 @@ os-check: $(KERNEL)
 	readelf -l $(KERNEL)
 
 # Start the longer suites first when running with parallel make.
-test: os-check test-ext2 test-storage test-network test-console-and-storage test-acpi-power test-boot test-pages test-smp test-ramfs test-user test-hexdump test-tftp
+test: os-check test-ext2 test-storage test-network test-console-and-storage test-acpi-power test-boot test-pages test-smp test-ramfs test-user test-hexdump test-tftp test-mandelbrot
 
 hello: $(BUILD)/hello.tar
 
@@ -82,6 +84,14 @@ $(BUILD)/mandelbrot: apps/mandelbrot.asm src/user_abi.inc | $(BUILD)
 
 $(BUILD)/mandelbrot.tar: $(BUILD)/mandelbrot
 	tar --format=ustar -cf $@ -C $(BUILD) mandelbrot
+
+WORKER_FIXTURES := $(addprefix $(BUILD)/worker-fixture-,overlap fault spin)
+
+$(BUILD)/worker-fixture-%: tests/worker_fixture.asm src/user_abi.inc | $(BUILD)
+	$(NASM) -f bin -Isrc/ -DTEST_$* $< -o $@
+
+test-mandelbrot: $(KERNEL) $(BUILD)/mandelbrot.tar $(WORKER_FIXTURES) $(BUILD)/smp-fixture-stop_retry.elf
+	bash tests/mandelbrot_boot.sh "$(BUILD)"
 
 $(BUILD)/user-fixture-%: tests/user_fixture.asm src/user_abi.inc src/os_constants.inc | $(BUILD)
 	$(NASM) -f bin -Isrc/ -DTEST_$* $< -o $@
@@ -146,7 +156,7 @@ $(BUILD)/smp-fixture-%.o: tests/smp_boot_fixture.asm src/os_constants.inc | $(BU
 $(BUILD)/smp-fixture-missing_map.elf64 $(BUILD)/smp-fixture-one_page.elf64: SMP_WRAPPERS := --wrap=smp_init
 $(BUILD)/smp-fixture-tftp_low_memory.elf64 $(BUILD)/smp-fixture-tftp_disk_memory.elf64: SMP_WRAPPERS := --wrap=smp_init
 $(BUILD)/smp-fixture-delayed_ap.elf64: SMP_WRAPPERS := --wrap=pit_delay_us --wrap=console_readline --wrap=smp_ping_irq --wrap=apic_send_ipi
-$(BUILD)/smp-fixture-lost_ping.elf64: SMP_WRAPPERS := --wrap=apic_send_ipi
+$(BUILD)/smp-fixture-lost_ping.elf64 $(BUILD)/smp-fixture-stop_retry.elf64: SMP_WRAPPERS := --wrap=apic_send_ipi
 $(BUILD)/smp-fixture-crc32_work.elf64: SMP_WRAPPERS := --wrap=apic_send_ipi --wrap=console_readline --wrap=crc32_buffer
 
 $(BUILD)/smp-fixture-%.elf64: $(BUILD)/smp-fixture-%.o $(OBJECTS) src/linker.ld

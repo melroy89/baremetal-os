@@ -14,7 +14,7 @@ extern smp_ping_irq
 extern smp_ping_drain_irq
 extern smp_crc_irq
 extern write_hex64_raw
-extern user_syscall, user_fault
+extern user_syscall, user_fault, user_worker_irq, user_ap_irq_return
 
 global _start
 global gdt64_ptr
@@ -228,7 +228,7 @@ pic_irq15:
 
 ; A spurious local APIC interrupt does not require an EOI.
 apic_spurious_irq:
-    iretq
+    jmp     user_ap_irq_return
 
 ; Common CPU exception reporter (prints vector + RIP + error code to COM1 & halts)
 isr_common:
@@ -365,6 +365,8 @@ isr_stub_table:
     dq smp_ping_irq
     times APIC_CRC_VECTOR - ($ - isr_stub_table) / 8 dq 0
     dq smp_crc_irq
+    times APIC_USER_VECTOR - ($ - isr_stub_table) / 8 dq 0
+    dq user_worker_irq
     times USER_SYSCALL_VECTOR - ($ - isr_stub_table) / 8 dq 0
     dq user_syscall
     times APIC_SPURIOUS_VECTOR - ($ - isr_stub_table) / 8 dq 0

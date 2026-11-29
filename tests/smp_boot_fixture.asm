@@ -224,6 +224,23 @@ crc_worker_calls:   resd 1
 crc_delayed_result: resd 1
 crc_gate_open:      resb 1
 
+%elifdef TEST_stop_retry
+extern __real_apic_send_ipi
+global __wrap_apic_send_ipi
+
+section .text
+__wrap_apic_send_ipi:
+    cmp     esi, APIC_USER_VECTOR
+    jne     __real_apic_send_ipi
+    inc     dword [rel worker_sends]
+    cmp     dword [rel worker_sends], 2  ; Start the worker, then reject one stop.
+    jne     __real_apic_send_ipi
+    mov     eax, APIC_IPI_NOT_SENT
+    ret
+
+section .bss
+worker_sends: resd 1
+
 %else
 extern __real_smp_init
 global __wrap_smp_init
