@@ -1055,7 +1055,6 @@ ps2_tbl_shift:
 section .bss
 alignb 8
 g_tsc_hz:       resq 1
-g_tsc_mhz:      resq 1
 vga_row:        resd 1
 vga_col:        resd 1
 vga_start_cell: resd 1
