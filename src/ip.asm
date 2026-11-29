@@ -28,6 +28,7 @@ extern timer_ns, console_write_cstr, console_putc, write_u64, str_eq
 
 global ip_mode, ip_command, ip_service, ip_info, command_ping, ip_usage
 global ip_checkpoint, ip_checkpoint_at
+global ip_user_timer
 
 section .text
 ip_command:
@@ -389,6 +390,14 @@ checksum_finish:
 .done:
     not     ax
     ret
+
+; The network already owns a periodic tick in IPv4 mode.
+; In raw mode the foreground app borrows the otherwise masked timer.
+ip_user_timer:
+    cmp     byte [rel ip_mode], MODE_RAW
+    jne     ip_service.idle
+    xor     esi, esi
+    jmp     net_timer
 
 ; Foreground I/O runs at most one batch per current service interval.
 ip_checkpoint:

@@ -26,6 +26,13 @@
 %define PAGE_SIZE           (1 << PAGE_SHIFT)
 %define BLOCK_SIZE          512
 
+%define USER_CODE_SELECTOR  0x1B
+%define USER_DATA_SELECTOR  0x23
+%define BSP_TSS_SELECTOR    0x28
+%define TSS_RSP0            4
+%define TSS_IO_MAP          102
+%define TSS_SIZE            104
+
 ; --- Serial COM1 (0x3F8, 115200 8N1) ---
 %define COM1_PORT           0x3F8
 %define COM1_IER            0x3F9

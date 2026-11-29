@@ -91,6 +91,14 @@ check_flush_failure() {
     expect_serial 'baremetal> '
 }
 
+check_foreground_shutdown() {
+    expect_serial 'baremetal> '
+    printf '/ram/spin\r' >&"$serial_write"
+    expect_serial $'Spinning\r?\n'
+    request_powerdown wait
+    expect_serial 'Powering off'
+}
+
 files=$(mktemp -d)
 trap 'find "$files" -depth -delete' EXIT
 build_dir=$1
@@ -127,3 +135,9 @@ done
 cp --sparse=always "$files/base" "$files/disk"
 partition=disk0p1 run_guest 'ACPI powerdown during a write recovers from a shutdown flush failure' 1 64M check_flush_failure \
     -machine pc -kernel "$build_dir/acpi-power-fixture.elf" "${ata[@]}" "${monitor[@]}"
+
+cp "$build_dir/user-fixture-spin" "$files/spin"
+tar --format=ustar -cf "$files/spin.tar" -C "$files" spin
+QEMU_TEST_EXTERNAL_SHUTDOWN=1 run_guest 'ACPI powerdown during a foreground program' 1 64M \
+    check_foreground_shutdown -machine pc -kernel "$build_dir/baremetal-os.elf" \
+    -initrd "$files/spin.tar" "${monitor[@]}"

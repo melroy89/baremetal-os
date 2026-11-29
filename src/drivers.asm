@@ -43,6 +43,7 @@ global console_clear
 global console_input_init
 global console_input_irq
 global net_timer, net_timer_irq
+extern user_timer_irq
 extern ip_service, ip_checkpoint, net_rx_boundary
 extern net_irq_rearm, net_irq_line
 extern prompt, shell_complete, acpi_power_poll
@@ -849,8 +850,10 @@ net_timer:
     out     PIC_MASTER_DATA, al
     ret
 
-; The interrupt wakes HLT. Foreground code owns packet processing.
+; Wake HLT in the kernel, or service the foreground app on its kernel stack.
 net_timer_irq:
+    test    byte [rsp + 8], 3          ; Saved CS
+    jnz     user_timer_irq
     jmp     console_input_irq
 
 ; int64 console_readline(char *buf in rdi, uint64 max_len in rsi)

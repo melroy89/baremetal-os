@@ -43,6 +43,7 @@ extern command_ls, command_cat, command_rm, command_cd, command_pwd
 extern command_touch, command_cp, command_mkdir, command_mv, command_ln, command_readlink, command_stat, command_truncate
 extern command_mount, command_umount
 extern command_echo
+extern launch_program_path
 
 section .text
 global kernel_main, prompt
@@ -104,7 +105,7 @@ kernel_main:
 .line_ready:
     jz      .prompt
 
-    ; Trim padding and accept a leading slash for existing console shortcuts.
+    ; Trim padding before checking built-ins or explicit program paths.
     lea     r12, [rel line_buffer]
     lea     rcx, [r12 + rax]
 .trim_end:
@@ -121,6 +122,7 @@ kernel_main:
     inc     r12
     jmp     .trim_start
 .command:
+    mov     r14, r12                   ; Keep the leading slash for path lookup.
     cmp     byte [r12], '/'
     jne     .lookup
     inc     r12
@@ -131,21 +133,17 @@ kernel_main:
     test    al, al
     jz      .find_command
     cmp     al, ' '
-    je      .split
+    je      .find_command
     inc     r13
     jmp     .scan_command
-.split:
-    mov     byte [r13], 0
-.skip_space:
-    inc     r13
-    cmp     byte [r13], ' '
-    je      .skip_space
 .find_command:
+    mov     r15b, al                   ; Restore this separator on a built-in miss.
+    mov     byte [r13], 0
     lea     rbx, [rel commands]
 .next:
     mov     rsi, [rbx]
     test    rsi, rsi
-    jz      .unknown
+    jz      .not_builtin
     mov     rdi, r12
     call    str_eq
     test    eax, eax
@@ -153,6 +151,13 @@ kernel_main:
     add     rbx, 24
     jmp     .next
 .run:
+    test    r15b, r15b
+    jz      .arguments
+.skip_space:
+    inc     r13
+    cmp     byte [r13], ' '
+    je      .skip_space
+.arguments:
     mov     rdi, r13
     cmp     byte [rdi], 0
     je      .invoke
@@ -160,8 +165,24 @@ kernel_main:
     je      .unknown
 .invoke:
     call    [rbx + 8]
+.command_done:
     call    console_cancel_end
     jmp     .prompt
+
+.not_builtin:
+    mov     [r13], r15b
+    mov     rdi, r14
+    cmp     byte [rdi], '/'
+    je      .launch_path
+    cmp     word [rdi], './'
+    je      .launch_path
+    cmp     word [rdi], '..'
+    jne     .unknown
+    cmp     byte [rdi + 2], '/'
+    jne     .unknown
+.launch_path:
+    call    launch_program_path
+    jmp     .command_done
 
 .unknown:
     lea     rdi, [rel unknown]

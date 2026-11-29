@@ -25,6 +25,7 @@ endstruc
 
 extern ramfs_visit, fat_visit, ext_visit
 extern ramfs_ls, ramfs_cat, ramfs_write, ramfs_rm, ramfs_touch
+extern user_run_file, user_run_disk
 extern fat_mount, fat_unmount, fat_list, fat_cat
 extern fat_write, fat_rm, fat_touch, fat_find_dir, fat_check, fat_repair
 extern fat_mkdir
@@ -40,7 +41,7 @@ extern console_write_cstr, console_putc, str_eq
 
 section .text
 global command_ls, command_cat, command_rm, command_touch, command_cd, command_pwd
-global command_mkdir
+global command_mkdir, launch_program_path
 global vfs_shutdown, vfs_dir_busy, path_not_directory
 global vfs_write, command_mount, command_umount
 global disk_check_volume, disk_repair_volume
@@ -101,6 +102,10 @@ command_cat:
     cmp     byte [rdi], 0
     je      cat_missing
     lea     rsi, [rel cat_handlers]
+    jmp     file_command
+
+launch_program_path:
+    lea     rsi, [rel run_handlers]
     jmp     file_command
 
 command_rm:
@@ -1124,6 +1129,7 @@ ext_check: db "disk check requires a FAT32 volume.", 10, 0
 
 align 8
 cat_handlers: dq ramfs_cat, fat_cat, ext_cat
+run_handlers: dq user_run_file, user_run_disk, user_run_disk
 rm_handlers:  dq ramfs_rm, fat_rm, ext_rm
 touch_handlers: dq ramfs_touch, fat_touch, ext_touch
 mkdir_handlers: dq mkdir_unsupported, fat_mkdir, ext_mkdir

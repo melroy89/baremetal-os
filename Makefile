@@ -5,7 +5,7 @@ QEMU    ?= qemu-system-x86_64
 
 BUILD   := build
 KERNEL  := $(BUILD)/baremetal-os.elf
-OBJECTS := $(addprefix $(BUILD)/,acpi.o ata.o block.o boot.o cpu.o crc32.o disk.o drivers.o echo.o ext2.o fat32.o gpt.o ip.o kernel.o net.o pages.o pci.o ramfs.o rtc.o runtime.o smp.o vfs.o virtio_pci.o virtio_blk.o virtio_net.o)
+OBJECTS := $(addprefix $(BUILD)/,acpi.o ata.o block.o boot.o cpu.o crc32.o disk.o drivers.o echo.o ext2.o fat32.o gpt.o ip.o kernel.o net.o pages.o pci.o ramfs.o rtc.o runtime.o smp.o user.o vfs.o virtio_pci.o virtio_blk.o virtio_net.o)
 BUILD_ID_INPUTS := Makefile $(sort $(wildcard src/*.asm src/*.inc src/*.ld))
 SMP_FIXTURES := $(addprefix $(BUILD)/smp-fixture-,missing_map.elf one_page.elf delayed_ap.elf lost_ping.elf crc32_work.elf)
 FAT_FIXTURES := $(addprefix $(BUILD)/fat32-,interrupt.elf mkdir-linked.elf fault.elf overlap.elf)
@@ -14,11 +14,11 @@ RAM     ?= 64M
 SMP     ?= 1
 INITRAMFS ?=
 
-.PHONY: all os os-check os-run os-iso clean \
+.PHONY: all os os-check os-run os-iso hello clean \
 	test test-boot test-pages test-smp test-ramfs test-ata test-gpt test-fat32 test-storage \
 	test-network test-network-e1000 test-network-virtio test-network-dhcp-e1000 \
 	test-network-dhcp-virtio test-ext2 test-ext2-extended \
-	test-network-irq test-console-and-storage test-acpi-power
+	test-network-irq test-console-and-storage test-acpi-power test-user
 
 all: os
 
@@ -31,6 +31,7 @@ $(BUILD)/%.o: src/%.asm src/os_constants.inc | $(BUILD)
 	$(NASM) -f elf64 -Isrc/ -I$(BUILD)/ $< -o $@
 
 $(BUILD)/kernel.o: $(BUILD)/build_id.inc src/completion.inc src/completion_operand.inc
+$(BUILD)/boot.o $(BUILD)/user.o: src/user_abi.inc
 $(BUILD)/virtio_pci.o $(BUILD)/virtio_blk.o $(BUILD)/virtio_net.o: src/virtio_pci.inc
 $(BUILD)/drivers.o: src/history.inc src/console_edit.inc src/console_input.inc
 $(BUILD)/ip.o: src/udp.inc src/dhcp.inc src/dns.inc
@@ -55,7 +56,23 @@ os-check: $(KERNEL)
 	readelf -l $(KERNEL)
 
 # Start the longer suites first when running with parallel make.
-test: os-check test-ext2 test-storage test-network test-console-and-storage test-acpi-power test-boot test-pages test-smp test-ramfs
+test: os-check test-ext2 test-storage test-network test-console-and-storage test-acpi-power test-boot test-pages test-smp test-ramfs test-user
+
+hello: $(BUILD)/hello.tar
+
+$(BUILD)/hello: apps/hello.asm src/user_abi.inc | $(BUILD)
+	$(NASM) -f bin -Isrc/ $< -o $@
+
+$(BUILD)/hello.tar: $(BUILD)/hello
+	tar --format=ustar -cf $@ -C $(BUILD) hello
+
+$(BUILD)/user-fixture-%: tests/user_fixture.asm src/user_abi.inc src/os_constants.inc | $(BUILD)
+	$(NASM) -f bin -Isrc/ -DTEST_$* $< -o $@
+
+USER_FIXTURES := $(addprefix $(BUILD)/user-fixture-,status fault kernel code stack bad_sp spin long_write)
+
+test-user: $(KERNEL) $(BUILD)/hello.tar $(USER_FIXTURES)
+	bash tests/user_boot.sh "$(BUILD)"
 
 test-boot: $(BUILD)/baremetal-os.iso
 	bash tests/boot_smoke.sh "$(BUILD)"
@@ -132,7 +149,7 @@ test-network-irq: $(BUILD)/net-irq.elf $(BUILD)/net-poll.elf
 test-console-and-storage: $(KERNEL) $(BUILD)/ext2-fixture-BEFORE.elf $(BUILD)/console-cancel.elf
 	bash tests/console_storage_boot.sh "$(BUILD)"
 
-test-acpi-power: $(KERNEL) $(BUILD)/acpi-power-fixture.elf
+test-acpi-power: $(KERNEL) $(BUILD)/acpi-power-fixture.elf $(BUILD)/user-fixture-spin
 	bash tests/acpi_power.sh "$(BUILD)"
 
 $(BUILD)/acpi-power-fixture.o: tests/acpi_power_fixture.asm | $(BUILD)

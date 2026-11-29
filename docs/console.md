@@ -12,7 +12,7 @@ The VGA and serial editors support these shortcuts. Use an ANSI serial terminal 
 | **Ctrl+W**, **Ctrl+U**, **Ctrl+K**     | Erase the preceding word, to the start, or to the end, respectively.                 |
 | **Ctrl+L**                             | Clear the visible screen and redraw the draft. Keeps scrollback.                     |
 | **Ctrl+D**                             | Delete forward in a draft. At an empty prompt, halt cleanly.                         |
-| **Ctrl+C**                             | Discard the draft or interrupt `cat`, `echo`, `cp`, or `mv`.                         |
+| **Ctrl+C**                             | Discard the draft, stop a program, or interrupt `cat`, `echo`, `cp`, or `mv`.         |
 | **Tab**                                | Complete a command, path, or mount partition using the text before the cursor.       |
 | **Page Up**, **Page Down**             | Browse up to 256 rows of VGA scrollback.                                             |
 
@@ -100,3 +100,25 @@ qemu-system-x86_64 -enable-kvm -cpu host -m 64M -nic none \
 From source, use `make os-run INITRAMFS=ramfs.tar`. In GRUB, add `module /boot/ramfs.tar` immediately after `multiboot` as the first boot module.
 
 Archive files (like this `hello.txt` example file) are read-only. Removing a writable replacement restores the archived file. For duplicate archive names, the last entry wins.
+
+### Run the Hello World program
+
+From the source checkout, build the example and boot with its archive.
+
+```sh
+make hello
+make os-run INITRAMFS=build/hello.tar
+```
+
+At the prompt, enter `/ram/hello` from any directory, or launch it with a relative path.
+
+```text
+cd /ram
+./hello
+```
+
+Both forms print `Hello, world!` and return to the prompt with exit status 0.
+
+The shell loads flat x86-64 binaries from `/ram`, up to 4 KiB, on CPUs with NX support. Programs run in ring 3, one at a time in the foreground. Press **Ctrl+C** to stop a program and return to the shell.
+
+The entry point is the first byte of the image at `0x8000000000`. With `int 0x80`, use `rax=1` to write `rsi` bytes from `rdi` to the console. It returns the byte count or `-1` in `rax`. Use `rax=2` and set `edi` to the exit status to return to the shell. See [the example source](../apps/hello.asm).

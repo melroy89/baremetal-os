@@ -1,20 +1,50 @@
-; Match the command at the start of the draft. Return the active operand
-; bounds in rdi/rsi and its completion mode in r15d. CF means inapplicable.
+; Match a built-in or an explicit program path at the start of the draft.
+; Return the active bounds in rdi/rsi and completion mode in r15d.
 completion_operand:
     mov     byte [rel completion_ext_only], 0
     mov     byte [rel completion_quote], 0
     lea     r10, [r12 + r13]
     mov     rdi, r12
     call    completion_skip_spaces
+    cmp     word [rdi], './'
+    je      .path
+    cmp     word [rdi], '..'
+    jne     .leading_slash
+    cmp     byte [rdi + 2], '/'
+    je      .path
+.leading_slash:
     cmp     byte [rdi], '/'
     jne     .command
-    ; A bare slash is the optional command prefix at the prompt.
     inc     rdi
+    call    completion_plain_word
+    mov     rcx, rsi
+    sub     rcx, rdi
+    jz      .word_end
+    push    rdi
+    mov     al, '/'
+    repne   scasb
+    pop     rdi
+    jne     .word_end
+    jmp     .absolute_path
 .command:
     call    completion_plain_word
+.word_end:
     xor     r15d, r15d
     cmp     r10, rsi
+    ja      .lookup
+    ; Prefer slash-prefixed built-ins while the typed prefix matches one.
+    cmp     r10, rdi
     jbe     .selected
+    cmp     rdi, r12
+    je      .selected
+    cmp     byte [rdi - 1], '/'
+    jne     .selected
+    mov     rsi, r10
+    mov     edx, 1
+    jmp     .search
+.lookup:
+    xor     edx, edx
+.search:
     mov     r9, rdi
     mov     r8, rsi
     sub     r8, rdi
@@ -22,16 +52,31 @@ completion_operand:
 .find:
     mov     rsi, [r11]
     test    rsi, rsi
-    jz      .none
+    jz      .unmatched
     mov     rdi, r9
     mov     rcx, r8
     repe    cmpsb
     jne     .next
+    test    edx, edx
+    jnz     .command_prefix
     cmp     byte [rsi], 0
     je      .handler
 .next:
     add     r11, 24
     jmp     .find
+.command_prefix:
+    mov     rdi, r9
+    call    completion_plain_word
+    jmp     .selected
+.unmatched:
+    cmp     r9, r12
+    je      .none
+    cmp     byte [r9 - 1], '/'
+    jne     .none
+    mov     rdi, r9
+.absolute_path:
+    dec     rdi
+    jmp     .path
 .handler:
     mov     r11, [r11 + 8]
     lea     rdi, [r9 + r8]

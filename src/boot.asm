@@ -1,6 +1,7 @@
 ; Multiboot 1 bootstrap, x86-64 long-mode transition, and CPU exception handlers.
 
 %include "os_constants.inc"
+%include "user_abi.inc"
 
 extern _bss_start
 extern _bss_end
@@ -13,6 +14,7 @@ extern smp_ping_irq
 extern smp_ping_drain_irq
 extern smp_crc_irq
 extern write_hex64_raw
+extern user_syscall, user_fault
 
 global _start
 global gdt64_ptr
@@ -21,6 +23,7 @@ global pml4_table
 global g_mb_magic
 global g_mb_info
 global g_boot_tsc
+global bsp_tss
 
 ; ============================================================================
 ; Multiboot 1 Header (must reside in first 8192 bytes of ELF file)
@@ -153,6 +156,7 @@ long_mode_start:
 
     ; Install CPU exception and legacy input interrupt handlers.
     call    idt_setup_and_load
+    call    tss_setup
 
     ; Enter the kernel with interrupts masked.
     call    kernel_main
@@ -189,7 +193,21 @@ idt_setup_and_load:
     inc     ecx
     jmp     .fill
 .load:
+    mov     byte [rel idt64 + USER_SYSCALL_VECTOR * 16 + 5], 0xEE ; DPL=3 interrupt gate
     lidt    [rel idt64_ptr]
+    ret
+
+tss_setup:
+    lea     rax, [rel bsp_tss]
+    mov     [rel gdt_tss + 2], ax
+    shr     rax, 16
+    mov     [rel gdt_tss + 4], al
+    mov     [rel gdt_tss + 7], ah
+    shr     rax, 16
+    mov     [rel gdt_tss + 8], eax
+    mov     word [rel bsp_tss + TSS_IO_MAP], TSS_SIZE ; No user I/O permissions.
+    mov     ax, BSP_TSS_SELECTOR
+    ltr     ax
     ret
 
 ; A withdrawn slave request can still leave the master's cascade in service.
@@ -215,6 +233,17 @@ apic_spurious_irq:
 ; Common CPU exception reporter (prints vector + RIP + error code to COM1 & halts)
 isr_common:
     ; Stack: [rsp] = vec, [rsp+8] = err, [rsp+16] = rip, [rsp+24] = cs, [rsp+32] = rflags
+    cld
+    test    byte [rsp + 24], 3
+    jz      .panic
+    mov     edi, [rsp]
+    cmp     edi, 2                      ; NMI
+    je      .panic
+    cmp     edi, 8                      ; Double fault
+    je      .panic
+    cmp     edi, 18                     ; Machine check
+    jne     user_fault
+.panic:
     mov     r12, [rsp + 0]              ; vec
     mov     r13, [rsp + 8]              ; err
     mov     r14, [rsp + 16]             ; rip
@@ -289,16 +318,23 @@ ISR_ERR   30
 ISR_NOERR 31
 
 ; ============================================================================
-; Read-only tables & GDT
+; The CPU updates the GDT when loading the task register.
 ; ============================================================================
-section .rodata
+section .data
 align 16
 gdt64:
     dq 0x0000000000000000               ; 0x00: Null descriptor
     dq 0x00AF9A000000FFFF               ; 0x08: 64-bit Code (L=1, P=1, DPL=0, RX)
     dq 0x00CF92000000FFFF               ; 0x10: 64-bit Data (P=1, DPL=0, RW)
+    dq 0x00AFFA000000FFFF               ; 0x18: 64-bit user code
+    dq 0x00CFF2000000FFFF               ; 0x20: User data
+gdt_tss:
+    dw TSS_SIZE - 1, 0
+    db 0, 0x89, 0, 0                    ; Present, available 64-bit TSS
+    dq 0
 gdt64_end:
 
+section .rodata
 align 8
 gdt64_ptr:
     dw gdt64_end - gdt64 - 1
@@ -329,6 +365,8 @@ isr_stub_table:
     dq smp_ping_irq
     times APIC_CRC_VECTOR - ($ - isr_stub_table) / 8 dq 0
     dq smp_crc_irq
+    times USER_SYSCALL_VECTOR - ($ - isr_stub_table) / 8 dq 0
+    dq user_syscall
     times APIC_SPURIOUS_VECTOR - ($ - isr_stub_table) / 8 dq 0
     dq apic_spurious_irq
 IDT_ENTRIES equ ($ - isr_stub_table) / 8
@@ -349,6 +387,7 @@ pd_tables:      resb 4 * 4096           ; 4 x 512 x 2 MiB = 4 GiB identity map
 
 alignb 16
 idt64:          resb IDT_ENTRIES * 16
+bsp_tss:        resb TSS_SIZE
 
 alignb 16
 bsp_stack:      resb BSP_STACK_SIZE
