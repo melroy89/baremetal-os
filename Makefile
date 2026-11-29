@@ -15,7 +15,7 @@ RAM     ?= 64M
 SMP     ?= 1
 INITRAMFS ?=
 
-.PHONY: all os os-check os-run os-iso hello hexdump clean \
+.PHONY: all os os-check os-run os-iso hello hexdump mandelbrot clean \
 	test test-boot test-pages test-smp test-ramfs test-ata test-gpt test-fat32 test-storage \
 	test-network test-network-e1000 test-network-virtio test-network-dhcp-e1000 \
 	test-network-dhcp-virtio test-ext2 test-ext2-extended \
@@ -74,6 +74,14 @@ $(BUILD)/hexdump: apps/hexdump.asm src/user_abi.inc | $(BUILD)
 
 $(BUILD)/hexdump.tar: $(BUILD)/hexdump
 	tar --format=ustar -cf $@ -C $(BUILD) hexdump
+
+mandelbrot: $(BUILD)/mandelbrot.tar
+
+$(BUILD)/mandelbrot: apps/mandelbrot.asm src/user_abi.inc | $(BUILD)
+	$(NASM) -f bin -Isrc/ $< -o $@
+
+$(BUILD)/mandelbrot.tar: $(BUILD)/mandelbrot
+	tar --format=ustar -cf $@ -C $(BUILD) mandelbrot
 
 $(BUILD)/user-fixture-%: tests/user_fixture.asm src/user_abi.inc src/os_constants.inc | $(BUILD)
 	$(NASM) -f bin -Isrc/ -DTEST_$* $< -o $@
