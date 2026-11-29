@@ -2,6 +2,7 @@
 
 %include "os_constants.inc"
 %include "user_abi.inc"
+%include "scheduler.inc"
 
 extern _bss_start
 extern _bss_end
@@ -15,10 +16,12 @@ extern smp_ping_drain_irq
 extern smp_crc_irq
 extern write_hex64_raw
 extern user_syscall, user_fault, user_worker_irq, user_ap_irq_return
-%ifdef SCHEDULER_FIXTURE
-extern scheduler_fixture_main, scheduler_syscall, scheduler_fault
+extern scheduler_syscall, scheduler_fault
 extern scheduler_pit_irq, scheduler_lapic_irq, scheduler_wake_irq
 extern scheduler_spurious_irq, scheduler_console_irq
+extern jobs_roots, jobs_roots_end
+%ifdef SCHEDULER_FIXTURE
+extern scheduler_fixture_main
 %endif
 
 global _start
@@ -239,11 +242,26 @@ pic_irq15:
     pop     rax
     iretq
 
+%ifndef SCHEDULER_FIXTURE
+syscall_gate:
+    SCHED_JUMP_MANAGED scheduler_syscall
+    jmp     user_syscall
+
+pit_gate:
+    SCHED_JUMP_MANAGED scheduler_pit_irq
+    jmp     net_timer_irq
+
+console_irq_gate:
+    SCHED_JUMP_MANAGED scheduler_console_irq
+    jmp     console_input_irq
+%endif
+
 ; A spurious local APIC interrupt does not require an EOI.
 apic_spurious_irq:
 %ifdef SCHEDULER_FIXTURE
     jmp     scheduler_spurious_irq
 %else
+    SCHED_JUMP_MANAGED scheduler_spurious_irq
     jmp     user_ap_irq_return
 %endif
 
@@ -261,8 +279,10 @@ isr_common:
 %ifdef SCHEDULER_FIXTURE
     jne     scheduler_fault
 %else
-    mov     edi, [rsp]                  ; MOV preserves the comparison flags.
-    jne     user_fault
+    je      .panic
+    SCHED_JUMP_MANAGED scheduler_fault
+    mov     edi, [rsp]
+    jmp     user_fault
 %endif
 .panic:
     mov     r12, [rsp + 0]              ; vec
@@ -376,13 +396,13 @@ isr_stub_table:
 %ifdef SCHEDULER_FIXTURE
     dq scheduler_pit_irq
 %else
-    dq net_timer_irq
+    dq pit_gate
 %endif
 %rep 7
 %ifdef SCHEDULER_FIXTURE
     dq scheduler_console_irq
 %else
-    dq console_input_irq
+    dq console_irq_gate
 %endif
 %endrep
     dq 0, acpi_power_irq, net_irq_handler, net_irq_handler
@@ -396,16 +416,14 @@ isr_stub_table:
     dq smp_crc_irq
     times APIC_USER_VECTOR - ($ - isr_stub_table) / 8 dq 0
     dq user_worker_irq
-%ifdef SCHEDULER_FIXTURE
     times APIC_SCHED_VECTOR - ($ - isr_stub_table) / 8 dq 0
     dq scheduler_lapic_irq
     dq scheduler_wake_irq
-%endif
     times USER_SYSCALL_VECTOR - ($ - isr_stub_table) / 8 dq 0
 %ifdef SCHEDULER_FIXTURE
     dq scheduler_syscall
 %else
-    dq user_syscall
+    dq syscall_gate
 %endif
     times APIC_SPURIOUS_VECTOR - ($ - isr_stub_table) / 8 dq 0
     dq apic_spurious_irq

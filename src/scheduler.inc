@@ -1,12 +1,7 @@
-; Single-CPU scheduler fixture interface.
-%define SCHED_SYS_YIELD 10
-%define SCHED_SYS_SLEEP 11             ; rdi = absolute deadline in nanoseconds
-%define SCHED_SYS_TIME  12
-%define SCHED_SYS_WAIT  13             ; rdi = work-page offset, esi = expected
-%define SCHED_SYS_WAKE  14             ; rdi = work-page offset, wake all
-%define SCHED_SYS_JOIN  15             ; rdi = thread ID in the caller's process
-%define SCHED_SYS_CANCEL 16            ; rdi = thread ID in the caller's process
+; Ring 3 scheduler interface.
 %define SCHED_CANCELLED 0x201
+%define SCHED_STACK_SLOT 2
+%define SCHED_JOB_THREADS 4
 
 %define SCHED_READY       1
 %define SCHED_RUNNING     2
@@ -16,10 +11,23 @@
 %define SCHED_WAIT_SLEEP 1
 %define SCHED_WAIT_WORD  2
 %define SCHED_WAIT_JOIN  3
+%define SCHED_WAIT_LEGACY 4
+%define SCHED_WAIT_IO     5
+%define SCHED_WAIT_IO_ACTIVE 6
 
 struc sched_process
     .work_page: resq 1
     .wait_refs: resq 1
+    .threads:   resq 1
+    .image_size: resd 1
+    .live:      resd 1
+    .io_refs:   resd 1
+    .next_tid:  resq 1
+    .cpu_mask:  resq 4
+    .legacy_live: resd 1
+    .legacy_failed: resb 1
+    .legacy_open: resb 1
+    .legacy_started: resb 1
     .closing:   resb 1
     alignb 8
 endstruc
@@ -39,6 +47,7 @@ struc sched_thread
     .saved_rsp:   resq 1
     .stack_base:  resq 1               ; Guards the user IRET stack pointer.
     .stack_limit: resq 1
+    .user_page:   resq 1
     .next:        resq 1
     .wait_key:    resq 1
     .process:     resq 1
@@ -52,6 +61,7 @@ struc sched_thread
     .wait_kind:   resb 1
     .joined:       resb 1
     .cancelled:    resb 1
+    .legacy_worker: resb 1
     alignb 8
 endstruc
 
@@ -59,6 +69,7 @@ endstruc
 %define SF_RDI       (8 * 8)
 %define SF_RSI       (9 * 8)
 %define SF_RAX       (14 * 8)
+%define SF_RDX       (11 * 8)
 %define SF_VECTOR    (15 * 8)
 %define SF_RIP       (17 * 8)
 %define SF_CS        (18 * 8)
@@ -66,3 +77,17 @@ endstruc
 %define SF_RSP       (20 * 8)
 %define SF_SS        (21 * 8)
 %define SF_SIZE      (22 * 8)
+
+; Keep IRQ and syscall routing compatible with the legacy user roots.
+%macro SCHED_JUMP_MANAGED 1
+    push    rax
+    mov     rax, cr3
+    cmp     rax, jobs_roots
+    jb      %%legacy
+    cmp     rax, jobs_roots_end
+    jae     %%legacy
+    pop     rax
+    jmp     %1
+%%legacy:
+    pop     rax
+%endmacro

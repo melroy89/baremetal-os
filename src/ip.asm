@@ -31,6 +31,7 @@ extern console_cancel_check, interrupted_text
 
 global ip_mode, ip_command, ip_service, ip_info, command_ping, ip_usage
 global ip_checkpoint, ip_checkpoint_at
+global ip_checkpoint_interval
 global ip_user_timer
 
 section .text
@@ -425,6 +426,14 @@ ip_checkpoint_at:
     cmp     rdx, [rel ip_now]
     jb      ip_service.idle
     jmp     ip_service.run
+
+ip_checkpoint_interval:
+    mov     eax, IP_SERVICE_INTERVAL_NS
+    cmp     qword [rel ip_pressure_until], 0
+    je      .done
+    mov     eax, IP_PRESSURE_INTERVAL_NS
+.done:
+    ret
 
 ; Return one when the RX budget was used. The console can check for more work.
 ip_service:

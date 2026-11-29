@@ -33,6 +33,16 @@
 %define USER_FRAME_WIDTH_MAX   79
 %define USER_FRAME_HEIGHT_MAX  23
 
+; Scheduler calls. Older kernels return -1 for these calls.
+%define SCHED_SYS_YIELD 10
+%define SCHED_SYS_SLEEP 11             ; rdi = absolute deadline in nanoseconds
+%define SCHED_SYS_TIME  12             ; Return monotonic nanoseconds.
+%define SCHED_SYS_WAIT  13             ; rdi = work-page offset, esi = expected
+%define SCHED_SYS_WAKE  14             ; rdi = work-page offset, wake all
+%define SCHED_SYS_JOIN  15             ; rdi = thread ID in the caller's process
+%define SCHED_SYS_CANCEL 16            ; rdi = thread ID in the caller's process
+%define SCHED_SYS_SPAWN 17             ; rdi = image entry offset, rsi = argument
+
 %define USER_FILE_HANDLE     1
 %define USER_READ_MAX        512
 %define USER_OFFSET_ERROR    -2

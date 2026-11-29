@@ -24,6 +24,7 @@ console_readline:
     call    acpi_power_poll
     test    eax, eax
     jnz     .host_power
+    call    jobs_checkpoint
     call    ip_service
     mov     r15d, eax
     call    console_next_key

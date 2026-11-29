@@ -47,9 +47,7 @@ global smp_ping_drain_irq
 global smp_crc32
 global smp_crc_irq
 global g_smp_apic_base, bsp_apic_id, ap_started
-%ifdef SCHEDULER_FIXTURE
-extern scheduler_ap_entry
-%endif
+extern scheduler_ap_entry, scheduler_ap_enabled
 
 ; rdi = Multiboot info.
 smp_init:
@@ -292,6 +290,8 @@ smp_crc32:
     mov     dword [rel crc_job_state], 0
 
 .find_worker:
+    cmp     byte [rel scheduler_ap_enabled], 0
+    jne     .local
     xor     ebx, ebx
     lea     rax, [rel ap_started]
 .next_worker:
@@ -717,6 +717,10 @@ ap_entry64:
 %endif
 .ap_idle:
     cli
+%ifndef SCHEDULER_FIXTURE
+    cmp     byte [rel scheduler_ap_enabled], 0
+    jne     scheduler_ap_entry
+%endif
     ; The APIC ID is part of the expected state, so a delayed claim
     ; cannot take a job that was cancelled and posted to another AP.
     cmp     [rel crc_job_state], r12d

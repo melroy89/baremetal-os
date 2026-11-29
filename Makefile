@@ -6,7 +6,7 @@ HOSTCC  ?= cc
 
 BUILD   := build
 KERNEL  := $(BUILD)/baremetal-os.elf
-OBJECTS := $(addprefix $(BUILD)/,acpi.o ata.o block.o boot.o cpu.o crc32.o disk.o drivers.o echo.o ext2.o fat32.o gpt.o ip.o kernel.o net.o pages.o pci.o ramfs.o rtc.o runtime.o smp.o user.o vfs.o virtio_pci.o virtio_blk.o virtio_net.o)
+OBJECTS := $(addprefix $(BUILD)/,acpi.o ata.o block.o boot.o cpu.o crc32.o disk.o drivers.o echo.o ext2.o fat32.o gpt.o ip.o jobs.o kernel.o net.o pages.o pci.o ramfs.o rtc.o runtime.o scheduler.o smp.o user.o vfs.o virtio_pci.o virtio_blk.o virtio_net.o)
 BUILD_ID_INPUTS := Makefile $(sort $(wildcard src/*.asm src/*.inc src/*.ld))
 SMP_FIXTURES := $(addprefix $(BUILD)/smp-fixture-,missing_map.elf one_page.elf delayed_ap.elf lost_ping.elf crc32_work.elf)
 FAT_FIXTURES := $(addprefix $(BUILD)/fat32-,interrupt.elf mkdir-linked.elf fault.elf overlap.elf)
@@ -15,7 +15,7 @@ RAM     ?= 64M
 SMP     ?= 1
 INITRAMFS ?=
 
-.PHONY: all os os-check os-run os-iso hello hexdump mandelbrot clean test-mandelbrot test-scheduler \
+.PHONY: all os os-check os-run os-iso hello hexdump mandelbrot clean test-mandelbrot test-scheduler test-jobs \
 	test test-boot test-pages test-smp test-ramfs test-ata test-gpt test-fat32 test-storage \
 	test-network test-network-e1000 test-network-virtio test-network-dhcp-e1000 \
 	test-network-dhcp-virtio test-ext2 test-ext2-extended \
@@ -33,6 +33,7 @@ $(BUILD)/%.o: src/%.asm src/os_constants.inc | $(BUILD)
 
 $(BUILD)/kernel.o: $(BUILD)/build_id.inc src/completion.inc src/completion_operand.inc
 $(BUILD)/boot.o $(BUILD)/user.o: src/user_abi.inc
+$(BUILD)/boot.o $(BUILD)/user.o $(BUILD)/jobs.o: src/scheduler.inc
 $(BUILD)/user.o: src/user_workers.inc
 $(BUILD)/drivers.o: src/console_frame.inc
 $(BUILD)/virtio_pci.o $(BUILD)/virtio_blk.o $(BUILD)/virtio_net.o: src/virtio_pci.inc
@@ -59,9 +60,9 @@ os-check: $(KERNEL)
 	readelf -l $(KERNEL)
 
 # Start the longer suites first when running with parallel make.
-test: os-check test-ext2 test-storage test-network test-console-and-storage test-acpi-power test-boot test-pages test-smp test-ramfs test-user test-hexdump test-tftp test-mandelbrot test-scheduler
+test: os-check test-ext2 test-storage test-network test-console-and-storage test-acpi-power test-boot test-pages test-smp test-ramfs test-user test-hexdump test-tftp test-mandelbrot test-scheduler test-jobs
 
-$(BUILD)/scheduler-boot.o: src/boot.asm src/os_constants.inc src/user_abi.inc | $(BUILD)
+$(BUILD)/scheduler-boot.o: src/boot.asm src/os_constants.inc src/user_abi.inc src/scheduler.inc | $(BUILD)
 	$(NASM) -f elf64 -Isrc/ -DSCHEDULER_FIXTURE $< -o $@
 
 $(BUILD)/scheduler-smp.o: src/smp.asm src/os_constants.inc | $(BUILD)
@@ -85,7 +86,7 @@ SCHEDULER_FIXTURES := $(addprefix $(BUILD)/,scheduler-fixture.elf scheduler-pit-
 $(BUILD)/scheduler-fixture.elf64: $(BUILD)/scheduler.o $(BUILD)/scheduler-fixture.o
 $(BUILD)/scheduler-pit-fixture.elf64: $(BUILD)/scheduler-pit.o $(BUILD)/scheduler-fixture.o
 $(BUILD)/scheduler-ap-reject-fixture.elf64: $(BUILD)/scheduler.o $(BUILD)/scheduler-ap-reject-fixture.o
-$(SCHEDULER_FIXTURES:.elf=.elf64): $(filter-out $(BUILD)/boot.o $(BUILD)/smp.o,$(OBJECTS)) $(BUILD)/scheduler-boot.o $(BUILD)/scheduler-smp.o src/linker.ld
+$(SCHEDULER_FIXTURES:.elf=.elf64): $(filter-out $(BUILD)/boot.o $(BUILD)/smp.o $(BUILD)/scheduler.o,$(OBJECTS)) $(BUILD)/scheduler-boot.o $(BUILD)/scheduler-smp.o src/linker.ld
 	$(LD) -m elf_x86_64 -T src/linker.ld -z max-page-size=0x1000 -z noexecstack \
 		--wrap=apic_send_ipi --wrap=user_cpu_prepare $(filter %.o,$^) -o $@
 
@@ -94,6 +95,9 @@ $(SCHEDULER_FIXTURES): %.elf: %.elf64
 
 test-scheduler: $(SCHEDULER_FIXTURES)
 	bash tests/scheduler_boot.sh "$(QEMU)" $(foreach fixture,$^,"$(fixture)")
+
+test-jobs: $(KERNEL) $(BUILD)/hello $(BUILD)/hexdump $(BUILD)/mandelbrot $(BUILD)/worker-fixture-overlap $(BUILD)/worker-fixture-fault
+	bash tests/jobs_boot.sh "$(BUILD)"
 
 hello: $(BUILD)/hello.tar
 

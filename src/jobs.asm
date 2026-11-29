@@ -1,0 +1,824 @@
+; BSP job control and bounded console buffers for scheduled user programs.
+bits 64
+default rel
+
+%include "os_constants.inc"
+%include "user_abi.inc"
+%include "scheduler.inc"
+
+%define JOB_LIMIT            8
+%define JOB_STACK_BYTES      (2 * PAGE_SIZE)
+%define JOB_PAGE_COUNT       (2 + SCHED_JOB_THREADS)
+%define JOB_ROOT_BYTES       (4 * PAGE_SIZE)
+%define JOB_OUTPUT_BYTES     4096
+%define JOB_FRAME_BYTES      (USER_FRAME_WIDTH_MAX * USER_FRAME_HEIGHT_MAX)
+
+struc job
+    .process:   resb sched_process_size
+    .id:        resq 1
+    .root:      resq 1
+    .pages:     resq JOB_PAGE_COUNT      ; Image, work page, and guarded stacks.
+    .file_offset: resq 1
+    .output_len: resd 1
+    .frame_shape: resd 1
+    .foreground: resb 1
+    .name:      resb LINE_BUF_SIZE
+    .file_path: resb LINE_BUF_SIZE
+    .output:    resb JOB_OUTPUT_BYTES
+    .frame:     resb JOB_FRAME_BYTES
+    alignb 8
+endstruc
+
+extern scheduler_runtime_init, scheduler_runtime_step, scheduler_runtime_active
+extern scheduler_submit, scheduler_cancel_process, scheduler_init_frame
+extern scheduler_service_io
+extern scheduler_lock, scheduler_unlock
+extern scheduler_parallelism
+extern user_cpu_prepare, user_address_space_init, user_stack_args
+extern user_file_open_at, user_file_read, user_file_close, user_file_absolute_path
+extern page_alloc, page_free
+extern console_write, console_write_cstr, write_u64, console_putc
+extern console_cancel_begin, console_cancel_check, console_present_text, interrupted_line
+extern acpi_power_poll, ip_checkpoint_at, net_irq_rearm, ip_checkpoint_interval
+extern timer_ns
+global jobs_launch, jobs_checkpoint, jobs_syscall, jobs_roots, jobs_roots_end
+global command_jobs, command_fg, command_kill
+global jobs_file_request
+
+section .text
+
+; rdi = image bytes, rsi = size, edx = argc, rcx = path, r8d = background.
+jobs_launch:
+    push    rbx
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, 32
+    test    rsi, rsi
+    jz      .size
+    cmp     rsi, PAGE_SIZE
+    ja      .size
+    mov     r12, rdi
+    mov     r13d, esi
+    mov     [rsp], rdx
+    mov     [rsp + 8], rcx
+    mov     [rsp + 16], r8d
+    call    user_cpu_prepare
+    test    eax, eax
+    jz      .nx
+    call    jobs_reap
+    lea     rbx, [rel jobs]
+    xor     r14d, r14d
+    xor     r8d, r8d
+.find:
+    cmp     qword [rbx + job.id], 0
+    je      .slot
+    cmp     dword [rbx + job.process + sched_process.live], 0
+    cmove   r8, rbx
+    add     rbx, job_size
+    inc     r14d
+    cmp     r14d, JOB_LIMIT
+    jb      .find
+    test    r8, r8
+    jz      .busy
+    mov     rbx, r8
+    mov     rax, rbx
+    lea     rdx, [rel jobs]
+    sub     rax, rdx
+    xor     edx, edx
+    mov     ecx, job_size
+    div     rcx
+    mov     r14d, eax
+.slot:
+    mov     rdi, rbx
+    mov     ecx, job_size / 8
+    xor     eax, eax
+    rep     stosq
+    mov     [rbx + job.process + sched_process.image_size], r13d
+    mov     rsi, [rsp + 8]
+    lea     rdi, [rbx + job.name]
+.copy_name:
+    lodsb
+    stosb
+    test    al, al
+    jnz     .copy_name
+
+    lea     rax, [rel jobs_roots]
+    imul    edx, r14d, JOB_ROOT_BYTES
+    add     rax, rdx
+    mov     [rbx + job.root], rax
+    lea     r15, [rbx + job.pages]
+    xor     r14d, r14d
+.alloc:
+    call    page_alloc
+    test    rax, rax
+    jz      .release
+    mov     [r15 + r14 * 8], rax
+    mov     rdi, rax
+    xor     eax, eax
+    mov     ecx, PAGE_SIZE / 8
+    rep     stosq
+    inc     r14d
+    cmp     r14d, JOB_PAGE_COUNT
+    jb      .alloc
+
+    mov     rdi, [r15]
+    mov     rsi, r12
+    mov     ecx, r13d
+    rep     movsb
+    mov     rdi, [rbx + job.root]
+    mov     rsi, [r15]
+    call    user_address_space_init
+    mov     rax, [r15 + 8]
+    mov     [rbx + job.process + sched_process.work_page], rax
+    or      eax, 7
+    bts     rax, 63
+    mov     [rdi + 3 * PAGE_SIZE + 4 * 8], rax
+
+    ; The main stack stays at slot 2. Slot 4 is the work page, then
+    ; every additional stack has an unmapped page on either side.
+    mov     rax, rdi
+    lea     rdx, [rel jobs_roots]
+    sub     rax, rdx
+    shr     rax, PAGE_SHIFT + 2
+    imul    ecx, eax, SCHED_JOB_THREADS * sched_thread_size
+    lea     r12, [rel job_threads]
+    add     r12, rcx
+    imul    eax, SCHED_JOB_THREADS * JOB_STACK_BYTES
+    lea     r13, [rel job_stacks + JOB_STACK_BYTES]
+    add     r13, rax
+    mov     [rbx + job.process + sched_process.threads], r12
+    xor     r14d, r14d
+    mov     ecx, SCHED_STACK_SLOT
+.stack:
+    mov     rdi, r12
+    push    rcx
+    mov     ecx, sched_thread_size / 8
+    xor     eax, eax
+    rep     stosq
+    pop     rcx
+    mov     rax, [rbx + job.root]
+    mov     [r12 + sched_thread.root], rax
+    mov     [r12 + sched_thread.process], rbx
+    mov     [r12 + sched_thread.stack_top], r13
+    mov     rdx, [r15 + r14 * 8 + 16]
+    mov     [r12 + sched_thread.user_page], rdx
+    or      edx, 7
+    bts     rdx, 63
+    mov     [rax + 3 * PAGE_SIZE + rcx * 8], rdx
+    mov     rax, USER_IMAGE_BASE
+    mov     edx, ecx
+    shl     edx, PAGE_SHIFT
+    add     rax, rdx
+    mov     [r12 + sched_thread.stack_base], rax
+    add     rax, PAGE_SIZE
+    mov     [r12 + sched_thread.stack_limit], rax
+    mov     ecx, 6
+    lea     ecx, [rcx + r14 * 2]
+    add     r12, sched_thread_size
+    add     r13, JOB_STACK_BYTES
+    inc     r14d
+    cmp     r14d, SCHED_JOB_THREADS
+    jb      .stack
+
+    mov     r12, [rbx + job.process + sched_process.threads]
+    mov     rdi, [r12 + sched_thread.user_page]
+    call    user_stack_args
+    mov     rdi, r12
+    mov     rsi, USER_IMAGE_BASE
+    mov     rdx, rax
+    call    scheduler_init_frame
+    mov     rcx, [rsp]
+    mov     [rax + SF_RDI], rcx
+    mov     rcx, [rax + SF_RSP]
+    mov     [rax + SF_RSI], rcx
+    mov     qword [r12 + sched_thread.id], 1
+    mov     qword [rbx + job.process + sched_process.next_tid], 1
+
+    inc     qword [rel next_job]
+    mov     rax, [rel next_job]
+    mov     [rbx + job.id], rax
+    lea     rdi, [rel job_threads]
+    mov     esi, JOB_LIMIT * SCHED_JOB_THREADS
+    lea     rdx, [rel jobs_service]
+    call    scheduler_runtime_init
+    mov     rdi, r12
+    call    scheduler_submit
+    cmp     dword [rsp + 16], 0
+    je      .foreground
+    lea     rdi, [rel started_text]
+    call    console_write_cstr
+    mov     rdi, rbx
+    call    show_job
+    jmp     .done
+.foreground:
+    mov     rdi, rbx
+    call    foreground_job
+    jmp     .done
+.release:
+    mov     rdi, rbx
+    call    release_job_pages
+    lea     rdi, [rel oom_text]
+    jmp     .error
+.size:
+    lea     rdi, [rel size_text]
+    jmp     .error
+.nx:
+    lea     rdi, [rel nx_text]
+    jmp     .error
+.busy:
+    lea     rdi, [rel busy_text]
+.error:
+    call    console_write_cstr
+.done:
+    add     rsp, 32
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+
+; Only the BSP frees pages, after the scheduler has dropped all CPU references.
+release_job_pages:
+    push    rbx
+    push    r12
+    push    r13
+    mov     rdi, [rdi + job.root]
+    mov     rbx, rdi
+    lea     rdi, [rbx]
+    xor     eax, eax
+    mov     ecx, JOB_ROOT_BYTES / 8
+    rep     stosq
+    ; Root position identifies the matching job record.
+    lea     rax, [rel jobs_roots]
+    sub     rbx, rax
+    shr     rbx, PAGE_SHIFT + 2
+    imul    ebx, job_size
+    lea     r12, [rel jobs + job.pages]
+    add     r12, rbx
+    mov     r13d, JOB_PAGE_COUNT
+.next:
+    mov     rdi, [r12]
+    test    rdi, rdi
+    jz      .done
+    mov     qword [r12], 0
+    call    page_free
+    add     r12, 8
+    dec     r13d
+    jnz     .next
+.done:
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+
+jobs_checkpoint:
+    cmp     byte [rel scheduler_runtime_active], 0
+    je      .inactive
+    sub     rsp, 8
+    call    scheduler_runtime_step
+    call    timer_ns
+    mov     rdi, rax
+    call    jobs_service
+    add     rsp, 8
+    jmp     jobs_reap
+.inactive:
+    ret
+
+jobs_reap:
+    push    r12
+    push    r13
+    sub     rsp, 8
+    lea     r12, [rel jobs]
+    mov     r13d, JOB_LIMIT
+.next:
+    cmp     qword [r12 + job.pages], 0
+    je      .advance
+    cmp     dword [r12 + job.process + sched_process.live], 0
+    jne     .advance
+    cmp     dword [r12 + job.process + sched_process.io_refs], 0
+    jne     .advance
+    mov     rdi, r12
+    call    release_job_pages
+.advance:
+    add     r12, job_size
+    dec     r13d
+    jnz     .next
+    add     rsp, 8
+    pop     r13
+    pop     r12
+    ret
+
+; Network and console services remain local to the BSP.
+jobs_service:
+    sub     rsp, 8
+    mov     rax, rdi
+    call    ip_checkpoint_at
+    call    net_irq_rearm
+    call    scheduler_service_io
+    add     rsp, 8
+    jmp     ip_checkpoint_interval
+
+command_jobs:
+    push    r12
+    push    r13
+    sub     rsp, 8
+    call    jobs_reap
+    lea     r12, [rel jobs]
+    mov     r13d, JOB_LIMIT
+.next:
+    cmp     qword [r12 + job.id], 0
+    je      .advance
+    lea     rdi, [rel running_text]
+    cmp     dword [r12 + job.process + sched_process.live], 0
+    jne     .print
+    lea     rdi, [rel done_text]
+.print:
+    call    console_write_cstr
+    mov     rdi, r12
+    call    show_job_name
+    lea     rdi, [rel cpu_usage_text]
+    call    console_write_cstr
+    call    scheduler_lock
+    xor     edi, edi
+    xor     ecx, ecx
+.count_word:
+    mov     rax, [r12 + job.process + sched_process.cpu_mask + rcx * 8]
+.count_cpu:
+    test    rax, rax
+    jz      .next_word
+    inc     edi
+    lea     rdx, [rax - 1]
+    and     rax, rdx
+    jmp     .count_cpu
+.next_word:
+    inc     ecx
+    cmp     ecx, 4
+    jne     .count_word
+    call    scheduler_unlock
+    call    write_u64
+    mov     edi, 10
+    call    console_putc
+.advance:
+    add     r12, job_size
+    dec     r13d
+    jnz     .next
+    add     rsp, 8
+    pop     r13
+    pop     r12
+    ret
+
+; rdi = job.
+show_job:
+    sub     rsp, 8
+    call    show_job_name
+    mov     edi, 10
+    add     rsp, 8
+    jmp     console_putc
+
+show_job_name:
+    push    rbx
+    mov     rbx, rdi
+    mov     rdi, [rbx + job.id]
+    call    write_u64
+    mov     edi, ' '
+    call    console_putc
+    lea     rdi, [rbx + job.name]
+    call    console_write_cstr
+    pop     rbx
+    ret
+
+; rdi = numeric shell operand. Return the job or zero for invalid input.
+find_job:
+    xor     eax, eax
+    xor     ecx, ecx
+.parse:
+    movzx   edx, byte [rdi]
+    test    edx, edx
+    jz      .lookup
+    sub     edx, '0'
+    cmp     edx, 9
+    ja      .missing
+    inc     ecx
+    cmp     ecx, 18
+    ja      .missing
+    imul    rax, 10
+    add     rax, rdx
+    inc     rdi
+    jmp     .parse
+.lookup:
+    test    rax, rax
+    jz      .missing
+    lea     rdx, [rel jobs]
+    mov     ecx, JOB_LIMIT
+.next:
+    cmp     [rdx + job.id], rax
+    je      .found
+    add     rdx, job_size
+    dec     ecx
+    jnz     .next
+.missing:
+    xor     eax, eax
+    ret
+.found:
+    mov     rax, rdx
+    ret
+
+command_kill:
+    sub     rsp, 8
+    call    find_job
+    test    rax, rax
+    jz      .missing
+    mov     rdi, rax
+    add     rsp, 8
+    jmp     scheduler_cancel_process
+.missing:
+    add     rsp, 8
+    jmp     missing_job
+
+command_fg:
+    sub     rsp, 8
+    call    find_job
+    add     rsp, 8
+    test    rax, rax
+    jz      missing_job
+    mov     rdi, rax
+foreground_job:
+    push    rbx
+    push    r12
+    sub     rsp, 8
+    mov     rbx, rdi
+    xor     r12d, r12d                 ; Shape of the currently displayed frame.
+    call    scheduler_lock
+    mov     byte [rbx + job.foreground], 1
+    call    scheduler_unlock
+    call    console_cancel_begin
+    test    rax, rax
+    jnz     .cancel
+.wait:
+    call    jobs_checkpoint
+    call    flush_foreground
+    cmp     dword [rbx + job.process + sched_process.live], 0
+    je      .finished
+    call    acpi_power_poll
+    test    eax, eax
+    jnz     .suspend
+    call    console_cancel_check
+    test    rax, rax
+    jnz     .cancel
+    sti
+    hlt
+    cli
+    jmp     .wait
+.cancel:
+    mov     rdi, rbx
+    call    scheduler_cancel_process
+    jmp     .wait
+.finished:
+    call    flush_foreground
+    mov     rax, [rbx + job.process + sched_process.threads]
+    mov     rdi, [rax + sched_thread.status]
+    cmp     rdi, SCHED_CANCELLED
+    je      .interrupted
+    push    rdi
+    sub     rsp, 8
+    lea     rdi, [rel exit_text]
+    call    console_write_cstr
+    add     rsp, 8
+    pop     rdi
+    call    write_u64
+    mov     edi, 10
+    call    console_putc
+    jmp     .retire
+.interrupted:
+    lea     rdi, [rel interrupted_line]
+    call    console_write_cstr
+.retire:
+    call    jobs_reap
+    mov     qword [rbx + job.id], 0
+.suspend:
+    call    scheduler_lock
+    mov     byte [rbx + job.foreground], 0
+    call    scheduler_unlock
+    jmp     .done
+.done:
+    add     rsp, 8
+    pop     r12
+    pop     rbx
+    ret
+
+; Copy bounded output before dropping the queue lock for BSP console I/O.
+flush_foreground:
+    push    r13
+    push    r14
+    sub     rsp, 8
+    call    scheduler_lock
+    mov     r13d, [rbx + job.output_len]
+    mov     r14d, [rbx + job.frame_shape]
+    mov     qword [rbx + job.output_len], 0
+    lea     rsi, [rbx + job.output]
+    lea     rdi, [rel console_buffer]
+    mov     ecx, r13d
+    rep     movsb
+    test    r14d, r14d
+    jz      .unlocked
+    mov     eax, r14d
+    movzx   ecx, al
+    shr     eax, 8
+    imul    ecx, eax
+    lea     rsi, [rbx + job.frame]
+    lea     rdi, [rel frame_buffer]
+    rep     movsb
+.unlocked:
+    call    scheduler_unlock
+    test    r13d, r13d
+    jz      .frame
+    lea     rdi, [rel console_buffer]
+    mov     esi, r13d
+    call    console_write
+    xor     r12d, r12d
+.frame:
+    test    r14d, r14d
+    jz      .done
+    lea     rdi, [rel frame_buffer]
+    movzx   esi, r14b
+    mov     edx, r14d
+    shr     edx, 8
+    xor     ecx, ecx
+    cmp     r14d, r12d
+    sete    cl
+    call    console_present_text
+    mov     r12d, r14d
+.done:
+    add     rsp, 8
+    pop     r14
+    pop     r13
+    ret
+
+missing_job:
+    lea     rdi, [rel missing_text]
+    jmp     console_write_cstr
+
+; Run on the BSP while the scheduler owns a pinned, blocked request.
+; The logical cursor stays with the job; the synchronous VFS cursor is
+; released before the next request or shell command can use the driver.
+jobs_file_request:
+    push    rbx
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    mov     rbx, [rdi + sched_thread.process]
+    mov     r12, rsi
+    mov     r13, rdi
+    cmp     byte [r13 + sched_thread.cancelled], 0
+    jne     .invalid
+    mov     rax, [r12 + SF_RAX]
+    cmp     rax, USER_SYS_OPEN_READ
+    je      .open
+    cmp     qword [r12 + SF_RDI], USER_FILE_HANDLE
+    jne     .invalid
+    cmp     byte [rbx + job.file_path], 0
+    je      .invalid
+    cmp     rax, USER_SYS_CLOSE
+    je      .close
+
+    mov     rsi, [r12 + SF_RDX]
+    cmp     rsi, USER_READ_MAX
+    ja      .invalid
+    mov     rdx, [r12 + SF_RSI]
+    mov     rax, USER_WORK_PAGE
+    cmp     rdx, rax
+    jae     .read_buffer
+    cmp     rdx, [r13 + sched_thread.stack_base]
+    jb      .invalid
+.read_buffer:
+    mov     rdi, r13
+    call    job_buffer
+    test    rax, rax
+    jz      .invalid
+    mov     r14, rax
+    lea     rdi, [rbx + job.file_path]
+    mov     rsi, [rbx + job.file_offset]
+    call    user_file_open_at
+    cmp     rax, USER_FILE_HANDLE
+    jne     .io_error
+    lea     rdi, [rel file_buffer]
+    mov     esi, [r12 + SF_RDX]
+    call    user_file_read
+    mov     r15, rax
+    call    user_file_close
+    test    r15, r15
+    js      .io_error
+    call    scheduler_lock
+    cmp     byte [r13 + sched_thread.cancelled], 0
+    jne     .skip_copy
+    lea     rsi, [rel file_buffer]
+    mov     rdi, r14
+    mov     rcx, r15
+    rep     movsb
+    add     [rbx + job.file_offset], r15
+.skip_copy:
+    call    scheduler_unlock
+    mov     rax, r15
+    jmp     .done
+.open:
+    cmp     byte [rbx + job.file_path], 0
+    jne     .invalid
+    mov     rsi, [r12 + SF_RSI]
+    lea     rax, [rsi - 1]
+    cmp     rax, LINE_BUF_SIZE - 2
+    ja      .invalid
+    mov     rdx, [r12 + SF_RDI]
+    call    job_buffer
+    test    rax, rax
+    jz      .invalid
+    ; Resolve and open on the BSP using a kernel-owned path snapshot.
+    mov     rsi, rax
+    lea     rdi, [rel request_path]
+    mov     rcx, [r12 + SF_RSI]
+    rep     movsb
+    mov     byte [rdi], 0
+    lea     rdi, [rel request_path]
+    mov     rcx, [r12 + SF_RSI]
+    xor     eax, eax
+    repne   scasb
+    je      .invalid
+    lea     rdi, [rel request_path]
+    mov     rsi, [r12 + SF_RDX]
+    mov     [rbx + job.file_offset], rsi
+    call    user_file_open_at
+    cmp     rax, USER_FILE_HANDLE
+    jne     .done
+    lea     rdi, [rbx + job.file_path]
+    call    user_file_absolute_path
+    call    user_file_close
+    mov     eax, USER_FILE_HANDLE
+    jmp     .done
+.close:
+    mov     byte [rbx + job.file_path], 0
+    xor     eax, eax
+    jmp     .done
+.io_error:
+    mov     byte [rbx + job.file_path], 0
+.invalid:
+    mov     rax, -1
+.done:
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+
+; rdi = thread, rsi = saved user frame. No console access off the BSP.
+jobs_syscall:
+    push    rbx
+    push    r12
+    sub     rsp, 8
+    mov     rbx, [rdi + sched_thread.process]
+    mov     r12, rsi
+    mov     rax, [r12 + SF_RAX]
+    cmp     rax, USER_SYS_WRITE
+    je      .write
+    cmp     rax, USER_SYS_PRESENT_TEXT
+    je      .present
+    cmp     rax, USER_SYS_WORKERS_INIT
+    je      .lanes
+    jmp     .invalid
+.lanes:
+    cmp     [rbx + job.process + sched_process.threads], rdi
+    jne     .invalid
+    mov     byte [rbx + job.process + sched_process.legacy_open], 1
+    mov     eax, [rel scheduler_parallelism]
+    jmp     .done
+.write:
+    mov     rsi, [r12 + SF_RSI]
+    mov     rdx, [r12 + SF_RDI]
+    call    job_buffer
+    test    rax, rax
+    jz      .invalid
+    mov     rdx, rax
+    call    scheduler_lock
+    mov     eax, [rbx + job.output_len]
+    mov     ecx, JOB_OUTPUT_BYTES
+    sub     ecx, eax
+    cmp     rcx, rsi
+    cmova   rcx, rsi
+    add     [rbx + job.output_len], ecx
+    lea     rdi, [rbx + job.output + rax]
+    mov     rsi, rdx
+    mov     rax, rcx
+    rep     movsb
+    call    scheduler_unlock
+    jmp     .done
+.present:
+    mov     r8, [r12 + SF_RSI]
+    mov     r9, [r12 + SF_RDX]
+    lea     rax, [r8 - 1]
+    cmp     rax, USER_FRAME_WIDTH_MAX - 1
+    ja      .invalid
+    lea     rax, [r9 - 1]
+    cmp     rax, USER_FRAME_HEIGHT_MAX - 1
+    ja      .invalid
+    mov     rsi, r8
+    imul    rsi, r9
+    mov     rdx, [r12 + SF_RDI]
+    call    job_buffer
+    test    rax, rax
+    jz      .invalid
+    mov     rdx, rax
+    call    scheduler_lock
+    cmp     byte [rbx + job.foreground], 0
+    je      .skip_frame
+    lea     rdi, [rbx + job.frame]
+    mov     rcx, rsi
+    mov     rsi, rdx
+.copy_frame:
+    lodsb
+    sub     al, 32
+    cmp     al, 94
+    ja      .bad_frame
+    add     al, 32
+    stosb
+    dec     rcx
+    jnz     .copy_frame
+    shl     r9d, 8
+    or      r9d, r8d
+    mov     [rbx + job.frame_shape], r9d
+.skip_frame:
+    call    scheduler_unlock
+    xor     eax, eax
+    jmp     .done
+.bad_frame:
+    mov     dword [rbx + job.frame_shape], 0
+    call    scheduler_unlock
+.invalid:
+    mov     rax, -1
+.done:
+    add     rsp, 8
+    pop     r12
+    pop     rbx
+    ret
+
+; rdi = thread, rdx = user pointer, rsi = length. Return physical span or 0.
+; Kernel accesses are confined to one already-pinned page.
+job_buffer:
+    mov     rax, [rdi + sched_thread.stack_base]
+    cmp     rdx, rax
+    jb      .image
+    cmp     rdx, [rdi + sched_thread.stack_limit]
+    jb      .stack
+.image:
+    mov     rax, USER_IMAGE_BASE
+    mov     r10, [rbx + job.pages]
+    mov     ecx, [rbx + job.process + sched_process.image_size]
+    lea     r11, [rax + rcx]
+    cmp     rdx, r11
+    jb      .bounds
+    mov     rax, USER_WORK_PAGE
+    mov     r10, [rbx + job.process + sched_process.work_page]
+    jmp     .page
+.stack:
+    mov     r10, [rdi + sched_thread.user_page]
+.page:
+    mov     ecx, PAGE_SIZE
+.bounds:
+    sub     rdx, rax
+    cmp     rdx, rcx
+    ja      .invalid
+    sub     rcx, rdx
+    cmp     rsi, rcx
+    ja      .invalid
+    lea     rax, [r10 + rdx]
+    ret
+.invalid:
+    xor     eax, eax
+    ret
+
+section .rodata
+started_text: db "Started job ", 0
+running_text: db "Running job ", 0
+done_text:    db "Done job ", 0
+cpu_usage_text: db " | CPUs used: ", 0
+missing_text: db "No such job.", 10, 0
+exit_text:    db "Program exited with status ", 0
+oom_text:     db "Not enough memory to start a job.", 10, 0
+size_text:    db "Program must be between 1 and 4096 bytes.", 10, 0
+nx_text:      db "Running jobs requires NX support.", 10, 0
+busy_text:    db "All job slots are in use.", 10, 0
+
+section .bss
+alignb PAGE_SIZE
+jobs_roots:    resb JOB_LIMIT * JOB_ROOT_BYTES
+jobs_roots_end:
+job_stacks:    resb JOB_LIMIT * SCHED_JOB_THREADS * JOB_STACK_BYTES
+job_threads:   resb JOB_LIMIT * SCHED_JOB_THREADS * sched_thread_size
+jobs:          resb JOB_LIMIT * job_size
+next_job:      resq 1
+console_buffer: resb JOB_OUTPUT_BYTES
+frame_buffer:   resb JOB_FRAME_BYTES
+request_path:   resb LINE_BUF_SIZE
+file_buffer:    resb USER_READ_MAX

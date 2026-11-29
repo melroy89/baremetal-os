@@ -43,6 +43,7 @@ global console_clear
 global console_input_init
 global console_input_irq
 global net_timer, net_timer_irq
+extern jobs_checkpoint
 extern user_timer_irq
 extern ip_service, ip_checkpoint, net_rx_boundary
 extern net_irq_rearm, net_irq_line

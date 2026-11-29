@@ -22,6 +22,11 @@ struc view
     .dx:    resq 1
     .dy:    resq 1
     .frame: resb WIDTH * HEIGHT
+    alignb 4
+    .generation: resd 1
+    .row:        resd 1
+    .remaining:  resd 1
+    .managed:    resd 1
 endstruc
 
 start:
@@ -42,6 +47,7 @@ start:
     mov     r15d, 1
 .init:
     sub     rsp, view_size
+    mov     dword [rsp + view.managed], 0
     mov     r12, rsp                 ; Local copy of the view, also the fallback buffer.
     mov     r13d, 1
     mov     eax, USER_SYS_WORKERS_INIT
@@ -50,6 +56,24 @@ start:
     jle     .reset_view
     mov     r13d, eax
     mov     r12, USER_WORK_PAGE
+    mov     eax, SCHED_SYS_TIME
+    int     USER_SYSCALL_VECTOR
+    test    rax, rax
+    js      .reset_view
+    mov     dword [rsp + view.managed], 1
+    mov     ebp, r13d
+    mov     r13d, 1
+.spawn:
+    cmp     r13d, ebp
+    jae     .reset_view
+    mov     edi, persistent_worker - $$
+    mov     rsi, r12
+    mov     eax, SCHED_SYS_SPAWN
+    int     USER_SYSCALL_VECTOR
+    test    rax, rax
+    jle     .reset_view
+    inc     r13d
+    jmp     .spawn
 .reset_view:
     xor     r14d, r14d
     mov     qword [rsp + view.x], X_START + (WIDTH / 2) * X_STEP
@@ -63,6 +87,8 @@ start:
     mov     rsi, rsp
     mov     ecx, view.frame / 8
     rep     movsq
+    cmp     dword [rsp + view.managed], 0
+    jne     .scheduled
     cmp     r13d, 1
     je      .render
     mov     edi, worker_entry - $$
@@ -88,6 +114,23 @@ start:
     je      .local
     test    eax, eax
     jnz     .failed
+    jmp     .display
+.scheduled:
+    mov     dword [r12 + view.row], 0
+    mov     [r12 + view.remaining], r13d
+    lock inc dword [r12 + view.generation]
+    mov     edi, view.generation
+    mov     eax, SCHED_SYS_WAKE
+    int     USER_SYSCALL_VECTOR
+    call    render_rows
+.wait_frame:
+    mov     esi, [r12 + view.remaining]
+    test    esi, esi
+    jz      .display
+    mov     edi, view.remaining
+    mov     eax, SCHED_SYS_WAIT
+    int     USER_SYSCALL_VECTOR
+    jmp     .wait_frame
 .display:
     lea     rdi, [r12 + view.frame]
     test    r15d, r15d
@@ -159,6 +202,42 @@ worker_entry:
     xor     edi, edi
     mov     eax, USER_SYS_EXIT
     int     USER_SYSCALL_VECTOR
+
+persistent_worker:
+    mov     r12, rdi
+    xor     r13d, r13d
+.wait:
+    mov     esi, [r12 + view.generation]
+    cmp     esi, r13d
+    jne     .render
+    mov     edi, view.generation
+    mov     eax, SCHED_SYS_WAIT
+    int     USER_SYSCALL_VECTOR
+    jmp     .wait
+.render:
+    mov     r13d, esi
+    call    render_rows
+    jmp     .wait
+
+; The BSP and persistent workers claim independent rows from the shared view.
+render_rows:
+.claim:
+    mov     edi, 1
+    lock xadd [r12 + view.row], edi
+    cmp     edi, HEIGHT
+    jae     .complete
+    mov     esi, HEIGHT
+    mov     rdx, r12
+    call    render_lane
+    jmp     .claim
+.complete:
+    lock dec dword [r12 + view.remaining]
+    jnz     .done
+    mov     edi, view.remaining
+    mov     eax, SCHED_SYS_WAKE
+    int     USER_SYSCALL_VECTOR
+.done:
+    ret
 
 ; edi = lane index, esi = lane count, rdx = view and packed frame.
 render_lane:

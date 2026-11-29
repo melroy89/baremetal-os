@@ -64,6 +64,8 @@ user_workers_init:
     lea     r14, [rel worker_by_apic]
     xor     ebx, ebx
     xor     r15d, r15d
+    cmp     byte [rel scheduler_ap_enabled], 0
+    jne     .mapped
 .next:
     cmp     bl, [rel bsp_apic_id]
     je      .advance
@@ -543,6 +545,7 @@ user_worker_irq:
 user_ap_irq_return:
     test    byte [rsp + 8], 3
     jz      .return
+    SCHED_JUMP_MANAGED scheduler_spurious_irq
     push    rdi
     push    rax
     mov     rdi, cr3

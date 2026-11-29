@@ -44,6 +44,7 @@ extern command_touch, command_cp, command_mkdir, command_mv, command_ln, command
 extern command_mount, command_umount
 extern command_echo
 extern launch_program_path
+extern command_jobs, command_fg, command_kill
 
 section .text
 global kernel_main, prompt
@@ -403,6 +404,9 @@ help_text:
     help_row "uptime",   "Show time since boot"
     help_row "log",      "Show boot milestones"
     help_row "history",  "Show recent console commands"
+    help_row "jobs",     "List background jobs started with PATH &"
+    help_row "fg ID",    "Bring a job to the foreground"
+    help_row "kill ID",  "Cancel a job and its threads"
     help_row "version",  "Show the kernel version and build identifier"
     help_row "clear",    "Clear the console"
     help_row "reboot",   "Restart the machine"
@@ -464,6 +468,9 @@ version_name:      db "version", 0
 clear_name:        db "clear", 0
 reboot_name:       db "reboot", 0
 halt_name:         db "halt", 0
+jobs_name:         db "jobs", 0
+fg_name:           db "fg", 0
+kill_name:         db "kill", 0
 quit_name:         db "quit", 0
 exit_name:         db "exit", 0
 
@@ -501,6 +508,9 @@ commands:
     dq uptime_name, command_uptime, 0
     dq log_name, command_log, 0
     dq history_name, command_history, 0
+    dq jobs_name, command_jobs, 0
+    dq fg_name, command_fg, 1
+    dq kill_name, command_kill, 1
     dq version_name, command_version, 0
     dq clear_name, console_clear, 0
     dq reboot_name, command_reboot, 0

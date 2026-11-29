@@ -1,6 +1,28 @@
 ; The foreground app owns a single read cursor until it returns to the shell.
 section .text
 global user_file_open_at, user_file_read, user_file_close
+global user_file_absolute_path
+
+; Copy the most recently resolved file path into a LINE_BUF_SIZE buffer.
+; resolve_path checked the combined directory and operand lengths.
+user_file_absolute_path:
+    lea     rsi, [rel work_path + path_state.text]
+.directory:
+    lodsb
+    test    al, al
+    jz      .separator
+    stosb
+    jmp     .directory
+.separator:
+    mov     al, '/'
+    stosb
+    lea     rsi, [rel component]
+.name:
+    lodsb
+    stosb
+    test    al, al
+    jnz     .name
+    ret
 
 ; rdi = kernel path string, rsi = offset. Return a handle or a negative error.
 user_file_open_at:

@@ -4,6 +4,7 @@ default rel
 
 %include "os_constants.inc"
 %include "user_abi.inc"
+%include "scheduler.inc"
 
 %define USER_STACK_BASE (USER_IMAGE_BASE + 2 * PAGE_SIZE)
 %define USER_STACK_TOP  (USER_STACK_BASE + PAGE_SIZE)
@@ -33,16 +34,22 @@ extern acpi_power_poll
 extern ip_user_timer, ip_service, net_irq_rearm
 extern ip_checkpoint, timer_ns, console_present_text
 extern gdt64_ptr, ap_started, bsp_apic_id, g_smp_apic_base, apic_send_ipi
+extern jobs_launch, jobs_roots, jobs_roots_end, scheduler_spurious_irq
+extern scheduler_ap_enabled, scheduler_runtime_active
 
 section .text
 global launch_program_path, user_syscall, user_fault, user_timer_irq
 global user_cpu_prepare, user_address_space_init
+global user_stack_args
 
 ; A literal path wins over argument syntax, including a filename with spaces.
 launch_program_path:
     push    rbx
     push    r12
     push    r13
+    push    r14
+    sub     rsp, 8
+    xor     r14d, r14d
     mov     r12, rdi
     lea     r13, [rel program_argv]
     cmp     byte [r12], '"'
@@ -57,6 +64,13 @@ launch_program_path:
     xor     ebx, ebx
     mov     rdi, r12
 .next_arg:
+    cmp     word [rdi], '&'
+    jne     .word
+    test    ebx, ebx
+    jz      .bad_args
+    mov     r14d, 1
+    jmp     .path
+.word:
     cmp     ebx, USER_ARG_MAX
     je      .bad_args
     call    shell_word
@@ -66,6 +80,7 @@ launch_program_path:
     mov     rdi, rsi
     cmp     byte [rdi], 0
     jne     .next_arg
+.path:
     mov     rdi, [r13]
     cmp     byte [rdi], '/'
     je      .lookup
@@ -84,7 +99,17 @@ launch_program_path:
     mov     qword [r13 + rbx * 8], 0
     mov     rdi, rax
     mov     rsi, rdx
+    test    r14d, r14d
+    jnz     .scheduled
+    cmp     byte [rel scheduler_runtime_active], 0
+    jne     .scheduled
     call    user_run
+    jmp     .done
+.scheduled:
+    mov     edx, ebx
+    mov     rcx, [r13]
+    mov     r8d, r14d
+    call    jobs_launch
     jmp     .done
 .bad_args:
     lea     rdx, [rel args_text]
@@ -97,6 +122,8 @@ launch_program_path:
 .missing:
     call    ramfs_not_found
 .done:
+    add     rsp, 8
+    pop     r14
     pop     r13
     pop     r12
     pop     rbx

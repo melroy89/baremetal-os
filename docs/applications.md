@@ -60,3 +60,13 @@ The default shows the first 256 bytes. Use `-s` for the offset and `-n` for the 
 Build with `make mandelbrot` and boot with `make os-run INITRAMFS=build/mandelbrot.tar`. Use `SMP=4` to give the guest four virtual CPUs. You can also copy `build/mandelbrot` to the TFTP directory and download it to `/ram/mandelbrot`.
 
 Run `/ram/mandelbrot` to animate the fractal on up to four CPUs. Press **Ctrl+C** to return to the prompt. Run `/ram/mandelbrot --once` to draw one frame and exit.
+
+To render in the background while you use the shell, start it with `&`.
+
+```sh
+/ram/mandelbrot &
+jobs
+fg 1
+```
+
+Use the job ID shown by `jobs` in the `fg` command. Bring Mandelbrot to the foreground to display its animation, or use `kill 1` to cancel it from the shell.
