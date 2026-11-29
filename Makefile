@@ -18,7 +18,7 @@ INITRAMFS ?=
 	test test-boot test-pages test-smp test-ramfs test-ata test-gpt test-fat32 test-storage \
 	test-network test-network-e1000 test-network-virtio test-network-dhcp-e1000 \
 	test-network-dhcp-virtio test-ext2 test-ext2-extended \
-	test-network-irq test-console-and-storage test-acpi-power test-user
+	test-network-irq test-console-and-storage test-acpi-power test-user test-tftp test-tftp-e1000 test-tftp-virtio
 
 all: os
 
@@ -34,7 +34,7 @@ $(BUILD)/kernel.o: $(BUILD)/build_id.inc src/completion.inc src/completion_opera
 $(BUILD)/boot.o $(BUILD)/user.o: src/user_abi.inc
 $(BUILD)/virtio_pci.o $(BUILD)/virtio_blk.o $(BUILD)/virtio_net.o: src/virtio_pci.inc
 $(BUILD)/drivers.o: src/history.inc src/console_edit.inc src/console_input.inc
-$(BUILD)/ip.o: src/udp.inc src/dhcp.inc src/dns.inc
+$(BUILD)/ip.o: src/udp.inc src/dhcp.inc src/dns.inc src/tftp.inc
 $(BUILD)/ext2.o: src/ext2_verify.inc src/ext2_features.inc src/ext2_tree.inc src/ext2_sparse.inc src/ext2_write.inc src/ext2_remove.inc src/ext2_move.inc src/ext2_namespace.inc
 $(BUILD)/fat32.o: src/fat32_check.inc src/fat32_copy.inc src/fat32_move.inc
 $(BUILD)/vfs.o: src/vfs_copy.inc src/vfs_read.inc src/vfs_move.inc src/vfs_namespace.inc
@@ -56,7 +56,7 @@ os-check: $(KERNEL)
 	readelf -l $(KERNEL)
 
 # Start the longer suites first when running with parallel make.
-test: os-check test-ext2 test-storage test-network test-console-and-storage test-acpi-power test-boot test-pages test-smp test-ramfs test-user
+test: os-check test-ext2 test-storage test-network test-console-and-storage test-acpi-power test-boot test-pages test-smp test-ramfs test-user test-tftp
 
 hello: $(BUILD)/hello.tar
 
@@ -73,6 +73,15 @@ USER_FIXTURES := $(addprefix $(BUILD)/user-fixture-,status fault kernel code sta
 
 test-user: $(KERNEL) $(BUILD)/hello.tar $(USER_FIXTURES)
 	bash tests/user_boot.sh "$(BUILD)"
+
+test-tftp: test-tftp-e1000 test-tftp-virtio
+
+test-tftp-e1000: $(KERNEL) $(BUILD)/hello $(BUILD)/smp-fixture-tftp_low_memory.elf
+	bash tests/tftp_boot.sh "$(BUILD)" e1000
+	bash tests/tftp_boot.sh "$(BUILD)" e1000 low-memory
+
+test-tftp-virtio: $(KERNEL) $(BUILD)/hello
+	bash tests/tftp_boot.sh "$(BUILD)" virtio-net-pci,disable-legacy=on
 
 test-boot: $(BUILD)/baremetal-os.iso
 	bash tests/boot_smoke.sh "$(BUILD)"
@@ -91,6 +100,7 @@ $(BUILD)/smp-fixture-%.o: tests/smp_boot_fixture.asm src/os_constants.inc | $(BU
 	$(NASM) -f elf64 -Isrc/ -DTEST_$* $< -o $@
 
 $(BUILD)/smp-fixture-missing_map.elf64 $(BUILD)/smp-fixture-one_page.elf64: SMP_WRAPPERS := --wrap=smp_init
+$(BUILD)/smp-fixture-tftp_low_memory.elf64: SMP_WRAPPERS := --wrap=smp_init
 $(BUILD)/smp-fixture-delayed_ap.elf64: SMP_WRAPPERS := --wrap=pit_delay_us --wrap=console_readline --wrap=smp_ping_irq --wrap=apic_send_ipi
 $(BUILD)/smp-fixture-lost_ping.elf64: SMP_WRAPPERS := --wrap=apic_send_ipi
 $(BUILD)/smp-fixture-crc32_work.elf64: SMP_WRAPPERS := --wrap=apic_send_ipi --wrap=console_readline --wrap=crc32_buffer
@@ -214,7 +224,7 @@ $(BUILD)/baremetal-os.iso: $(KERNEL) boot/grub.cfg
 clean:
 	rm -rf $(BUILD)
 
-$(BUILD)/ip-fixture.o: src/ip.asm src/udp.inc src/dhcp.inc src/dns.inc | $(BUILD)
+$(BUILD)/ip-fixture.o: src/ip.asm src/os_constants.inc src/udp.inc src/dhcp.inc src/dns.inc src/tftp.inc | $(BUILD)
 	$(NASM) -f elf64 -Isrc/ -DTEST_UDP_ECHO=49152 $< -o $@
 
 $(BUILD)/net-dma-fault.o: tests/net_dma_fault.asm | $(BUILD)
@@ -235,7 +245,7 @@ $(BUILD)/virtio-retry.elf64: $(OBJECTS) $(BUILD)/virtio-dma-fault.o src/linker.l
 $(BUILD)/virtio-retry.elf: $(BUILD)/virtio-retry.elf64
 	$(OBJCOPY) --strip-all -O elf32-i386 $< $@
 
-$(BUILD)/ip-dns-fault.o: src/ip.asm src/udp.inc src/dhcp.inc src/dns.inc | $(BUILD)
+$(BUILD)/ip-dns-fault.o: src/ip.asm src/os_constants.inc src/udp.inc src/dhcp.inc src/dns.inc src/tftp.inc | $(BUILD)
 	$(NASM) -f elf64 -Isrc/ -DTEST_UDP_ECHO=49152 -DTEST_DNS_RNG $< -o $@
 
 $(BUILD)/dns-fault.o: tests/dns_fault.asm | $(BUILD)

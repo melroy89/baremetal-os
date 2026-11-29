@@ -35,7 +35,7 @@ extern command_crc32, command_crc32range
 extern command_lspci
 extern command_disk
 extern command_history
-extern command_net, command_ping
+extern command_net, command_ping, command_tftp
 extern dhcp_start
 extern vfs_shutdown, net_shutdown, virtio_blk_shutdown
 extern ramfs_mount
@@ -377,6 +377,7 @@ help_text:
     help_row "disk",     "Inspect a disk or check and repair FAT32"
     help_row "net",      "Configure IPv4 or inspect Ethernet frames"
     help_row "ping HOST", "Send an IPv4 echo request"
+    help_row "tftp",     "Download or upload binary files in /ram"
     help_row "ls [PATH]", "List a directory or show mounts at /"
     help_row "cd PATH", "Change the current directory"
     help_row "pwd", "Print the current directory"
@@ -434,6 +435,7 @@ lspci_name:        db "lspci", 0
 disk_name:         db "disk", 0
 net_name:          db "net", 0
 ping_name:         db "ping", 0
+tftp_name:         db "tftp", 0
 ls_name:           db "ls", 0
 cd_name:           db "cd", 0
 pwd_name:          db "pwd", 0
@@ -474,6 +476,7 @@ commands:
     dq disk_name, command_disk, 1
     dq net_name, command_net, 1
     dq ping_name, command_ping, 1
+    dq tftp_name, command_tftp, 1
     dq ls_name, command_ls, 1
     dq cd_name, command_cd, 1
     dq pwd_name, command_pwd, 0

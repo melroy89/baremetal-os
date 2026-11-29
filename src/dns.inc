@@ -115,11 +115,18 @@ dns_lookup:
     test    rax, rax
     jnz     .error
 .wait:
+    call    console_cancel_check
+    test    rax, rax
+    jnz     .interrupted
     call    ip_service
     cmp     word [rel dns_port], 0
     je      .result
     call    ip_wait_rx
     jmp     .wait
+.interrupted:
+    call    dns_cancel
+    lea     rax, [rel interrupted_text]
+    jmp     .error
 .result:
     mov     rax, [rel dns_result]
     test    rax, rax

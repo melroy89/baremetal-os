@@ -3,6 +3,12 @@ bits 64
 default rel
 %include "os_constants.inc"
 
+%ifdef TEST_one_page
+%define TEST_PAGE_COUNT 1
+%elifdef TEST_tftp_low_memory
+%define TEST_PAGE_COUNT 7            ; Six e1000 DMA pages and one RAM file.
+%endif
+
 %ifdef TEST_delayed_ap
 extern __real_pit_delay_us
 extern __real_console_readline
@@ -224,7 +230,7 @@ section .text
 __wrap_smp_init:
 %ifdef TEST_missing_map
     and     dword [rdi + MBI_FLAGS], ~(1 << 6)
-%elifdef TEST_one_page
+%elifdef TEST_PAGE_COUNT
     or      dword [rdi + MBI_FLAGS], 1 << 6
     lea     rax, [rel test_map]
     mov     [rdi + MBI_MMAP_ADDR], eax
@@ -234,11 +240,11 @@ __wrap_smp_init:
 %endif
     jmp     __real_smp_init
 
-%ifdef TEST_one_page
+%ifdef TEST_PAGE_COUNT
 section .rodata
 test_map:
     dd 20
-    dq 0x400000, PAGE_SIZE
+    dq 0x400000, TEST_PAGE_COUNT * PAGE_SIZE
     dd 1
 test_map_end:
 %endif

@@ -5,7 +5,7 @@ default rel
 %include "os_constants.inc"
 
 %define TAR_BLOCK         512
-%define TAR_NAME_SIZE     100
+%define TAR_NAME_SIZE     RAMFS_NAME_BYTES
 %define TAR_SIZE          124
 %define TAR_CHECKSUM      148
 %define TAR_CHECKSUM_SIZE 8
@@ -16,7 +16,7 @@ default rel
 %define FILE_NEXT 0
 %define FILE_SIZE 8
 %define FILE_NAME 16
-%define FILE_DATA (FILE_NAME + TAR_NAME_SIZE)
+%define FILE_DATA RAMFS_FILE_DATA
 
 %define INDEX_BUCKETS     2048
 ; Archive addresses, file sizes, and allocator pages fit below 4 GiB.
@@ -41,11 +41,12 @@ section .text
 global ramfs_mount
 global ramfs_ls, ramfs_visit
 global ramfs_cat
-global ramfs_write
+global ramfs_write, ramfs_reserve_write, ramfs_publish_write
 global ramfs_touch
 global ramfs_rm
 global ramfs_lookup
 global ramfs_not_found
+global ramfs_filename_length
 
 ; rdi = Multiboot info. Publish the archive only after validating every entry.
 ramfs_mount:
@@ -239,7 +240,7 @@ tar_entry:
 
 .name:
     mov     rdi, rbx
-    call    filename_length
+    call    ramfs_filename_length
     test    eax, eax
     jz      .bad
 
@@ -333,7 +334,7 @@ tar_octal:
     ret
 
 ; Return the name length, or zero for an invalid flat filename.
-filename_length:
+ramfs_filename_length:
     xor     eax, eax
     cmp     byte [rdi], 0
     je      .bad
@@ -547,34 +548,58 @@ ramfs_touch:
 
 ; One page holds metadata and the file data. Replacing a file
 ; reuses its page. The boot archive stays available underneath the copy.
-; rdi = flat file name, rsi = bytes, rdx = length.
+; rdi = flat file name, rsi = bytes, rdx = length. Return zero on success.
 ramfs_write:
-    push    rbx
     push    r12
     push    r13
     push    r14
-    push    r15
     mov     r12, rdi
     mov     r13, rsi
     mov     r14, rdx
-    cmp     r14, PAGE_SIZE - FILE_DATA
+    cmp     r14, RAMFS_FILE_MAX
     ja      .too_long
-    call    filename_length
+    call    console_cancel_commit
+    test    rax, rax
+    jnz     .error
+    mov     rdi, r12
+    call    ramfs_reserve_write
+    jc      .error
+    mov     rdi, rax
+    mov     rsi, r13
+    mov     rcx, rdx
+    mov     rdx, r14
+    call    ramfs_publish_write
+    xor     eax, eax
+    jmp     .done
+.too_long:
+    lea     rax, [rel file_too_long]
+.error:
+    mov     rdi, rax
+    call    console_write_cstr
+    mov     eax, 1
+.done:
+    pop     r14
+    pop     r13
+    pop     r12
+    ret
+
+; rdi = flat name. Return the data page in rax and a publication link in rdx.
+; A zero link means an existing writable file. A new page stays unlinked until
+; publication, and the caller must free it on failure. CF returns an error.
+ramfs_reserve_write:
+    push    rbx
+    push    r12
+    push    r13
+    mov     r12, rdi
+    call    ramfs_filename_length
     test    eax, eax
     jz      .bad_name
     mov     ebx, eax
-
     mov     rdi, r12
     call    find_writable
-    mov     r8, rax
-    call    console_cancel_commit
     test    rax, rax
-    jnz     .interrupted
-    xor     r15d, r15d
-    mov     rax, r8
-    test    rax, rax
-    jnz     .store
-    mov     r15, rdx
+    jnz     .existing
+    mov     r13, rdx
     call    page_alloc
     test    rax, rax
     jz      .out_of_memory
@@ -583,40 +608,46 @@ ramfs_write:
     mov     rsi, r12
     lea     ecx, [rbx + 1]
     rep     movsb
-.store:
-    lea     rdi, [rax + FILE_DATA]
-    mov     rsi, r13
-    mov     rcx, r14
-    rep     movsb
-    mov     [rax + FILE_SIZE], r14
-    test    r15, r15
-    jz      .done
-    mov     [r15], rax
-    mov     rdi, r12
-    call    find_archived
-    test    rax, rax
-    jz      .done
-    mov     byte [rax + INDEX_SHADOWED], 1
+    mov     rdx, r13
+    jmp     .success
+.existing:
+    xor     edx, edx
+.success:
+    clc
     jmp     .done
-.interrupted:
-    mov     rdi, rax
-    jmp     .error
 .bad_name:
-    lea     rdi, [rel invalid_name]
-    jmp     .error
-.too_long:
-    lea     rdi, [rel file_too_long]
+    lea     rax, [rel invalid_name]
     jmp     .error
 .out_of_memory:
-    lea     rdi, [rel no_free_pages]
+    lea     rax, [rel no_free_pages]
 .error:
-    call    console_write_cstr
+    stc
 .done:
-    pop     r15
-    pop     r14
     pop     r13
     pop     r12
     pop     rbx
+    ret
+
+; rdi = reserved page, rsi = bytes, rdx = validated size, rcx = publication link.
+; No allocation or cancellation after the caller chooses to publish.
+ramfs_publish_write:
+    mov     rax, rdi
+    mov     r8, rcx
+    add     rdi, FILE_DATA
+    mov     rcx, rdx
+    rep     movsb
+    mov     [rax + FILE_SIZE], rdx
+    test    r8, r8
+    jz      .done
+    mov     [r8], rax
+    lea     rdi, [rax + FILE_NAME]
+    sub     rsp, 8
+    call    find_archived
+    add     rsp, 8
+    test    rax, rax
+    jz      .done
+    mov     byte [rax + INDEX_SHADOWED], 1
+.done:
     ret
 
 ramfs_rm:

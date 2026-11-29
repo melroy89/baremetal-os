@@ -10,12 +10,15 @@ udp_port_bound:
     je      .bound
     cmp     di, [rel dns_port]
     je      .bound
+    cmp     di, [rel tftp_port]
+    je      .bound
 %ifdef TEST_UDP_ECHO
     cmp     edi, TEST_UDP_ECHO
     je      .bound
 %endif
-    xor     eax, eax
-    ret
+    mov     ecx, edi
+    mov     r10, [rel ip_now]
+    jmp     tftp_dally_find
 .bound:
     mov     eax, 1
     ret
@@ -64,8 +67,16 @@ udp_receive:
     je      .echo
 %endif
     cmp     r15w, [rel dns_port]
-    jne     .done
+    jne     .tftp
+    test    r15d, r15d
+    jz      .done
     call    dns_receive
+    jmp     .done
+.tftp:
+    cmp     r15d, 0xC000
+    jb      .done
+    mov     r9d, r15d
+    call    tftp_receive
     jmp     .done
 .dhcp:
     cmp     r8d, DHCP_SERVER_PORT

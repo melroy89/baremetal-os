@@ -2,6 +2,8 @@
 bits 64
 default rel
 
+%include "os_constants.inc"
+
 %define ETH 14
 %define IP_HEADER 20
 %define IP_MTU 1500
@@ -25,6 +27,7 @@ extern net_init, net_mac, net_rx_poll, net_tx_submit, net_tx_complete
 extern net_rx_boundary, net_rx_recycle, net_timer, net_irq_enable, net_irq_disable
 extern net_irq_rearm
 extern timer_ns, console_write_cstr, console_putc, write_u64, str_eq
+extern console_cancel_check, interrupted_text
 
 global ip_mode, ip_command, ip_service, ip_info, command_ping, ip_usage
 global ip_checkpoint, ip_checkpoint_at
@@ -174,6 +177,7 @@ ip_withdraw:
     mov     [rel arp_requested], eax
     mov     [rel arp_request_time], rax
     call    dns_cancel
+    call    tftp_withdraw
     add     rsp, 8
     ret
 
@@ -1017,3 +1021,4 @@ ping_payload: resb 8
 %include "udp.inc"
 %include "dhcp.inc"
 %include "dns.inc"
+%include "tftp.inc"

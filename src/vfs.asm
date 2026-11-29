@@ -40,6 +40,7 @@ extern block_selected, block_writable
 extern console_write_cstr, console_putc, str_eq
 
 section .text
+global copy_operand
 global command_ls, command_cat, command_rm, command_touch, command_cd, command_pwd
 global command_mkdir, launch_program_path
 global vfs_shutdown, vfs_dir_busy, path_not_directory

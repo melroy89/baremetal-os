@@ -10,6 +10,8 @@ Attach a modern `virtio-net` or QEMU `e1000` adapter. The kernel prefers a usabl
 | `net dns ADDRESS`                     | Set the DNS server for static IPv4.                             |
 | `net resolve NAME`                    | Look up an IPv4 address through the configured resolver.        |
 | `ping HOST`                           | Send one IPv4 echo request to an address or DNS name.           |
+| `tftp get SERVER FILE /ram/NAME`      | Download a binary file to RAMFS.                                |
+| `tftp put SERVER /ram/NAME FILE`      | Upload a binary file from RAMFS.                                |
 | `net off`                             | Clear IPv4 configuration and return to raw Ethernet mode.       |
 | `net recv`                            | Receive one raw frame and show its addresses, type, and length. |
 | `net send MAC ETHERTYPE RAMFILE`      | Send up to 1,500 bytes from a RAM file as one frame.            |
@@ -24,6 +26,20 @@ ping 10.0.2.2
 ```
 
 IPv4 fragmentation is unsupported. DNS uses UDP A queries and requires the guest CPU to expose `RDRAND`.
+
+## Transfer files with TFTP
+
+Run `make hello`, serve `build/hello` over TFTP, and allow uploads to `hello-back`. In QEMU user networking, `10.0.2.2` reaches the host.
+
+```text
+tftp get 10.0.2.2 hello /ram/hello
+/ram/hello
+tftp put 10.0.2.2 /ram/hello hello-back
+```
+
+Use an IPv4 address or DNS name, with optional `:PORT` (default UDP 69). Double-quote filenames with spaces. Transfers are binary. Downloads to `/ram` are limited to 3,980 bytes per file.
+
+Ctrl+C cancels. Failed or cancelled downloads leave the destination untouched. Interrupted uploads may leave a partial remote file. Use TFTP on a trusted network.
 
 ## Send a raw frame
 
