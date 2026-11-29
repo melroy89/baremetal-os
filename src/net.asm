@@ -57,6 +57,7 @@ extern virtio_init, virtio_shutdown, virtio_link
 extern virtio_rx_poll, virtio_rx_boundary, virtio_rx_recycle
 extern virtio_tx_submit, virtio_tx_complete
 extern virtio_irq_mask, virtio_irq_arm
+extern virtio_blk_irq_ack, pci_irq_return
 
 section .text
 global command_net
@@ -65,7 +66,8 @@ global net_frame_send
 global net_init, net_mac, net_rx_poll, net_tx_submit, net_tx_complete
 global net_rx_boundary, net_rx_recycle, net_shutdown
 global nic_bdf, tx_busy, invalid_frame, invalid_tx_size, link_down_error
-global net_irq_line, net_irq_enable, net_irq_disable, net_irq_handler, net_irq_rearm
+global net_irq_line, net_irq_enable, net_irq_disable, net_irq_rearm
+global pci_irq10, pci_irq11
 
 command_net:
     push    rbx
@@ -971,12 +973,22 @@ net_irq_disable:
 .done:
     ret
 
-; Acknowledge and mask only. The prompt and checkpoints own the rings.
-net_irq_handler:
+; Acknowledge only the source owning this route. The BSP processes the rings.
+pci_irq10:
+    push    rdi
+    mov     edi, 10
+    jmp     pci_irq_handler
+pci_irq11:
+    push    rdi
+    mov     edi, 11
+pci_irq_handler:
     push    rax
     push    rdx
-    cmp     byte [rel net_irq_line], 0
-    je      .eoi
+    call    virtio_blk_irq_ack
+    test    eax, eax
+    jnz     .eoi
+    cmp     dil, [rel net_irq_line]
+    jne     .eoi
     mov     byte [rel net_irq_armed], 0
     call    mask_nic_irq
 .eoi:
@@ -985,7 +997,8 @@ net_irq_handler:
     out     PIC_MASTER_CMD, al
     pop     rdx
     pop     rax
-    iretq
+    pop     rdi
+    jmp     pci_irq_return
 
 mask_nic_irq:
     cmp     byte [rel backend], 2

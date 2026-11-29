@@ -10,7 +10,7 @@ extern kernel_main
 extern console_putc
 extern console_write_cstr
 extern console_input_irq, acpi_power_irq
-extern net_timer_irq, net_irq_handler
+extern net_timer_irq, pci_irq10, pci_irq11
 extern smp_ping_irq
 extern smp_ping_drain_irq
 extern smp_crc_irq
@@ -32,6 +32,7 @@ global g_mb_magic
 global g_mb_info
 global g_boot_tsc
 global bsp_tss
+global pci_irq_return
 
 ; ============================================================================
 ; Multiboot 1 Header (must reside in first 8192 bytes of ELF file)
@@ -257,6 +258,10 @@ console_irq_gate:
 %endif
 
 ; A spurious local APIC interrupt does not require an EOI.
+pci_irq_return:
+    SCHED_JUMP_MANAGED scheduler_spurious_irq
+    iretq
+
 apic_spurious_irq:
 %ifdef SCHEDULER_FIXTURE
     jmp     scheduler_spurious_irq
@@ -405,7 +410,7 @@ isr_stub_table:
     dq console_irq_gate
 %endif
 %endrep
-    dq 0, acpi_power_irq, net_irq_handler, net_irq_handler
+    dq 0, acpi_power_irq, pci_irq10, pci_irq11
     times PIC_SLAVE_VECTOR + 7 - ($ - isr_stub_table) / 8 dq 0
     dq pic_irq15
     times APIC_DRAIN_VECTOR - ($ - isr_stub_table) / 8 dq 0

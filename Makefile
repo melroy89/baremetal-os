@@ -15,7 +15,7 @@ RAM     ?= 64M
 SMP     ?= 1
 INITRAMFS ?=
 
-.PHONY: all os os-check os-run os-iso hello hexdump mandelbrot clean test-mandelbrot test-scheduler test-jobs \
+.PHONY: all os os-check os-run os-iso hello hexdump mandelbrot clean test-mandelbrot test-scheduler test-jobs test-virtio-blk-irq \
 	test test-boot test-pages test-smp test-ramfs test-ata test-gpt test-fat32 test-storage \
 	test-network test-network-e1000 test-network-virtio test-network-dhcp-e1000 \
 	test-network-dhcp-virtio test-ext2 test-ext2-extended \
@@ -60,7 +60,7 @@ os-check: $(KERNEL)
 	readelf -l $(KERNEL)
 
 # Start the longer suites first when running with parallel make.
-test: os-check test-ext2 test-storage test-network test-console-and-storage test-acpi-power test-boot test-pages test-smp test-ramfs test-user test-hexdump test-tftp test-mandelbrot test-scheduler test-jobs
+test: os-check test-ext2 test-storage test-network test-console-and-storage test-acpi-power test-boot test-pages test-smp test-ramfs test-user test-hexdump test-tftp test-mandelbrot test-scheduler test-jobs test-virtio-blk-irq
 
 $(BUILD)/scheduler-boot.o: src/boot.asm src/os_constants.inc src/user_abi.inc src/scheduler.inc | $(BUILD)
 	$(NASM) -f elf64 -Isrc/ -DSCHEDULER_FIXTURE $< -o $@
@@ -99,6 +99,26 @@ test-scheduler: $(SCHEDULER_FIXTURES)
 
 test-jobs: $(KERNEL) $(BUILD)/hello $(BUILD)/hexdump $(BUILD)/mandelbrot $(BUILD)/worker-fixture-overlap $(BUILD)/worker-fixture-fault
 	bash tests/jobs_boot.sh "$(BUILD)"
+
+VIRTIO_BLK_FIXTURES := $(addprefix $(BUILD)/,virtio-blk-early.elf virtio-blk-drop-irq.elf virtio-blk-timeout.elf virtio-blk-reset-fail.elf)
+$(BUILD)/virtio-blk-early.o: VIRTIO_BLK_TEST := -DTEST_VIRTIO_BLK_COMPLETE_EARLY
+$(BUILD)/virtio-blk-drop-irq.o: VIRTIO_BLK_TEST := -DTEST_VIRTIO_BLK_DROP_IRQ
+$(BUILD)/virtio-blk-timeout.o: VIRTIO_BLK_TEST := -DTEST_VIRTIO_BLK_TIMEOUT
+$(BUILD)/virtio-blk-reset-fail.o: VIRTIO_BLK_TEST := -DTEST_VIRTIO_BLK_TIMEOUT -DTEST_VIRTIO_BLK_RESET_FAILURE
+$(VIRTIO_BLK_FIXTURES:.elf=.o): src/virtio_blk.asm src/virtio_pci.inc src/os_constants.inc | $(BUILD)
+	$(NASM) -f elf64 -Isrc/ $(VIRTIO_BLK_TEST) $< -o $@
+
+$(VIRTIO_BLK_FIXTURES:.elf=.elf64): %.elf64: %.o $(filter-out $(BUILD)/virtio_blk.o,$(OBJECTS)) src/linker.ld
+	$(LD) -m elf_x86_64 -T src/linker.ld -z max-page-size=0x1000 -z noexecstack $(filter %.o,$^) -o $@
+
+$(VIRTIO_BLK_FIXTURES): %.elf: %.elf64
+	$(OBJCOPY) --strip-all -O elf32-i386 $< $@
+
+$(BUILD)/io-cancel-program: tests/io_cancel_program.asm src/scheduler.inc src/user_abi.inc | $(BUILD)
+	$(NASM) -f bin -Isrc/ $< -o $@
+
+test-virtio-blk-irq: $(KERNEL) $(VIRTIO_BLK_FIXTURES) $(BUILD)/mandelbrot $(BUILD)/hexdump $(BUILD)/io-cancel-program
+	bash tests/virtio_blk_irq_boot.sh "$(BUILD)"
 
 hello: $(BUILD)/hello.tar
 

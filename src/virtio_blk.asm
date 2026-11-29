@@ -17,8 +17,11 @@ default rel
 
 extern pci_walk, pci_config_read32, pci_config_write16, pci_memory_bar
 extern virtio_reset, timer_ns, ip_checkpoint_at, page_alloc, page_free
+extern net_timer
 global virtio_blk_init, virtio_blk_transfer, virtio_blk_count, virtio_blk_writable
 global virtio_blk_shutdown
+global virtio_blk_irq_ack, virtio_blk_irq_waits, virtio_blk_irq_completions
+global virtio_blk_early_completions
 
 section .text
 virtio_blk_init:
@@ -65,7 +68,7 @@ try_device:
     call    set_cmd
     lea     rdi, [rel common_cfg]
     xor     eax, eax
-    mov     ecx, 3
+    mov     ecx, 4
     rep     stosq
     mov     esi, 0x34
     call    cfg
@@ -92,6 +95,8 @@ try_device:
     cmp     r14d, 1
     je      .region
     cmp     r14d, 2
+    je      .region
+    cmp     r14d, 3
     je      .region
     cmp     r14d, 4
     jne     .next
@@ -130,6 +135,8 @@ try_device:
     ja      .rollback
     cmp     r14d, 2
     je      .notify
+    cmp     r14d, 3
+    je      .isr
     test    cl, 3
     jnz     .rollback
     cmp     r14d, 1
@@ -154,6 +161,11 @@ try_device:
     lea     esi, [rbx + 16]
     call    cfg
     mov     [rel notify_mul], eax
+    jmp     .next
+.isr:
+    test    eax, eax
+    jz      .next
+    mov     [rel isr], rcx
 .next:
     mov     ebx, r13d
     jmp     .cap
@@ -260,6 +272,16 @@ try_device:
     mfence
     mov     byte [r12 + vpci.status], 15
     mov     byte [rel online], 1
+    mov     esi, 0x3c
+    call    cfg
+    test    ah, ah
+    jz      .initialized
+    cmp     al, 10
+    jb      .initialized
+    cmp     al, 11
+    ja      .initialized
+    mov     [rel irq_candidate], al
+.initialized:
     mov     eax, 1
     jmp     .restore
 .reset:
@@ -377,7 +399,23 @@ virtio_blk_transfer:
     mov     word [rax], 0
     call    timer_ns
     lea     r15, [rax + IO_TIMEOUT_NS]
+    mov     byte [rel irq_checked], 0
+%ifdef TEST_VIRTIO_BLK_COMPLETE_EARLY
+    ; Let the actual device publish completion before entering the wait path.
+.fixture_wait_for_used:
+    mov     ax, [rbx + Q_USED + 2]
+    cmp     ax, [rel seen_used]
+    jne     .wait
+    call    timer_ns
+    cmp     rax, r15
+    jae     .lost
+    pause
+    jmp     .fixture_wait_for_used
+%endif
 .wait:
+%ifdef TEST_VIRTIO_BLK_TIMEOUT
+    jmp     .lost
+%endif
     mov     ax, [rbx + Q_USED + 2]
     sub     ax, [rel seen_used]
     jnz     .complete
@@ -385,9 +423,30 @@ virtio_blk_transfer:
     cmp     rax, r15
     jae     .lost
     call    ip_checkpoint_at
+    cmp     byte [rel irq_checked], 0
+    jne     .wait_mode
+    mov     byte [rel irq_checked], 1
+    call    arm_completion_irq
+.wait_mode:
+    cmp     byte [rel irq_line], 0
+    je      .poll
+    mfence
+    mov     ax, [rbx + Q_USED + 2]
+    sub     ax, [rel seen_used]
+    jnz     .complete
+    inc     qword [rel virtio_blk_irq_waits]
+    sti
+    hlt
+    cli
+    jmp     .wait
+.poll:
     pause
     jmp     .wait
 .complete:
+    cmp     byte [rel irq_checked], 0
+    jne     .validate_count
+    inc     qword [rel virtio_blk_early_completions]
+.validate_count:
     cmp     ax, 1
     jne     .lost
     mfence
@@ -434,6 +493,11 @@ virtio_blk_transfer:
 .readonly:
     lea     rax, [rel dev_readonly]
 .done:
+    push    rax
+    sub     rsp, 8
+    call    disarm_completion_irq
+    add     rsp, 8
+    pop     rax
     pop     r15
     pop     r14
     pop     r13
@@ -448,19 +512,120 @@ virtio_blk_shutdown:
     cmp     byte [rel online], 0
     je      .done
     push    rbx
+    call    disarm_completion_irq
     mov     byte [rel online], 0
     mov     byte [rel disabled], 1
     mov     rdi, [rel common_cfg]
+%ifdef TEST_VIRTIO_BLK_RESET_FAILURE
+    mov     eax, 1
+%else
     call    virtio_reset
+%endif
     mov     ebx, eax
     movzx   edx, word [rel pci_cmd]
     and     edx, ~4
+    or      edx, 1 << 10
     call    set_cmd
     test    ebx, ebx
     jnz     .keep                   ; Retain buffers if reset did not settle.
     call    release_pages
 .keep:
     pop     rbx
+.done:
+    ret
+
+; Arm only a free level-triggered PIC route. The used-ring reread after
+; arming also covers a completion published while notifications were masked.
+arm_completion_irq:
+    movzx   ecx, byte [rel irq_candidate]
+    test    ecx, ecx
+    jz      .done
+    mov     rax, [rel isr]
+    test    rax, rax
+    jz      .done
+    sub     ecx, 8
+    mov     dx, 0x4d1
+    in      al, dx
+    bt      eax, ecx
+    jnc     .done
+    in      al, PIC_SLAVE_DATA
+    bt      eax, ecx
+    jnc     .done
+    sub     rsp, 8
+    mov     al, [rel irq_candidate]
+    mov     [rel irq_line], al
+    mov     rax, [rel isr]
+    mov     al, [rax]
+    mov     rax, [rel queue]
+    mov     word [rax + Q_AVAIL], 0
+    mfence
+    movzx   edx, word [rel pci_cmd]
+    or      edx, 6
+%ifdef TEST_VIRTIO_BLK_DROP_IRQ
+    or      edx, 1 << 10
+%else
+    and     edx, ~(1 << 10)
+%endif
+    call    set_cmd
+    movzx   ecx, byte [rel irq_line]
+    sub     ecx, 8
+    in      al, PIC_SLAVE_DATA
+    btr     eax, ecx
+    out     PIC_SLAVE_DATA, al
+    in      al, PIC_MASTER_DATA
+    and     al, ~(1 << 2)
+    out     PIC_MASTER_DATA, al
+    test    al, 1
+    jz      .restore
+    ; Borrow a watchdog tick if the network does not already provide one.
+    mov     byte [rel borrowed_timer], 1
+    mov     edi, 1
+    mov     esi, 1
+    call    net_timer
+.restore:
+    add     rsp, 8
+.done:
+    ret
+
+disarm_completion_irq:
+    movzx   ecx, byte [rel irq_line]
+    test    ecx, ecx
+    jz      .done
+    sub     rsp, 8
+    sub     ecx, 8
+    in      al, PIC_SLAVE_DATA
+    bts     eax, ecx
+    out     PIC_SLAVE_DATA, al
+    movzx   edx, word [rel pci_cmd]
+    or      edx, 6 | (1 << 10)
+    call    set_cmd
+    mov     rax, [rel queue]
+    mov     word [rax + Q_AVAIL], 1
+    mfence
+    mov     rax, [rel isr]
+    mov     al, [rax]
+    mov     byte [rel irq_line], 0
+    cmp     byte [rel borrowed_timer], 0
+    je      .restore
+    mov     byte [rel borrowed_timer], 0
+    xor     edi, edi
+    call    net_timer
+.restore:
+    add     rsp, 8
+.done:
+    ret
+
+; edi = PIC IRQ. Return true if this request owns the route.
+virtio_blk_irq_ack:
+    xor     eax, eax
+    cmp     dil, [rel irq_line]
+    jne     .done
+    mov     rax, [rel isr]
+    test    byte [rax], 1
+    jz      .claimed
+    inc     qword [rel virtio_blk_irq_completions]
+.claimed:
+    mov     eax, 1
 .done:
     ret
 
@@ -497,12 +662,16 @@ alignb 8
 common_cfg: resq 1
 device: resq 1
 notify: resq 1
+isr: resq 1
 queue_notify: resq 1
 pages:
 queue: resq 1
 header: resq 1
 data_page: resq 1
 virtio_blk_count: resq 1
+virtio_blk_irq_waits: resq 1
+virtio_blk_irq_completions: resq 1
+virtio_blk_early_completions: resq 1
 bdf: resd 1
 features: resd 1
 device_size: resd 1
@@ -512,3 +681,7 @@ pci_cmd: resw 1
 seen_used: resw 1
 online: resb 1
 disabled: resb 1
+irq_candidate: resb 1
+irq_line: resb 1
+irq_checked: resb 1
+borrowed_timer: resb 1
