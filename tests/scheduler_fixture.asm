@@ -120,7 +120,10 @@ scheduler_fixture_main:
     lea     rdi, [rel records]
     mov     esi, THREAD_COUNT
     lea     rdx, [rel fixture_bsp_service]
+    mov     ebp, 0x51c0ffee
     call    scheduler_run
+    cmp     ebp, 0x51c0ffee
+    jne     .fail
     mov     ebp, eax
 
     cmp     dword [rel service_count], 3

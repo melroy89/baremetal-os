@@ -74,11 +74,13 @@ section .text
 ; Runs with IF clear until IRET or idle. After retirement, returns 1 for
 ; LAPIC scheduling or 0 for BSP-only PIT scheduling.
 scheduler_run:
+    push    rbp
     push    rbx
     push    r12
     push    r13
     push    r14
     push    r15
+    sub     rsp, 8
     mov     [rel host_rsp], rsp
     mov     [rel threads], rdi
     mov     [rel thread_count], esi
@@ -204,11 +206,13 @@ scheduler_runtime_step:
 .dispatch:
     cmp     dword [rel living], 0
     je      .done
+    push    rbp
     push    rbx
     push    r12
     push    r13
     push    r14
     push    r15
+    sub     rsp, 8
     mov     [rel host_rsp], rsp
     lea     rdi, [rel host_segments]
     call    save_segments
@@ -1837,11 +1841,13 @@ finish:
     mov     [rel bsp_tss + TSS_RSP0], rax
     mov     rax, [rel host_cr0]
     mov     cr0, rax
+    add     rsp, 8
     pop     r15
     pop     r14
     pop     r13
     pop     r12
     pop     rbx
+    pop     rbp
     xor     eax, eax
     cmp     qword [rel lapic_base], 0
     setne   al

@@ -16,6 +16,7 @@
 extern block_selected, disk_visit_partitions
 extern vfs_visit_path, vfs_visit_mounts, vfs_path_is_directory, ramfs_visit
 extern console_cancel_begin, console_cancel_check, console_write_interruptible
+extern jobs_drain_io
 
 section .text
 global shell_complete
@@ -59,6 +60,27 @@ shell_complete:
     pop     rcx
     jc      .unchanged
 .decoded:
+    ; Path and partition completion share VFS and disk scratch state with
+    ; scheduled reads. Drain the active request before taking ownership.
+    cmp     r15d, COMPLETE_COMMAND
+    je      .collect
+    cmp     r15d, COMPLETE_RAM
+    je      .collect
+    cmp     r15d, COMPLETE_MOUNTS
+    je      .collect
+    cmp     r15d, COMPLETE_FAT_MOUNTS
+    je      .collect
+    push    rcx
+    sub     rsp, 8
+    call    jobs_drain_io
+    add     rsp, 8
+    pop     rcx
+    mov     eax, [rel block_selected]
+    mov     [rsp], eax
+    call    console_cancel_check
+    test    rax, rax
+    jnz     .unchanged
+.collect:
     mov     dword [rel completion_count], 0
     mov     byte [rel completion_add_slash], 0
     xor     eax, eax
