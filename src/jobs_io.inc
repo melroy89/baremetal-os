@@ -8,6 +8,7 @@ global jobs_io_active, jobs_io_running
 global jobs_disk_poll, jobs_disk_poll_at, jobs_disk_cancelled, jobs_drain_io
 global jobs_disk_wait
 global jobs_network_checkpoint
+global jobs_drain_io_interruptible
 
 jobs_io_step:
     cmp     byte [rel jobs_io_active], 0
@@ -152,19 +153,34 @@ jobs_disk_cancelled:
 
 ; Serialize commands that can reuse the filesystem or disk scratch state.
 jobs_drain_io:
+    xor     eax, eax
+    jmp     drain_io
+
+; Return the pending Ctrl+C as an error while leaving the request pinned.
+jobs_drain_io_interruptible:
+    mov     eax, 1
+drain_io:
+    push    rbx
+    mov     ebx, eax
+.next:
+    test    ebx, ebx
+    jz      .active
+    call    console_cancel_check
+    test    rax, rax
+    jnz     .restore
+.active:
     cmp     byte [rel jobs_io_active], 0
     je      .done
-    sub     rsp, 8
-.next:
     call    jobs_cpu_checkpoint
     call    jobs_io_step
     cmp     byte [rel jobs_io_active], 0
-    je      .restore
+    je      .next
     call    scheduler_bsp_idle_no_io
     jmp     .next
-.restore:
-    add     rsp, 8
 .done:
+    xor     eax, eax
+.restore:
+    pop     rbx
     ret
 
 section .bss

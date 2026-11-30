@@ -16,7 +16,7 @@
 extern block_selected, disk_visit_partitions
 extern vfs_visit_path, vfs_visit_mounts, vfs_path_is_directory, ramfs_visit
 extern console_cancel_begin, console_cancel_check, console_write_interruptible
-extern jobs_drain_io
+extern jobs_drain_io_interruptible
 
 section .text
 global shell_complete
@@ -72,12 +72,11 @@ shell_complete:
     je      .collect
     push    rcx
     sub     rsp, 8
-    call    jobs_drain_io
+    call    jobs_drain_io_interruptible
     add     rsp, 8
     pop     rcx
-    mov     eax, [rel block_selected]
-    mov     [rsp], eax
-    call    console_cancel_check
+    mov     edx, [rel block_selected]
+    mov     [rsp], edx
     test    rax, rax
     jnz     .unchanged
 .collect:
