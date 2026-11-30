@@ -44,7 +44,7 @@ extern g_smp_online_cpus
 extern user_cpu_prepare
 extern pit_delay_us, timer_ns, net_timer, console_input_irq
 extern jobs_syscall, jobs_file_request, jobs_roots, jobs_roots_end, user_ap_irq_return
-extern jobs_write_locked, jobs_worker_stack
+extern jobs_write_locked, jobs_worker_stack, job_buffer
 extern jobs_io_active
 %ifdef TEST_SCHEDULER_RETIREMENT
 extern scheduler_fixture_retirement
@@ -66,6 +66,8 @@ global scheduler_dispatches, scheduler_idle_wakes, scheduler_wake_ipis
 global scheduler_lock_contention, scheduler_bsp_overrun
 global scheduler_bsp_service, scheduler_bsp_max_gap
 global scheduler_io_cancellations
+
+global scheduler_submit_pair, scheduler_cancel_pair
 
 section .text
 
@@ -288,16 +290,20 @@ bsp_idle:
     cli
     ret
 
-; BSP publishes a fully initialized main thread, with interrupts masked.
+; BSP publishes fully initialized main threads under one queue lock.
 scheduler_submit:
+    xor     esi, esi
+scheduler_submit_pair:
     push    r13
     push    r14
     sub     rsp, 8
     call    lock_queue
-    mov     rax, [rdi + sched_thread.process]
-    inc     dword [rax + sched_process.live]
-    inc     dword [rel living]
-    call    enqueue
+    call    submit_locked
+    test    rsi, rsi
+    jz      .wake
+    mov     rdi, rsi
+    call    submit_locked
+.wake:
     call    reserve_wake
     call    unlock_queue
     call    send_wake
@@ -306,19 +312,33 @@ scheduler_submit:
     pop     r13
     ret
 
+submit_locked:
+    mov     rax, [rdi + sched_thread.process]
+    inc     dword [rax + sched_process.live]
+    inc     dword [rel living]
+    jmp     enqueue
+
 ; BSP cancellation. Workers already in ring 3 stop at their next entry.
 scheduler_cancel_process:
+    xor     esi, esi
+scheduler_cancel_pair:
+    push    rbx
     push    r13
     push    r14
-    sub     rsp, 8
+    mov     rbx, rsi
     call    lock_queue
     call    cancel_process_locked
+    test    rbx, rbx
+    jz      .wake
+    mov     rdi, rbx
+    call    cancel_process_locked
+.wake:
     call    reserve_wake
     call    unlock_queue
     call    send_wake
-    add     rsp, 8
     pop     r14
     pop     r13
+    pop     rbx
     ret
 
 cancel_process_locked:
@@ -667,6 +687,8 @@ save_user:
     je      .legacy_start
     cmp     rax, USER_SYS_WORKERS_JOIN
     je      .legacy_join
+    cmp     rax, USER_SYS_READ_STDIN
+    je      .pipe_read
     cmp     rax, USER_SYS_WRITE
     je      .write
     cmp     rax, USER_SYS_OPEN_READ
@@ -685,6 +707,9 @@ save_user:
     add     rax, 250000000
     jmp     .sleep_until
 .write:
+    mov     rax, [rbx + sched_thread.process]
+    cmp     byte [rax + sched_process.pipe_writer], 0
+    jne     .pipe_write
     call    lock_queue
     mov     rdi, rbx
     mov     rsi, r12
@@ -696,6 +721,27 @@ save_user:
 .write_result:
     call    unlock_queue
     jmp     .return
+.pipe_read:
+    mov     edx, SCHED_WAIT_PIPE_READ
+    jmp     .pipe
+.pipe_write:
+    mov     edx, SCHED_WAIT_PIPE_WRITE
+.pipe:
+    ; Check cancellation under the lock before touching either endpoint.
+    call    lock_queue
+    cmp     byte [rbx + sched_thread.cancelled], 0
+    jne     .cancel_locked
+    mov     [rbx + sched_thread.wait_kind], dl
+    mov     rdi, rbx
+    call    pipe_call_locked
+    cmp     rax, SCHED_PIPE_PENDING
+    je      .block
+    mov     byte [rbx + sched_thread.wait_kind], 0
+    mov     [r12 + SF_RAX], rax
+    call    reserve_wake
+    call    unlock_queue
+    call    send_wake
+    jmp     restore_user
 .defer_io:
     call    lock_queue
     inc     dword [rel io_waiting]
@@ -1020,8 +1066,15 @@ retire_locked:
 .retired:
     cmp     byte [rel scheduler_runtime_active], 0
     je      .decrement
-    mov     rax, [rbx + sched_thread.process]
-    dec     dword [rax + sched_process.live]
+    mov     rdi, [rbx + sched_thread.process]
+    cmp     dword [rdi + sched_process.live], 1
+    jne     .live
+    cmp     qword [rdi + sched_process.pipe], 0
+    je      .live
+    call    pipe_close_locked
+    mov     rdi, [rbx + sched_thread.process]
+.live:
+    dec     dword [rdi + sched_process.live]
 .decrement:
     dec     dword [rel living]
     jmp     dispatch_locked
@@ -1521,6 +1574,10 @@ sibling_lookup:
 ; Cancel a fully parked thread's wait while holding the queue lock.
 unlink_waiter:
     mov     al, [rdi + sched_thread.wait_kind]
+    cmp     al, SCHED_WAIT_PIPE_READ
+    je      pipe_unlink_locked
+    cmp     al, SCHED_WAIT_PIPE_WRITE
+    je      pipe_unlink_locked
     mov     byte [rdi + sched_thread.wait_kind], 0
     cmp     al, SCHED_WAIT_SLEEP
     je      .sleep
@@ -1852,6 +1909,8 @@ finish:
     cmp     qword [rel lapic_base], 0
     setne   al
     ret
+
+%include "scheduler_pipe.inc"
 
 section .data
 scheduler_parallelism: dd 1

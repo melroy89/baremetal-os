@@ -15,6 +15,9 @@
 %define SCHED_WAIT_IO     5
 %define SCHED_WAIT_IO_ACTIVE 6
 %define SCHED_WAIT_OUTPUT    7
+%define SCHED_WAIT_PIPE_READ 8
+%define SCHED_WAIT_PIPE_WRITE 9
+%define SCHED_PIPE_PENDING  -2
 %define SCHED_OUTPUT_FULL   -2       ; Internal write result, never returned to user mode.
 %define SCHED_OPEN_ABANDONED -1
 %define SCHED_EXIT_FAULT  1
@@ -37,7 +40,20 @@ struc sched_process
     .closing:   resb 1
     .output_cursor: resb 1
     alignb 8
+    .pipe:       resq 1
+    .pipe_writer: resb 1
+    alignb 8
     .open_owner: resq 1               ; Requester until dispatch, or SCHED_OPEN_ABANDONED.
+endstruc
+
+struc sched_pipe
+    .data:        resq 1
+    .reader:      resq 1
+    .writer:      resq 1
+    .read_wait:   resq 1
+    .write_wait:  resq 1
+    .read_pos:    resd 1
+    .used:        resd 1
 endstruc
 
 struc sched_segments

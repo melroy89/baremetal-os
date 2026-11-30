@@ -7,7 +7,7 @@ HOSTCC  ?= cc
 BUILD   := build
 KERNEL  := $(BUILD)/baremetal-os.elf
 OBJECTS := $(addprefix $(BUILD)/,acpi.o ata.o block.o boot.o cpu.o crc32.o disk.o drivers.o echo.o ext2.o fat32.o gpt.o ip.o jobs.o kernel.o net.o pages.o pci.o ramfs.o rtc.o runtime.o scheduler.o smp.o user.o vfs.o virtio_pci.o virtio_blk.o virtio_net.o)
-BUILD_ID_INPUTS := Makefile $(sort $(wildcard src/*.asm src/*.inc src/*.ld))
+BUILD_ID_INPUTS := Makefile $(sort $(wildcard apps/wc.asm src/*.asm src/*.inc src/*.ld))
 SMP_FIXTURES := $(addprefix $(BUILD)/smp-fixture-,missing_map.elf one_page.elf delayed_ap.elf lost_ping.elf crc32_work.elf)
 FAT_FIXTURES := $(addprefix $(BUILD)/fat32-,interrupt.elf mkdir-linked.elf fault.elf overlap.elf)
 EXT2_FAULTS := $(addprefix $(BUILD)/ext2-fixture-,ALLOC.elf PUBLISH.elf READ.elf FINAL.elf BEFORE.elf AFTER.elf CUT4.elf CUT5.elf CUT6.elf)
@@ -15,8 +15,8 @@ RAM     ?= 64M
 SMP     ?= 1
 INITRAMFS ?=
 
-.PHONY: all os os-check os-run os-iso hello hexdump mandelbrot clean test-mandelbrot test-scheduler test-jobs \
-	test-job-yield-timing test-virtio-blk test-virtio-blk-irq \
+.PHONY: all os os-check os-run os-iso hello hexdump mandelbrot wc clean test-mandelbrot test-scheduler test-jobs \
+	test-job-yield-timing test-pipe test-virtio-blk test-virtio-blk-irq \
 	test test-boot test-pages test-smp test-ramfs test-ata test-gpt test-fat32 test-storage \
 	test-network test-network-e1000 test-network-virtio test-network-dhcp-e1000 \
 	test-network-dhcp-virtio test-ext2 test-ext2-extended \
@@ -32,10 +32,10 @@ $(BUILD):
 $(BUILD)/%.o: src/%.asm src/os_constants.inc | $(BUILD)
 	$(NASM) -f elf64 -Isrc/ -I$(BUILD)/ $< -o $@
 
-$(BUILD)/kernel.o: $(BUILD)/build_id.inc src/completion.inc src/completion_operand.inc
+$(BUILD)/kernel.o: $(BUILD)/build_id.inc $(BUILD)/wc src/completion.inc src/completion_operand.inc
 $(BUILD)/boot.o $(BUILD)/user.o: src/user_abi.inc
 $(BUILD)/boot.o $(BUILD)/user.o $(BUILD)/jobs.o: src/scheduler.inc
-$(BUILD)/jobs.o $(BUILD)/jobs-reuse.o: src/jobs_io.inc
+$(BUILD)/jobs.o $(BUILD)/jobs-reuse.o: src/jobs_io.inc src/user_abi.inc
 $(BUILD)/user.o: src/user_workers.inc
 $(BUILD)/drivers.o: src/console_frame.inc
 $(BUILD)/virtio_pci.o $(BUILD)/virtio_blk.o $(BUILD)/virtio_net.o: src/virtio_pci.inc
@@ -63,7 +63,7 @@ os-check: $(KERNEL)
 	readelf -l $(KERNEL)
 
 # Start the longer suites first when running with parallel make.
-test: os-check test-ext2 test-storage test-network test-console-and-storage test-acpi-power test-boot test-pages test-smp test-ramfs test-user test-hexdump test-tftp test-mandelbrot test-scheduler test-jobs test-virtio-blk
+test: os-check test-ext2 test-storage test-network test-console-and-storage test-acpi-power test-boot test-pages test-smp test-ramfs test-user test-hexdump test-tftp test-mandelbrot test-scheduler test-jobs test-pipe test-virtio-blk
 
 $(BUILD)/scheduler-boot.o: src/boot.asm src/os_constants.inc src/user_abi.inc src/scheduler.inc | $(BUILD)
 	$(NASM) -f elf64 -Isrc/ -DSCHEDULER_FIXTURE $< -o $@
@@ -71,10 +71,10 @@ $(BUILD)/scheduler-boot.o: src/boot.asm src/os_constants.inc src/user_abi.inc sr
 $(BUILD)/scheduler-smp.o: src/smp.asm src/os_constants.inc | $(BUILD)
 	$(NASM) -f elf64 -Isrc/ -DSCHEDULER_FIXTURE $< -o $@
 
-$(BUILD)/scheduler.o: src/scheduler.inc src/user_abi.inc
+$(BUILD)/scheduler.o: src/scheduler.inc src/user_abi.inc src/scheduler_pipe.inc
 
 $(BUILD)/scheduler-pit.o: SCHEDULER_TEST := -DTEST_ZERO_LAPIC_TICKS
-$(BUILD)/scheduler-fixture-core.o $(BUILD)/scheduler-pit.o: src/scheduler.asm src/scheduler.inc src/os_constants.inc src/user_abi.inc | $(BUILD)
+$(BUILD)/scheduler-fixture-core.o $(BUILD)/scheduler-pit.o: src/scheduler.asm src/scheduler.inc src/os_constants.inc src/user_abi.inc src/scheduler_pipe.inc | $(BUILD)
 	$(NASM) -f elf64 -Isrc/ -DTEST_SCHEDULER_RETIREMENT $(SCHEDULER_TEST) $< -o $@
 
 $(BUILD)/scheduler-program.bin: tests/scheduler_program.asm src/scheduler.inc src/os_constants.inc src/user_abi.inc | $(BUILD)
@@ -103,7 +103,7 @@ test-scheduler: $(SCHEDULER_FIXTURES)
 JOB_FIXTURES := $(addprefix $(BUILD)/,jobs-pit.elf jobs-reuse.elf jobs-startup-retry.elf)
 $(BUILD)/jobs-pit.o: JOB_SCHEDULER_TEST := -DTEST_ZERO_LAPIC_TICKS
 $(BUILD)/jobs-startup-retry.o: JOB_SCHEDULER_TEST := -DTEST_REJECT_SCHEDULER_AP_WAKE
-$(BUILD)/jobs-pit.o $(BUILD)/jobs-startup-retry.o: src/scheduler.asm src/scheduler.inc src/user_abi.inc src/os_constants.inc | $(BUILD)
+$(BUILD)/jobs-pit.o $(BUILD)/jobs-startup-retry.o: src/scheduler.asm src/scheduler.inc src/user_abi.inc src/os_constants.inc src/scheduler_pipe.inc | $(BUILD)
 	$(NASM) -f elf64 -Isrc/ $(JOB_SCHEDULER_TEST) $< -o $@
 
 $(BUILD)/jobs-reuse.o: src/jobs.asm src/scheduler.inc src/user_abi.inc src/os_constants.inc | $(BUILD)
@@ -175,6 +175,11 @@ $(BUILD)/hexdump: apps/hexdump.asm src/user_abi.inc | $(BUILD)
 
 $(BUILD)/hexdump.tar: $(BUILD)/hexdump
 	tar --format=ustar -cf $@ -C $(BUILD) hexdump
+
+wc: $(BUILD)/wc
+
+$(BUILD)/wc: apps/wc.asm src/user_abi.inc | $(BUILD)
+	$(NASM) -f bin -Isrc/ $< -o $@
 
 mandelbrot: $(BUILD)/mandelbrot.tar
 
@@ -256,7 +261,7 @@ $(BUILD)/smp-fixture-%.o: tests/smp_boot_fixture.asm src/os_constants.inc | $(BU
 	$(NASM) -f elf64 -Isrc/ -DTEST_$* $< -o $@
 
 $(BUILD)/smp-fixture-missing_map.elf64 $(BUILD)/smp-fixture-one_page.elf64 $(BUILD)/smp-fixture-two_pages.elf64: SMP_WRAPPERS := --wrap=smp_init
-$(BUILD)/smp-fixture-tftp_low_memory.elf64 $(BUILD)/smp-fixture-tftp_disk_memory.elf64: SMP_WRAPPERS := --wrap=smp_init
+$(BUILD)/smp-fixture-tftp_low_memory.elf64 $(BUILD)/smp-fixture-tftp_disk_memory.elf64 $(BUILD)/smp-fixture-pipe_low_memory.elf64: SMP_WRAPPERS := --wrap=smp_init
 $(BUILD)/smp-fixture-delayed_ap.elf64: SMP_WRAPPERS := --wrap=pit_delay_us --wrap=console_readline --wrap=smp_ping_irq --wrap=apic_send_ipi
 $(BUILD)/smp-fixture-lost_ping.elf64 $(BUILD)/smp-fixture-stop_retry.elf64: SMP_WRAPPERS := --wrap=apic_send_ipi
 $(BUILD)/smp-fixture-crc32_work.elf64: SMP_WRAPPERS := --wrap=apic_send_ipi --wrap=console_readline --wrap=crc32_buffer
@@ -466,3 +471,9 @@ $(BUILD)/virtio-queue.elf64: $(filter-out $(BUILD)/virtio_net.o,$(OBJECTS)) $(BU
 
 $(BUILD)/virtio-queue.elf: $(BUILD)/virtio-queue.elf64
 	$(OBJCOPY) --strip-all -O elf32-i386 $< $@
+
+$(BUILD)/pipe-fixture: tests/pipe_fixture.asm src/user_abi.inc | $(BUILD)
+	$(NASM) -f bin -Isrc/ $< -o $@
+
+test-pipe: $(KERNEL) $(BUILD)/hello $(BUILD)/hexdump $(BUILD)/pipe-fixture $(BUILD)/smp-fixture-pipe_low_memory.elf
+	bash tests/pipe_boot.sh "$(BUILD)"

@@ -56,7 +56,10 @@ io_job_console:
     mov     rax, [rel io_thread]
     mov     rax, [rax + sched_thread.process]
     cmp     byte [rax + job.foreground], 0
+    jne     .foreground
+    cmp     byte [rax + job.pipeline], 0
     je      .restore
+.foreground:
     movzx   edi, byte [rel io_host_cancel]
 .restore:
     jmp     console_cancel_restore

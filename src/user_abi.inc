@@ -44,6 +44,9 @@
 %define SCHED_SYS_JOIN  15             ; rdi = thread ID in the caller's process
 %define SCHED_SYS_CANCEL 16            ; rdi = thread ID in the caller's process
 %define SCHED_SYS_SPAWN 17             ; rdi = image entry offset, rsi = argument
+; rdi = writable stack buffer, rsi = count up to USER_READ_MAX.
+; Return bytes read, 0 at EOF, or -1 on error.
+%define USER_SYS_READ_STDIN   18
 
 %define USER_FILE_HANDLE     1
 %define USER_READ_MAX        512

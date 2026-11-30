@@ -60,6 +60,7 @@ The console starts at `/`. Use `ls` there to see mounted volumes, or `cd /ram` t
 | `cd PATH`                       | Change directory. Use `cd ..` to go up.                     |
 | `pwd`                           | Show the current directory.                                 |
 | `cat PATH`                      | Print a file.                                               |
+| `wc [-lwc] [FILE]`              | Count lines, words, and bytes from a file or pipe.          |
 | `echo [TEXT]`                   | Print text and a newline.                                   |
 | `echo [TEXT] > PATH`            | Write text and a newline to a file.                         |
 | `cp SOURCE DEST`                | Copy a file between or within mounted volumes.              |
@@ -85,6 +86,14 @@ rm comparison.txt
 Double quotes let you include a literal `>` in the text. Files in `/ram` disappear on reboot.
 
 For `cp` and `mv`, put paths containing spaces in double quotes. Inside quotes, use `\"` for a literal double quote and `\\` for a literal backslash.
+
+### Foreground pipelines
+
+Use `|` to send the output of one app to another as input.
+
+```sh
+/ram/hexdump /ram/sample.bin | wc -l
+```
 
 ### Optional boot archive
 

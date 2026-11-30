@@ -5,6 +5,8 @@ default rel
 
 %ifdef TEST_one_page
 %define TEST_PAGE_COUNT 1
+%elifdef TEST_pipe_low_memory
+%define TEST_PAGE_COUNT 5            ; One job fits, two cannot be published.
 %elifdef TEST_two_pages
 %define TEST_PAGE_COUNT 2
 %elifdef TEST_tftp_low_memory

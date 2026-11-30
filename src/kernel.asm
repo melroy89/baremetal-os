@@ -8,6 +8,7 @@ default rel
 %define BOOT_LOG_CAPACITY 4
 %define COMMAND_ARGS 1
 %define COMMAND_DURING_IO 2
+%define COMMAND_PROGRAM 4
 
 extern g_mb_magic
 extern g_mb_info
@@ -45,13 +46,14 @@ extern command_ls, command_cat, command_rm, command_cd, command_pwd
 extern command_touch, command_cp, command_mkdir, command_mv, command_ln, command_readlink, command_stat, command_truncate
 extern command_mount, command_umount
 extern command_echo
-extern launch_program_path
+extern launch_program_path, split_pipeline, launch_pipeline
 extern command_jobs, command_fg, command_kill
 extern jobs_shutdown, jobs_drain_io
 
 section .text
 global kernel_main, prompt
 global print_cpu_counts
+global shell_program_lookup
 
 kernel_main:
     sub     rsp, 8
@@ -143,18 +145,13 @@ kernel_main:
 .find_command:
     mov     r15b, al                   ; Restore this separator on a built-in miss.
     mov     byte [r13], 0
-    lea     rbx, [rel commands]
-.next:
-    mov     rsi, [rbx]
-    test    rsi, rsi
-    jz      .not_builtin
     mov     rdi, r12
-    call    str_eq
-    test    eax, eax
-    jnz     .run
-    add     rbx, 24
-    jmp     .next
-.run:
+    call    shell_command_lookup
+    mov     rbx, rax
+    test    rbx, rbx
+    jz      .program_line
+    test    byte [rbx + 16], COMMAND_PROGRAM
+    jnz     .program_line
     test    r15b, r15b
     jz      .arguments
 .skip_space:
@@ -177,8 +174,16 @@ kernel_main:
     call    console_cancel_end
     jmp     .prompt
 
-.not_builtin:
+.program_line:
     mov     [r13], r15b
+    ; Built-ins own their operand syntax, including literal pipe characters.
+    mov     rdi, r14
+    call    split_pipeline
+    jc      .bad_pipe
+    test    rax, rax
+    jnz     .pipeline
+    test    rbx, rbx                   ; Matched a registered ring 3 command.
+    jnz     .launch_path
     mov     rdi, r14
     cmp     byte [rdi], '"'
     je      .launch_path
@@ -196,6 +201,19 @@ kernel_main:
     call    launch_program_path
     jmp     .command_done
 
+.pipeline:
+    mov     r13, rax
+    call    jobs_drain_io
+    mov     rdi, r14
+    mov     rsi, r13
+    call    launch_pipeline
+    jmp     .command_done
+
+.bad_pipe:
+    lea     rdi, [rel bad_pipe_text]
+    call    console_write_cstr
+    jmp     .command_done
+
 .unknown:
     lea     rdi, [rel unknown]
     call    console_write_cstr
@@ -210,6 +228,52 @@ kernel_main:
     lea     rdi, [rel bad_boot]
     call    console_write_cstr
     jmp     qemu_shutdown
+
+; Return the command table entry for a NUL-terminated name, or zero.
+shell_command_lookup:
+    sub     rsp, 8
+    mov     rdx, rdi
+    lea     rcx, [rel commands]
+.next:
+    mov     rsi, [rcx]
+    test    rsi, rsi
+    jz      .missing
+    mov     rdi, rdx
+    call    str_eq
+    test    eax, eax
+    jnz     .found
+    add     rcx, 24
+    jmp     .next
+.found:
+    mov     rax, rcx
+    add     rsp, 8
+    ret
+.missing:
+    xor     eax, eax
+    add     rsp, 8
+    ret
+
+; Return the embedded program address and size, or zero for a missing name.
+shell_program_lookup:
+    cmp     byte [rdi], '/'
+    jne     .lookup
+    inc     rdi
+.lookup:
+    sub     rsp, 8
+    call    shell_command_lookup
+    add     rsp, 8
+    test    rax, rax
+    jz      .done
+    test    byte [rax + 16], COMMAND_PROGRAM
+    jz      .missing
+    mov     rax, [rax + 8]
+    mov     rdx, [rax + 8]
+    mov     rax, [rax]
+.done:
+    ret
+.missing:
+    xor     eax, eax
+    ret
 
 command_help:
     lea     rdi, [rel help_text]
@@ -368,6 +432,7 @@ power_error:
     jmp     console_write_cstr
 
 section .rodata
+bad_pipe_text: db "Usage: PROGRAM [ARGS] | PROGRAM [ARGS]", 10, 0
 welcome:           db "Bare Metal OS | x86-64", 10, "Type help for commands.", 10, 0
 prompt:            db CONSOLE_PROMPT, 0
 unknown:           db "Unknown command. Type help.", 10, 0
@@ -414,6 +479,7 @@ help_text:
     help_row "touch PATH", "Create an empty file if it does not exist"
     help_row "mkdir PATH", "Create a FAT32 or ext2 directory"
     help_row "rm PATH",  "Remove a file or an empty directory"
+    help_row "wc",       "Count lines, words and bytes in a file or pipe"
     help_row "uptime",   "Show time since boot"
     help_row "log",      "Show boot milestones"
     help_row "history",  "Show recent console commands"
@@ -465,6 +531,7 @@ cat_name:          db "cat", 0
 crc32_name:        db "crc32", 0
 crc32range_name:   db "crc32range", 0
 echo_name:         db "echo", 0
+wc_name:           db "wc", 0
 rm_name:           db "rm", 0
 cp_name:           db "cp", 0
 mv_name:           db "mv", 0
@@ -487,10 +554,16 @@ kill_name:         db "kill", 0
 quit_name:         db "quit", 0
 exit_name:         db "exit", 0
 
+wc_image:
+    incbin "wc"
+wc_image_end:
+
 align 8
+wc_program: dq wc_image, wc_image_end - wc_image
+
 commands:
-    ; Name, handler, flags. Only handlers independent of VFS and block state
-    ; may execute while a file request is suspended.
+    ; Name, handler or program descriptor, flags. Only handlers independent
+    ; of VFS and block state may execute while a file request is suspended.
     dq help_name, command_help, COMMAND_DURING_IO
     dq info_name, command_info, COMMAND_DURING_IO
     dq cpu_name, command_cpu, 1
@@ -510,6 +583,7 @@ commands:
     dq crc32_name, command_crc32, 1
     dq crc32range_name, command_crc32range, 1
     dq echo_name, command_echo, 1
+    dq wc_name, wc_program, COMMAND_PROGRAM
     dq cp_name, command_cp, 1
     dq mv_name, command_mv, 1
     dq ln_name, command_ln, 1

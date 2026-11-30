@@ -31,6 +31,7 @@ struc job
     .output_len: resd 1
     .frame_shape: resd 1
     .foreground: resb 1
+    .pipeline:   resb 1
     .name:      resb LINE_BUF_SIZE
     .cwd:       resb LINE_BUF_SIZE
     .file_path: resb LINE_BUF_SIZE
@@ -42,7 +43,7 @@ endstruc
 extern scheduler_runtime_init, scheduler_runtime_step, scheduler_runtime_active
 extern scheduler_bsp_idle, scheduler_bsp_idle_no_io
 extern scheduler_bsp_service
-extern scheduler_submit, scheduler_cancel_process, scheduler_init_frame
+extern scheduler_submit, scheduler_submit_pair, scheduler_cancel_process, scheduler_cancel_pair, scheduler_init_frame
 extern scheduler_service_io, scheduler_io_pending
 extern timer_ns
 extern scheduler_refill_output_locked
@@ -57,7 +58,7 @@ extern console_write, console_write_cstr, write_u64, console_putc
 extern console_cancel_begin, console_cancel_check, console_present_text, interrupted_line
 extern console_cancel_suspend, console_cancel_restore
 extern acpi_power_poll, ip_checkpoint_at, net_irq_rearm, ip_checkpoint_interval
-global jobs_launch, jobs_checkpoint, jobs_syscall, jobs_roots, jobs_roots_end
+global jobs_launch, jobs_launch_pipe, job_buffer, jobs_checkpoint, jobs_syscall, jobs_roots, jobs_roots_end
 global command_jobs, command_fg, command_kill
 global jobs_file_request, jobs_write_locked, jobs_invalidate_file
 global jobs_invalidate_dir
@@ -68,8 +69,115 @@ global jobs_cancelled_copybacks
 
 section .text
 
-; rdi = image bytes, rsi = size, edx = argc, rcx = path, r8d = background.
+; rdi = image, rsi = size, edx = argc, rcx = name, r8d = background, r9 = argv.
 jobs_launch:
+    push    rbx
+    push    r12
+    sub     rsp, 8
+    mov     r12d, r8d
+    call    prepare_job
+    test    rax, rax
+    jz      .done
+    mov     rbx, rax
+    call    jobs_start_scheduler
+    mov     rdi, rbx
+    call    assign_job_id
+    mov     rdi, [rbx + job.process + sched_process.threads]
+    call    scheduler_submit
+    test    r12d, r12d
+    jz      .foreground
+    lea     rdi, [rel started_text]
+    call    console_write_cstr
+    mov     rdi, rbx
+    call    show_job
+    jmp     .done
+.foreground:
+    mov     rdi, rbx
+    xor     esi, esi
+    call    foreground_job
+.done:
+    add     rsp, 8
+    pop     r12
+    pop     rbx
+    ret
+
+; rdi/rsi = left/right launch descriptors (image, size, argc, argv).
+jobs_launch_pipe:
+    push    rbx
+    push    r12
+    push    r13
+    mov     rbx, rsi
+    call    prepare_pipe_stage
+    test    rax, rax
+    jz      .done
+    mov     r13, rax                   ; Producer.
+    mov     rdi, rbx
+    call    prepare_pipe_stage
+    test    rax, rax
+    jz      .release_producer
+    mov     r12, rax                   ; Consumer.
+    call    page_alloc
+    test    rax, rax
+    jz      .out_of_memory
+    lea     rbx, [rel foreground_pipe]
+    mov     [rbx + sched_pipe.data], rax
+    mov     [rbx + sched_pipe.reader], r12
+    mov     [rbx + sched_pipe.writer], r13
+    mov     [r12 + job.process + sched_process.pipe], rbx
+    mov     [r13 + job.process + sched_process.pipe], rbx
+    mov     byte [r13 + job.process + sched_process.pipe_writer], 1
+    mov     byte [r12 + job.pipeline], 1
+    mov     byte [r13 + job.pipeline], 1
+    mov     byte [r12 + job.foreground], 1
+    call    jobs_start_scheduler
+    mov     rdi, r13
+    call    assign_job_id
+    mov     rdi, r12
+    call    assign_job_id
+    mov     rdi, [r13 + job.process + sched_process.threads]
+    mov     rsi, [r12 + job.process + sched_process.threads]
+    call    scheduler_submit_pair
+    mov     rdi, r12
+    mov     rsi, r13
+    call    foreground_job
+    jmp     .done
+.out_of_memory:
+    lea     rdi, [rel oom_text]
+    call    console_write_cstr
+    mov     rdi, r12
+    call    discard_prepared_job
+.release_producer:
+    mov     rdi, r13
+    call    discard_prepared_job
+.done:
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+
+prepare_pipe_stage:
+    mov     r9, [rdi + 24]
+    mov     rcx, [r9]
+    mov     edx, [rdi + 16]
+    mov     rsi, [rdi + 8]
+    mov     rdi, [rdi]
+    jmp     prepare_job
+
+assign_job_id:
+    inc     qword [rel next_job]
+    mov     rax, [rel next_job]
+    mov     [rdi + job.id], rax
+    ret
+
+jobs_start_scheduler:
+    lea     rdi, [rel job_threads]
+    mov     esi, JOB_LIMIT * SCHED_JOB_THREADS
+    lea     rdx, [rel jobs_service]
+    jmp     scheduler_runtime_init
+
+; Prepare and reserve a job without making its main thread runnable.
+; rdi = image, rsi = size, edx = argc, rcx = name, r9 = argv.
+prepare_job:
     push    rbx
     push    r12
     push    r13
@@ -84,7 +192,7 @@ jobs_launch:
     mov     r13d, esi
     mov     [rsp], rdx
     mov     [rsp + 8], rcx
-    mov     [rsp + 16], r8d
+    mov     [rsp + 16], r9
     call    user_cpu_prepare
     test    eax, eax
     jz      .nx
@@ -108,6 +216,8 @@ jobs_launch:
 .find:
     cmp     qword [rbx + job.id], 0
     je      .slot
+    cmp     qword [rbx + job.id], -1
+    je      .advance
     cmp     dword [rbx + job.process + sched_process.live], 0
     jne     .advance
     cmp     dword [rbx + job.process + sched_process.io_refs], 0
@@ -234,6 +344,8 @@ jobs_launch:
 
     mov     r12, [rbx + job.process + sched_process.threads]
     mov     rdi, [r12 + sched_thread.user_page]
+    mov     rsi, [rsp + 16]
+    mov     edx, [rsp]
     call    user_stack_args
     mov     rdi, r12
     mov     rsi, USER_IMAGE_BASE
@@ -246,26 +358,9 @@ jobs_launch:
     mov     qword [r12 + sched_thread.id], 1
     mov     qword [rbx + job.process + sched_process.next_tid], 1
 
-    inc     qword [rel next_job]
-    mov     rax, [rel next_job]
-    mov     [rbx + job.id], rax
-    lea     rdi, [rel job_threads]
-    mov     esi, JOB_LIMIT * SCHED_JOB_THREADS
-    lea     rdx, [rel jobs_service]
-    call    scheduler_runtime_init
-    mov     rdi, r12
-    call    scheduler_submit
-    cmp     dword [rsp + 16], 0
-    je      .foreground
-    lea     rdi, [rel started_text]
-    call    console_write_cstr
-    mov     rdi, rbx
-    call    show_job
-    jmp     .done
-.foreground:
-    mov     rdi, rbx
-    call    foreground_job
-    jmp     .done
+mov     qword [rbx + job.id], -1
+mov     rax, rbx
+jmp     .done
 .release:
     mov     rdi, rbx
     call    release_job_pages
@@ -281,6 +376,7 @@ jobs_launch:
     lea     rdi, [rel busy_text]
 .error:
     call    console_write_cstr
+    xor     eax, eax
 .done:
     add     rsp, 32
     pop     r15
@@ -289,6 +385,10 @@ jobs_launch:
     pop     r12
     pop     rbx
     ret
+
+discard_prepared_job:
+    mov     qword [rdi + job.id], 0
+    jmp     release_job_pages
 
 ; Only the BSP frees pages, after the scheduler has dropped all CPU references.
 release_job_pages:
@@ -385,6 +485,8 @@ jobs_reap:
     lea     r12, [rel jobs]
     mov     r13d, JOB_LIMIT
 .next:
+    cmp     qword [r12 + job.id], -1
+    je      .advance
     cmp     dword [r12 + job.process + sched_process.io_refs], 0
     jne     .advance
     cmp     qword [r12 + job.process + sched_process.open_owner], SCHED_OPEN_ABANDONED
@@ -392,6 +494,8 @@ jobs_reap:
     mov     rdi, r12
     call    jobs_clear_file
 .pages:
+    cmp     byte [r12 + job.pipeline], 0
+    jne     .advance
     cmp     qword [r12 + job.pages], 0
     je      .advance
     cmp     dword [r12 + job.process + sched_process.live], 0
@@ -570,11 +674,18 @@ command_fg:
     test    rax, rax
     jz      missing_job
     mov     rdi, rax
+    xor     esi, esi
+
+; rdi = console owner, rsi = pipeline producer or zero.
 foreground_job:
     push    rbx
     push    r12
+    push    r13
+    push    r14
     sub     rsp, 8
     mov     rbx, rdi
+    mov     r13, rsi
+    xor     r14d, r14d                 ; Group cancellation requested.
     xor     r12d, r12d                 ; Shape of the currently displayed frame.
     call    scheduler_lock
     mov     byte [rbx + job.foreground], 1
@@ -585,23 +696,101 @@ foreground_job:
 .wait:
     call    jobs_checkpoint
     call    flush_foreground
-    cmp     dword [rbx + job.process + sched_process.live], 0
-    je      .finished
+    mov     eax, [rbx + job.process + sched_process.live]
+    test    r13, r13
+    jz      .check_live
+    or      eax, [r13 + job.process + sched_process.live]
+    or      eax, [rbx + job.process + sched_process.io_refs]
+    or      eax, [r13 + job.process + sched_process.io_refs]
+.check_live:
+    test    eax, eax
+    jz      .finished
+    test    r14d, r14d
+    jnz     .idle
     call    acpi_power_poll
     test    eax, eax
-    jnz     .suspend
+    jz      .check_cancel
+    test    r13, r13
+    jz      .suspend
+    jmp     .cancel
+.check_cancel:
     call    console_cancel_check
     test    rax, rax
     jnz     .cancel
+.idle:
     call    scheduler_bsp_idle
     jmp     .wait
 .cancel:
     mov     rdi, rbx
+    test    r13, r13
+    jz      .cancel_single
+    mov     r14d, 1
+    mov     rsi, r13
+    call    scheduler_cancel_pair
+    jmp     .wait
+.cancel_single:
+    mov     r14d, 1
     call    scheduler_cancel_process
     jmp     .wait
 .finished:
     call    flush_foreground
-    mov     rax, [rbx + job.process + sched_process.threads]
+    test    r13, r13
+    jz      .report_consumer
+    test    r14d, r14d
+    jnz     .interrupted
+    mov     rax, [r13 + job.process + sched_process.threads]
+    cmp     qword [rax + sched_thread.status], 0
+    jne     .producer_error
+    cmp     byte [rax + sched_thread.exit_reason], 0
+    je      .report_consumer
+.producer_error:
+    lea     rdi, [rel producer_text]
+    call    console_write_cstr
+    mov     rdi, r13
+    call    report_job_result
+.report_consumer:
+    mov     rdi, rbx
+    call    report_job_result
+    jmp     .retire
+.interrupted:
+    lea     rdi, [rel interrupted_line]
+    call    console_write_cstr
+.retire:
+    test    r13, r13
+    jz      .reap_single
+    mov     rdi, rbx
+    call    release_pipe_job
+    mov     rdi, r13
+    call    release_pipe_job
+    lea     rdi, [rel foreground_pipe]
+    mov     r13, [rdi + sched_pipe.data]
+    xor     eax, eax
+    mov     ecx, sched_pipe_size / 8
+    rep     stosq
+    mov     rdi, r13
+    call    page_free
+    jmp     .suspend
+.reap_single:
+    call    jobs_reap
+    mov     qword [rbx + job.id], 0
+.suspend:
+    call    scheduler_lock
+    mov     byte [rbx + job.foreground], 0
+    call    scheduler_unlock
+    add     rsp, 8
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+
+release_pipe_job:
+    mov     qword [rdi + job.process + sched_process.pipe], 0
+    mov     byte [rdi + job.pipeline], 0
+    jmp     discard_prepared_job
+
+report_job_result:
+    mov     rax, [rdi + job.process + sched_process.threads]
     mov     rdx, [rax + sched_thread.status]
     cmp     byte [rax + sched_thread.exit_reason], SCHED_EXIT_CANCEL
     je      .interrupted
@@ -614,34 +803,19 @@ foreground_job:
     and     edx, 255
 .report:
     push    rdx
-    sub     rsp, 8
     call    console_write_cstr
-    add     rsp, 8
     pop     rdi
+    sub     rsp, 8
     call    write_u64
+    add     rsp, 8
     mov     edi, 10
-    call    console_putc
-    jmp     .retire
+    jmp     console_putc
 .bad_stack:
     lea     rdi, [rel stack_text]
-    call    console_write_cstr
-    jmp     .retire
+    jmp     console_write_cstr
 .interrupted:
     lea     rdi, [rel interrupted_line]
-    call    console_write_cstr
-.retire:
-    call    jobs_reap
-    mov     qword [rbx + job.id], 0
-.suspend:
-    call    scheduler_lock
-    mov     byte [rbx + job.foreground], 0
-    call    scheduler_unlock
-    jmp     .done
-.done:
-    add     rsp, 8
-    pop     r12
-    pop     rbx
-    ret
+    jmp     console_write_cstr
 
 ; Copy bounded output before dropping the queue lock for BSP console I/O.
 flush_foreground:
@@ -1102,6 +1276,7 @@ job_buffer:
     ret
 
 section .rodata
+producer_text: db "Pipe producer: ", 0
 started_text: db "Started job ", 0
 running_text: db "Running job ", 0
 done_text:    db "Done job ", 0
@@ -1116,6 +1291,8 @@ nx_text:      db "Running jobs requires NX support.", 10, 0
 busy_text:    db "All job slots are in use.", 10, 0
 
 section .bss
+alignb 8
+foreground_pipe: resb sched_pipe_size
 alignb PAGE_SIZE
 jobs_roots:    resb JOB_LIMIT * JOB_ROOT_BYTES
 jobs_roots_end:

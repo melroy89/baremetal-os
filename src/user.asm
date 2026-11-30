@@ -27,6 +27,7 @@ default rel
 extern pml4_table, bsp_tss
 extern page_alloc, page_free
 extern shell_word, vfs_program_lookup, ramfs_not_found
+extern shell_program_lookup
 extern user_file_open_at, user_file_read, user_file_close
 extern console_write_interruptible, console_write_cstr, console_putc, write_u64
 extern console_cancel_begin, console_cancel_check, interrupted_text, interrupted_line
@@ -34,32 +35,134 @@ extern acpi_power_poll
 extern ip_user_timer, ip_service, net_irq_rearm
 extern ip_checkpoint, timer_ns, console_present_text
 extern gdt64_ptr, ap_started, bsp_apic_id, g_smp_apic_base, apic_send_ipi
-extern jobs_launch, jobs_roots, jobs_roots_end, scheduler_spurious_irq
+extern jobs_launch, jobs_launch_pipe, jobs_roots, jobs_roots_end, scheduler_spurious_irq
 extern scheduler_ap_enabled, scheduler_runtime_active
 
 section .text
 global launch_program_path, user_syscall, user_fault, user_timer_irq
 global user_cpu_prepare, user_address_space_init
-global user_stack_args
+global user_stack_args, split_pipeline, launch_pipeline
 
-; A literal path wins over argument syntax, including a filename with spaces.
-launch_program_path:
+; rdi = trimmed command. Return right stage or zero, CF on invalid pipeline.
+; Leave lines without a pipe untouched for standalone path lookup.
+split_pipeline:
+    mov     rsi, rdi
+    xor     eax, eax
+    xor     edx, edx                   ; Inside quotes.
+    mov     r9d, 1                     ; Start of a shell word.
+.scan:
+    mov     r8b, [rsi]
+    test    r8b, r8b
+    jz      .end
+    test    edx, edx
+    jnz     .quoted
+    cmp     r8b, ' '
+    je      .separator
+    cmp     r8b, '"'
+    jne     .operator
+    test    r9d, r9d
+    jz      .operator
+    mov     edx, 1
+    jmp     .word
+.quoted:
+    cmp     r8b, '"'
+    je      .close_quote
+    cmp     r8b, 92
+    jne     .advance
+    cmp     byte [rsi + 1], '"'
+    je      .escaped
+    cmp     byte [rsi + 1], 92
+    jne     .advance
+.escaped:
+    inc     rsi
+    jmp     .advance
+.close_quote:
+    xor     edx, edx
+    jmp     .advance
+.operator:
+    cmp     r8b, '|'
+    jne     .word
+    test    rax, rax
+    jnz     .bad
+    mov     rax, rsi
+.separator:
+    mov     r9d, 1
+    jmp     .advance
+.word:
+    xor     r9d, r9d
+.advance:
+    inc     rsi
+    jmp     .scan
+.end:
+    test    rax, rax
+    jz      .ok
+    test    edx, edx
+    jnz     .bad
+    lea     rsi, [rax + 1]
+    mov     rdx, rax
+.trim_left:
+    cmp     rdx, rdi
+    je      .bad
+    cmp     byte [rdx - 1], ' '
+    jne     .trim_right
+    dec     rdx
+    jmp     .trim_left
+.trim_right:
+    cmp     byte [rsi], ' '
+    jne     .right
+    inc     rsi
+    jmp     .trim_right
+.right:
+    cmp     byte [rsi], 0
+    je      .bad
+    mov     byte [rdx], 0
+    mov     rax, rsi
+.ok:
+    clc
+    ret
+.bad:
+    stc
+    ret
+
+; rdi = input, rsi = argv storage, edx = allow standalone background syntax.
+; Return image/size in rax/rdx, argc in ecx, background in r8d.
+; A failed resolution returns zero in rax and an optional diagnostic in rdx.
+resolve_program:
     push    rbx
     push    r12
     push    r13
     push    r14
-    sub     rsp, 8
-    xor     r14d, r14d
+    push    r15
     mov     r12, rdi
-    lea     r13, [rel program_argv]
+    mov     r13, rsi
+    mov     r15d, edx
+    xor     r14d, r14d
     cmp     byte [r12], '"'
     je      .parse
+    ; A registered command owns its name even if a RAM file has that name.
+    mov     rbx, r12
+.command_name:
+    mov     r14b, [rbx]
+    test    r14b, r14b
+    jz      .check_command
+    cmp     r14b, ' '
+    je      .check_command
+    inc     rbx
+    jmp     .command_name
+.check_command:
+    mov     byte [rbx], 0
+    call    shell_program_lookup
+    mov     [rbx], r14b
+    xor     r14d, r14d
+    test    rax, rax
+    jnz     .parse
+    mov     rdi, r12
     call    vfs_program_lookup
     test    rax, rax
     jz      .parse
     mov     [r13], r12
     mov     ebx, 1
-    jmp     .run
+    jmp     .ready
 .parse:
     xor     ebx, ebx
     mov     rdi, r12
@@ -67,6 +170,8 @@ launch_program_path:
     cmp     word [rdi], '&'
     jne     .word
     test    ebx, ebx
+    jz      .bad_args
+    test    r15d, r15d
     jz      .bad_args
     mov     r14d, 1
     jmp     .path
@@ -82,6 +187,10 @@ launch_program_path:
     jne     .next_arg
 .path:
     mov     rdi, [r13]
+    call    shell_program_lookup
+    test    rax, rax
+    jnz     .ready
+    mov     rdi, [r13]
     cmp     byte [rdi], '/'
     je      .lookup
     cmp     word [rdi], './'
@@ -93,19 +202,40 @@ launch_program_path:
 .lookup:
     call    vfs_program_lookup
     test    rax, rax
-    jz      .error
-.run:
-    mov     dword [rel program_argc], ebx
+    jz      .done
+.ready:
     mov     qword [r13 + rbx * 8], 0
+    mov     ecx, ebx
+    mov     r8d, r14d
+    jmp     .done
+.bad_args:
+    xor     eax, eax
+    lea     rdx, [rel args_text]
+.done:
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+
+launch_program_path:
+    sub     rsp, 8
+    lea     rsi, [rel program_argv]
+    mov     edx, 1
+    call    resolve_program
+    test    rax, rax
+    jz      .error
+    mov     [rel program_argc], ecx
     mov     rdi, rax
     mov     rsi, rdx
-    test    r14d, r14d
+    test    r8d, r8d
     jnz     .scheduled
     cmp     byte [rel scheduler_runtime_active], 0
     jne     .scheduled
     cmp     rsi, 10
     jb      .legacy
-    cmp     word [rdi], 0x08eb        ; JMP short over the eight-byte marker.
+    cmp     word [rdi], 0x08eb
     jne     .legacy
     mov     rax, USER_SCHED_MARKER
     cmp     [rdi + 2], rax
@@ -114,28 +244,59 @@ launch_program_path:
     call    user_run
     jmp     .done
 .scheduled:
-    mov     edx, ebx
-    mov     rcx, [r13]
-    mov     r8d, r14d
+    mov     edx, ecx
+    lea     r9, [rel program_argv]
+    mov     rcx, [r9]
     call    jobs_launch
     jmp     .done
-.bad_args:
-    lea     rdx, [rel args_text]
 .error:
-    test    rdx, rdx
-    jz      .missing
-    mov     rdi, rdx
-    call    console_write_cstr
-    jmp     .done
-.missing:
-    call    ramfs_not_found
+    call    program_error
 .done:
     add     rsp, 8
-    pop     r14
-    pop     r13
-    pop     r12
+    ret
+
+; rdi/rsi = stage strings. Each descriptor contains image, size, argc, argv.
+launch_pipeline:
+    push    rbx
+    sub     rsp, 64
+    mov     rbx, rsi
+    lea     rsi, [rel program_argv]
+    xor     edx, edx
+    call    resolve_program
+    test    rax, rax
+    jz      .error
+    mov     [rsp], rax
+    mov     [rsp + 8], rdx
+    mov     [rsp + 16], rcx
+    lea     rax, [rel program_argv]
+    mov     [rsp + 24], rax
+    mov     rdi, rbx
+    lea     rsi, [rel pipe_argv]
+    xor     edx, edx
+    call    resolve_program
+    test    rax, rax
+    jz      .error
+    mov     [rsp + 32], rax
+    mov     [rsp + 40], rdx
+    mov     [rsp + 48], rcx
+    lea     rax, [rel pipe_argv]
+    mov     [rsp + 56], rax
+    mov     rdi, rsp
+    lea     rsi, [rsp + 32]
+    call    jobs_launch_pipe
+    jmp     .done
+.error:
+    call    program_error
+.done:
+    add     rsp, 64
     pop     rbx
     ret
+
+program_error:
+    test    rdx, rdx
+    jz      ramfs_not_found
+    mov     rdi, rdx
+    jmp     console_write_cstr
 
 ; rdi = image bytes, rsi = image size.
 user_run:
@@ -186,6 +347,8 @@ user_run:
     mov     edi, 1
     call    ip_user_timer
     mov     rdi, r15
+    lea     rsi, [rel program_argv]
+    mov     edx, [rel program_argc]
     call    user_stack_args
     mov     rcx, rax
     mov     edx, [rel program_argc]
@@ -282,39 +445,40 @@ user_cpu_prepare:
     pop     rbx
     ret
 
-; Copy argument strings downward, then place argv on the aligned stack below
-; them. Convert each address to the user mapping before copying the vector.
+; rdi = physical stack, rsi = argv, edx = argc. Copy the strings
+; downward and write their user addresses directly to the new stack.
 user_stack_args:
     mov     r11, USER_STACK_BASE
-    sub     r11, rdi                    ; User virtual address minus physical address.
+    sub     r11, rdi
     lea     r9, [rdi + PAGE_SIZE]
-    lea     r10, [rel program_argv]
-    mov     r8d, [rel program_argc]
-    xor     eax, eax
+    lea     r8, [rsi + rdx * 8]
+    mov     r10, rsp
+    push    qword 0                    ; argv terminator.
 .string:
-    dec     r8d
-    mov     rsi, [r10 + r8 * 8]
+    sub     r8, 8
+    mov     rsi, [r8]
     mov     rdi, rsi
     mov     ecx, LINE_BUF_SIZE
+    xor     eax, eax
     repne   scasb
+    sub     rdi, rsi
     mov     rcx, rdi
-    sub     rcx, rsi
     sub     r9, rcx
     mov     rdi, r9
     rep     movsb
-    lea     rdx, [r9 + r11]
-    mov     [r10 + r8 * 8], rdx
-    test    r8d, r8d
+    lea     rax, [r9 + r11]
+    push    rax
+    dec     edx
     jnz     .string
-    mov     ecx, [rel program_argc]
-    inc     ecx                         ; Include the null argv terminator.
-    mov     rdx, rcx
-    shl     rdx, 3
-    sub     r9, rdx
+    mov     rsi, rsp
+    mov     rcx, r10
+    sub     rcx, rsi
+    sub     r9, rcx
     and     r9, -16
     mov     rdi, r9
-    mov     rsi, r10
+    shr     rcx, 3
     rep     movsq
+    mov     rsp, r10
     lea     rax, [r9 + r11]
     ret
 
@@ -495,6 +659,8 @@ user_syscall:
     je      .read
     cmp     rax, USER_SYS_CLOSE
     je      .close
+    cmp     rax, USER_SYS_READ_STDIN
+    je      .stdin_unconnected
     cmp     rax, USER_SYS_WRITE
     jne     .invalid
     test    rsi, rsi
@@ -511,6 +677,10 @@ user_syscall:
     jnz     user_cancel
     mov     rax, [rsp]
     jmp     .restore
+.stdin_unconnected:
+    test    rsi, rsi
+    jz      .return_zero
+    jmp     .invalid
 .workers_init:
     call    user_workers_init
     jmp     .restore
@@ -774,6 +944,7 @@ program_image_size: resd 1
 program_frame_shape: resd 1
 program_frame_deadline: resq 1
 program_argv:     resq USER_ARG_MAX + 1
+pipe_argv:        resq USER_ARG_MAX + 1
 program_argc:     resd 1
 user_path:        resb LINE_BUF_SIZE
 user_read_buffer: resb USER_READ_MAX
