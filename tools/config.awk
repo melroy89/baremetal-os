@@ -24,7 +24,7 @@ BEGIN {
     option("E1000", "Drivers", "Intel e1000", "y",
            "Include the Intel 82540EM Ethernet driver used by QEMU's e1000 adapter.")
     option("BUILD_ISO", "Boot & image", "Build an ISO alongside the ELF", "n",
-           "Also create a bootable GRUB ISO when running make.")
+           "Create a bootable ISO you can attach to a VM as a virtual CD.")
     option("APP_HELLO", "Boot & image", "Bundle hello", "n",
            "Include /ram/hello in the ISO. Also applies when running make os-iso directly.")
     option("APP_HEXDUMP", "Boot & image", "Bundle hexdump", "n",

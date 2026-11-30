@@ -11,8 +11,8 @@ use crossterm::event::{
 use crossterm::execute;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Position, Rect};
-use ratatui::style::{Color, Modifier, Style};
-use ratatui::text::Span;
+use ratatui::style::{Color, Modifier, Style, Stylize};
+use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, List, ListItem, ListState, Paragraph, Wrap};
 
 const RESOLVER: &str = include_str!("../../config.awk");
@@ -128,6 +128,7 @@ enum Screen {
     Search,
     Presets,
     Review,
+    Reset,
     Discard,
 }
 
@@ -153,6 +154,7 @@ struct App {
     preset: usize,
     screen: Screen,
     error: String,
+    status: String,
     saved: bool,
 }
 
@@ -177,6 +179,7 @@ impl App {
             preset: 0,
             screen: Screen::Settings,
             error: String::new(),
+            status: String::new(),
             saved: false,
         })
     }
@@ -236,6 +239,21 @@ impl App {
         }
     }
 
+    fn save_draft(&mut self) -> bool {
+        let text = config_text(&self.settings);
+        match save(&self.path, &text) {
+            Ok(()) => {
+                self.original = text;
+                self.status = format!("Saved {}", self.path.display());
+                true
+            }
+            Err(error) => {
+                self.error = format!("Could not save {}: {error}", self.path.display());
+                false
+            }
+        }
+    }
+
     fn quit(&mut self) -> bool {
         let dirty = config_text(&self.settings) != self.original;
         if dirty {
@@ -253,6 +271,7 @@ impl App {
             return false;
         };
         self.error.clear();
+        self.status.clear();
         match *click {
             Click::Category(category) => {
                 self.screen = Screen::Settings;
@@ -279,8 +298,18 @@ impl App {
     fn key(&mut self, key: KeyEvent) -> bool {
         let quit = key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL);
         self.error.clear();
+        self.status.clear();
         if quit {
             return self.quit();
+        }
+        if key.code == KeyCode::F(10)
+            && matches!(
+                self.screen,
+                Screen::Settings | Screen::Search | Screen::Review
+            )
+        {
+            self.save_draft();
+            return false;
         }
         match self.screen {
             Screen::Search => match key.code {
@@ -329,7 +358,15 @@ impl App {
                 KeyCode::F(2) => self.screen = Screen::Review,
                 KeyCode::F(3) => self.screen = Screen::Presets,
                 KeyCode::F(4) => {
-                    self.set_config("");
+                    if self
+                        .settings
+                        .iter()
+                        .any(|setting| setting.requested != setting.default)
+                    {
+                        self.screen = Screen::Reset;
+                    } else {
+                        self.status = "Settings already match the defaults.".into();
+                    }
                 }
                 KeyCode::Char('q') => return self.quit(),
                 KeyCode::Esc if !self.query.is_empty() => {
@@ -351,20 +388,25 @@ impl App {
                 _ => {}
             },
             Screen::Review => match key.code {
-                KeyCode::Enter => match save(&self.path, &config_text(&self.settings)) {
-                    Ok(()) => {
-                        self.saved = true;
-                        return true;
+                KeyCode::Enter => {
+                    self.saved = self.save_draft();
+                    return self.saved;
+                }
+                KeyCode::Esc => self.screen = Screen::Settings,
+                _ => {}
+            },
+            Screen::Reset => match key.code {
+                KeyCode::Enter => {
+                    if self.set_config("") {
+                        self.screen = Screen::Settings;
+                        self.status = "Defaults restored.".into();
                     }
-                    Err(error) => {
-                        self.error = format!("Could not save {}: {error}", self.path.display())
-                    }
-                },
+                }
                 KeyCode::Esc => self.screen = Screen::Settings,
                 _ => {}
             },
             Screen::Discard => match key.code {
-                KeyCode::Char('d') => return true,
+                KeyCode::Enter | KeyCode::Char('d') => return true,
                 KeyCode::Esc => self.screen = Screen::Settings,
                 _ => {}
             },
@@ -385,10 +427,15 @@ fn flag(value: bool) -> &'static str {
     if value { "On" } else { "Off" }
 }
 
-fn panel(title: &str) -> Block<'_> {
+fn panel(title: &str, focused: bool) -> Block<'_> {
     Block::bordered()
         .title(title)
-        .title_style(Style::default().fg(Color::Cyan).bold())
+        .border_style(Style::default().fg(if focused {
+            Color::Cyan
+        } else {
+            Color::DarkGray
+        }))
+        .title_style(Style::default().fg(Color::Reset).bold())
 }
 
 fn highlight() -> Style {
@@ -413,56 +460,60 @@ fn click_rows(
 fn render_settings(frame: &mut Frame, area: Rect, app: &mut App, targets: &mut ClickTargets) {
     let (category_area, list_area, help_area) = if area.width >= 105 {
         let [categories, settings, help] = Layout::horizontal([
-            Constraint::Length(22),
+            Constraint::Length(24),
             Constraint::Min(35),
-            Constraint::Percentage(32),
+            Constraint::Percentage(34),
         ])
+        .spacing(2)
         .areas(area);
         (categories, settings, help)
     } else {
         let [categories, settings, help] = Layout::vertical([
             Constraint::Length(3),
-            Constraint::Min(5),
+            Constraint::Fill(1),
             Constraint::Length(6),
         ])
         .areas(area);
         (categories, settings, help)
     };
     if area.width >= 105 {
-        let style = if app.category_focus {
-            highlight()
-        } else {
-            Style::default().bold()
-        };
+        let block = panel("Categories", app.category_focus);
+        let inner = block.inner(category_area);
         let mut category_state = ListState::default().with_selected(Some(app.category));
         let categories = List::new(app.categories.iter().map(String::as_str))
-            .block(panel("Categories"))
-            .highlight_style(style)
-            .highlight_symbol("> ");
+            .block(block)
+            .highlight_style(if app.category_focus {
+                highlight()
+            } else {
+                Style::default()
+            })
+            .highlight_symbol(if app.category_focus { "> " } else { "· " });
         frame.render_stateful_widget(categories, category_area, &mut category_state);
         click_rows(
             targets,
-            panel("").inner(category_area),
+            inner,
             category_state.offset(),
             app.categories.len(),
             Click::Category,
         );
     } else {
-        let title = if app.category_focus {
-            "Categories · focused"
-        } else {
-            "Categories"
-        };
-        let block = panel(title);
+        let block = panel("Categories", app.category_focus);
         let inner = block.inner(category_area);
         frame.render_widget(block, category_area);
         let mut x = inner.x;
         for (index, category) in app.categories.iter().enumerate() {
-            let label = Span::raw(if index == app.category {
-                format!("[{category}]")
+            let label = if index == app.category {
+                Span::styled(
+                    format!("[{category}]"),
+                    if app.category_focus {
+                        highlight()
+                    } else {
+                        Style::default()
+                    },
+                )
             } else {
-                category.clone()
-            });
+                Span::raw(category.as_str())
+            };
             let width = (label.width() as u16).min(inner.right().saturating_sub(x));
             if width == 0 {
                 break;
@@ -475,42 +526,52 @@ fn render_settings(frame: &mut Frame, area: Rect, app: &mut App, targets: &mut C
     }
 
     let visible = app.visible();
-    let items = visible.iter().map(|&index| {
-        let setting = &app.settings[index];
-        let value = if setting.unavailable.is_empty() {
-            flag(setting.effective)
-        } else {
-            "Unavailable"
-        };
-        ListItem::new(format!("{value:11} {}", setting.label))
-    });
     let title = if app.query.is_empty() {
         "Settings"
     } else {
         "Search results"
     };
+    let block = panel(title, !app.category_focus);
+    let inner = block.inner(list_area);
+    let items = visible.iter().map(|&index| {
+        let setting = &app.settings[index];
+        let label = Span::raw(setting.label.as_str());
+        let (value, style) = if setting.unavailable.is_empty() {
+            (flag(setting.effective), Style::default())
+        } else {
+            ("Unavailable", Style::default().add_modifier(Modifier::DIM))
+        };
+        let value = Span::styled(value, style);
+        let padding = usize::from(inner.width)
+            .saturating_sub(2 + label.width() + value.width())
+            .max(1);
+        ListItem::new(Line::from(vec![
+            label,
+            Span::raw(" ".repeat(padding)),
+            value,
+        ]))
+    });
     if visible.is_empty() {
         frame.render_widget(
-            Paragraph::new("No settings match your search.").block(panel(title)),
+            Paragraph::new("No settings match your search.").block(block),
             list_area,
         );
     } else {
-        let style = if app.category_focus {
-            Style::default().bold()
-        } else {
-            highlight()
-        };
         frame.render_stateful_widget(
             List::new(items)
-                .block(panel(title))
-                .highlight_style(style)
-                .highlight_symbol("> "),
+                .block(block)
+                .highlight_style(if app.category_focus {
+                    Style::default()
+                } else {
+                    highlight()
+                })
+                .highlight_symbol(if app.category_focus { "· " } else { "> " }),
             list_area,
             &mut app.list,
         );
         click_rows(
             targets,
-            panel("").inner(list_area),
+            inner,
             app.list.offset(),
             visible.len(),
             Click::Setting,
@@ -522,21 +583,24 @@ fn render_settings(frame: &mut Frame, area: Rect, app: &mut App, targets: &mut C
         .and_then(|row| visible.get(row))
         .map(|&index| {
             let setting = &app.settings[index];
-            if setting.unavailable.is_empty() {
-                format!(
-                    "{}\nDefault: {}",
-                    setting.description,
-                    flag(setting.default)
-                )
-            } else {
-                format!("{}\n{}", setting.unavailable, setting.description)
+            let mut lines = vec![Line::from(setting.description.as_str())];
+            if !setting.unavailable.is_empty() {
+                lines.push(Line::from(Span::styled(
+                    setting.unavailable.as_str(),
+                    Style::default().bold(),
+                )));
             }
+            lines.push(Line::from(Span::styled(
+                format!("Default: {}", flag(setting.default)),
+                Style::default().add_modifier(Modifier::DIM),
+            )));
+            lines
         })
         .unwrap_or_default();
     frame.render_widget(
         Paragraph::new(help)
             .wrap(Wrap { trim: true })
-            .block(panel("Details")),
+            .block(panel("Details", false)),
         help_area,
     );
 }
@@ -545,45 +609,64 @@ fn render(frame: &mut Frame, app: &mut App, targets: &mut ClickTargets) {
     targets.clear();
     let area = frame.area();
     if area.width < 58 || area.height < 17 {
-        let message = if app.screen == Screen::Discard {
-            "Unsaved changes. D Discard · Esc Back"
-        } else {
-            "Resize to at least 58×17. Esc to exit."
+        let message = match app.screen {
+            Screen::Reset => "Restore defaults? Enter to confirm · Esc to cancel",
+            Screen::Discard => "Discard unsaved changes and quit? Enter to confirm · Esc to cancel",
+            _ => "Resize to at least 58×17. Esc to exit.",
         };
         frame.render_widget(Paragraph::new(message).wrap(Wrap { trim: true }), area);
         return;
     }
-    let [header, body, footer] = Layout::vertical([
-        Constraint::Length(2),
-        Constraint::Min(1),
-        Constraint::Length(2),
-    ])
-    .areas(area);
+    let width = area.width.min(160);
+    let x = area.x + (area.width - width) / 2;
+    let header = Rect::new(x, area.y, width, 2);
+    let spacing = u16::from(area.height >= 20);
+    // Keep the footer anchored while changing screens, categories, or filters.
+    let body_height = if width >= 105 {
+        (area.height / 3 + 4).clamp(16, 23)
+    } else {
+        17
+    };
+    let body = Rect::new(
+        x,
+        header.bottom() + spacing,
+        width,
+        body_height.min(area.height - header.height - 2 - spacing * 2),
+    );
+    let footer = Rect::new(x, body.bottom() + spacing, width, 2);
     let dirty = if config_text(&app.settings) == app.original {
         ""
     } else {
         "  ·  Unsaved changes"
     };
     frame.render_widget(
-        Paragraph::new(format!(
-            "Bare Metal OS  /  Build configuration{dirty}\n{}",
-            app.path.display()
-        ))
-        .style(Style::default().bold()),
+        Paragraph::new(vec![
+            Line::from(format!("Bare Metal OS  /  Build configuration{dirty}")).bold(),
+            Line::from(app.path.display().to_string()).add_modifier(Modifier::DIM),
+        ]),
         header,
     );
+    let settings_actions = [
+        ("Save", KeyCode::F(10)),
+        ("Review", KeyCode::F(2)),
+        ("Presets", KeyCode::F(3)),
+        ("Reset", KeyCode::F(4)),
+        ("Find", KeyCode::Char('/')),
+        (
+            if app.query.is_empty() {
+                "Quit"
+            } else {
+                "Clear"
+            },
+            KeyCode::Esc,
+        ),
+    ];
     let (hint, actions): (String, &[(&str, KeyCode)]) = match app.screen {
         Screen::Settings => {
             render_settings(frame, body, app, targets);
             (
                 "↑↓ Move   ←→ Switch pane   Space or click to toggle".into(),
-                &[
-                    ("F2 Review", KeyCode::F(2)),
-                    ("F3 Presets", KeyCode::F(3)),
-                    ("F4 Reset", KeyCode::F(4)),
-                    ("/ Find", KeyCode::Char('/')),
-                    ("Esc Back/Quit", KeyCode::Esc),
-                ],
+                &settings_actions,
             )
         }
         Screen::Search => {
@@ -591,28 +674,25 @@ fn render(frame: &mut Frame, app: &mut App, targets: &mut ClickTargets) {
             (
                 format!("Search: {}", app.query),
                 &[
-                    ("Enter Keep filter", KeyCode::Enter),
-                    ("Esc Clear", KeyCode::Esc),
+                    ("Keep filter", KeyCode::Enter),
+                    ("Clear", KeyCode::Esc),
+                    ("Save", KeyCode::F(10)),
                 ],
             )
         }
         Screen::Presets => {
             let mut state = ListState::default().with_selected(Some(app.preset));
+            let block = panel("Presets", true);
+            let inner = block.inner(body);
             let list = List::new(PRESETS.iter().map(|(label, _)| *label))
-                .block(panel("Presets"))
+                .block(block)
                 .highlight_style(highlight())
                 .highlight_symbol("> ");
             frame.render_stateful_widget(list, body, &mut state);
-            click_rows(
-                targets,
-                panel("").inner(body),
-                state.offset(),
-                PRESETS.len(),
-                Click::Preset,
-            );
+            click_rows(targets, inner, state.offset(), PRESETS.len(), Click::Preset);
             (
                 "↑↓ Move or click a preset".into(),
-                &[("Enter Apply", KeyCode::Enter), ("Esc Back", KeyCode::Esc)],
+                &[("Apply", KeyCode::Enter), ("Back", KeyCode::Esc)],
             )
         }
         Screen::Review => {
@@ -660,45 +740,77 @@ fn render(frame: &mut Frame, app: &mut App, targets: &mut ClickTargets) {
             frame.render_widget(
                 Paragraph::new(summary)
                     .wrap(Wrap { trim: true })
-                    .block(panel("Review & save")),
-                body,
-            );
-            (
-                String::new(),
-                &[("Enter Save", KeyCode::Enter), ("Esc Back", KeyCode::Esc)],
-            )
-        }
-        Screen::Discard => {
-            frame.render_widget(
-                Paragraph::new("Discard unsaved changes?").block(panel("Quit")),
+                    .block(panel("Review & save", false)),
                 body,
             );
             (
                 String::new(),
                 &[
-                    ("D Discard", KeyCode::Char('d')),
-                    ("Esc Return to editing", KeyCode::Esc),
+                    ("Save & exit", KeyCode::Enter),
+                    ("Save", KeyCode::F(10)),
+                    ("Back", KeyCode::Esc),
+                ],
+            )
+        }
+        Screen::Reset => {
+            frame.render_widget(
+                Paragraph::new(
+                    "Restore default settings?\nThis replaces the draft. Press F10 to save.",
+                )
+                .wrap(Wrap { trim: true })
+                .block(panel("Reset", false)),
+                body,
+            );
+            (
+                String::new(),
+                &[
+                    ("Restore defaults", KeyCode::Enter),
+                    ("Cancel", KeyCode::Esc),
+                ],
+            )
+        }
+        Screen::Discard => {
+            frame.render_widget(
+                Paragraph::new("Discard unsaved changes and quit?").block(panel("Quit", false)),
+                body,
+            );
+            (
+                String::new(),
+                &[
+                    ("Discard & quit", KeyCode::Enter),
+                    ("Return to editing", KeyCode::Esc),
                 ],
             )
         }
     };
-    let message = if app.error.is_empty() {
-        Paragraph::new(hint).wrap(Wrap { trim: true })
-    } else {
+    let message = if !app.error.is_empty() {
         Paragraph::new(app.error.as_str()).style(Style::default().fg(Color::Red))
+    } else if !app.status.is_empty() {
+        Paragraph::new(app.status.as_str())
+    } else {
+        Paragraph::new(hint).wrap(Wrap { trim: true })
     };
     frame.render_widget(message, Rect::new(footer.x, footer.y, footer.width, 1));
     let mut x = footer.x;
-    for &(label, code) in actions {
-        let label = Span::styled(label, Style::default().fg(Color::Cyan));
-        let width = label.width() as u16;
+    for (index, &(label, code)) in actions.iter().enumerate() {
+        let style = if index == 0 {
+            Style::default().fg(Color::Cyan).bold()
+        } else {
+            Style::default()
+        };
+        let action = Line::from(vec![
+            Span::styled(code.to_string(), highlight()),
+            Span::raw(" "),
+            Span::styled(label, style),
+        ]);
+        let width = action.width() as u16;
         if width > footer.right().saturating_sub(x) {
             break;
         }
         let area = Rect::new(x, footer.y + 1, width, 1);
-        frame.render_widget(Paragraph::new(label), area);
+        frame.render_widget(Paragraph::new(action), area);
         targets.push((area, Click::Key(code)));
-        x += width + 3;
+        x += width + if footer.width < 64 { 1 } else { 3 };
     }
 }
 
@@ -771,7 +883,7 @@ mod tests {
     #[test]
     fn clicks_follow_rendered_categories_and_setting_rows() {
         for (width, height, driver_tab, e1000_row) in
-            [(80, 24, (17, 3), (5, 7)), (120, 32, (4, 4), (25, 4))]
+            [(80, 24, (17, 4), (5, 8)), (120, 32, (4, 5), (29, 5))]
         {
             let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
             let mut targets = ClickTargets::new();
@@ -810,6 +922,157 @@ mod tests {
             .draw(|frame| render(frame, app, &mut ClickTargets::new()))
             .unwrap();
         terminal.backend().to_string()
+    }
+
+    #[test]
+    fn wide_layout_has_room_for_settings_and_keeps_actions_nearby() {
+        let mut app = App::new(".config".into(), "").unwrap();
+        app.category = 2;
+        let mut terminal = Terminal::new(TestBackend::new(200, 50)).unwrap();
+        let mut targets = ClickTargets::new();
+        terminal
+            .draw(|frame| render(frame, &mut app, &mut targets))
+            .unwrap();
+
+        let display = terminal.backend().to_string();
+        let iso_row = display
+            .lines()
+            .find(|line| line.contains("Build an ISO alongside the ELF"))
+            .unwrap();
+        assert!(iso_row.find("ELF").unwrap() < iso_row.find("Off").unwrap());
+        assert!(display.contains("virtual CD."));
+        let save = targets
+            .iter()
+            .find(|(_, click)| matches!(click, Click::Key(KeyCode::F(10))))
+            .unwrap()
+            .0;
+        assert_eq!((save.x, save.y), (20, 25));
+        let buffer = terminal.backend().buffer();
+        let shortcut = buffer.cell((save.x, save.y)).unwrap();
+        let label = buffer.cell((save.right() - 4, save.y)).unwrap();
+        assert_eq!((shortcut.symbol(), label.symbol()), ("F", "S"));
+        assert!(shortcut.modifier.contains(Modifier::REVERSED));
+        assert!(!label.modifier.contains(Modifier::REVERSED));
+    }
+
+    #[test]
+    fn every_screen_renders_clickable_key_badges_and_action_labels() {
+        use KeyCode::{Char, Enter, Esc, F};
+        type FooterCase = (Screen, &'static str, &'static [(&'static str, KeyCode)]);
+        let cases: &[FooterCase] = &[
+            (
+                Screen::Settings,
+                "",
+                &[
+                    ("Save", F(10)),
+                    ("Review", F(2)),
+                    ("Presets", F(3)),
+                    ("Reset", F(4)),
+                    ("Find", Char('/')),
+                    ("Quit", Esc),
+                ],
+            ),
+            (
+                Screen::Settings,
+                "dhcp",
+                &[
+                    ("Save", F(10)),
+                    ("Review", F(2)),
+                    ("Presets", F(3)),
+                    ("Reset", F(4)),
+                    ("Find", Char('/')),
+                    ("Clear", Esc),
+                ],
+            ),
+            (
+                Screen::Search,
+                "dhcp",
+                &[("Keep filter", Enter), ("Clear", Esc), ("Save", F(10))],
+            ),
+            (Screen::Presets, "", &[("Apply", Enter), ("Back", Esc)]),
+            (
+                Screen::Review,
+                "",
+                &[("Save & exit", Enter), ("Save", F(10)), ("Back", Esc)],
+            ),
+            (
+                Screen::Reset,
+                "",
+                &[("Restore defaults", Enter), ("Cancel", Esc)],
+            ),
+            (
+                Screen::Discard,
+                "",
+                &[("Discard & quit", Enter), ("Return to editing", Esc)],
+            ),
+        ];
+        for (width, height, footer_row) in [(58, 17, 16), (80, 24, 22), (200, 50, 25)] {
+            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+            let mut app = App::new(".config".into(), "").unwrap();
+            let mut targets = ClickTargets::new();
+            for &(screen, query, expected) in cases {
+                app.screen = screen;
+                app.query = query.into();
+                terminal
+                    .draw(|frame| render(frame, &mut app, &mut targets))
+                    .unwrap();
+                let buttons: Vec<_> = targets
+                    .iter()
+                    .filter_map(|(area, click)| match click {
+                        Click::Key(code) => Some((*area, *code)),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(buttons.len(), expected.len());
+                let buffer = terminal.backend().buffer();
+                for ((area, code), &(label, key)) in buttons.into_iter().zip(expected) {
+                    assert_eq!(code, key);
+                    assert_eq!(area.y, footer_row);
+                    let cells: Vec<_> = (area.x..area.right())
+                        .map(|x| buffer.cell((x, area.y)).unwrap())
+                        .collect();
+                    let shortcut = key.to_string();
+                    let styled_as_shortcut =
+                        |cell: &&ratatui::buffer::Cell| cell.modifier.contains(Modifier::REVERSED);
+                    assert_eq!(
+                        cells.iter().map(|cell| cell.symbol()).collect::<String>(),
+                        format!("{shortcut} {label}")
+                    );
+                    assert!(cells[..shortcut.len()].iter().all(styled_as_shortcut));
+                    assert!(!cells[shortcut.len()..].iter().any(styled_as_shortcut));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn f10_saves_in_place_and_only_clears_dirty_state_on_success() {
+        let temporary = Command::new("mktemp").arg("-d").output().unwrap();
+        assert!(temporary.status.success());
+        let directory = PathBuf::from(
+            std::str::from_utf8(&temporary.stdout)
+                .unwrap()
+                .trim_end_matches('\n'),
+        );
+        let parent = directory.join("config");
+        let path = parent.join("settings");
+        let mut app = App::new(path.clone(), "").unwrap();
+        let save_key = KeyEvent::new(KeyCode::F(10), KeyModifiers::NONE);
+        app.toggle();
+        assert!(!app.key(save_key));
+        assert!(!app.error.is_empty());
+        assert_ne!(app.original, config_text(&app.settings));
+
+        fs::create_dir(&parent).unwrap();
+        assert!(!app.key(save_key));
+        assert!(app.screen == Screen::Settings);
+        assert!(app.status.starts_with("Saved "));
+        assert_eq!(fs::read_to_string(&path).unwrap(), app.original);
+        assert!(app.original.contains("DHCP_BOOT=n"));
+        assert!(app.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)));
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(parent).unwrap();
+        fs::remove_dir(directory).unwrap();
     }
 
     #[test]
@@ -883,10 +1146,50 @@ mod tests {
         assert!(app.screen == Screen::Discard);
         app.key(press(KeyCode::Esc));
         app.key(press(KeyCode::F(4)));
+        app.key(press(KeyCode::Enter));
         assert_eq!(config_text(&app.settings), app.original);
         app.key(press(KeyCode::F(3)));
         app.key(press(KeyCode::Down));
         app.key(press(KeyCode::Enter));
         assert!(config_text(&app.settings).contains("E1000=n\n"));
+        assert!(!app.key(press(KeyCode::Esc)));
+        assert!(app.query.is_empty());
+        assert!(!app.key(press(KeyCode::Esc)));
+        assert!(app.screen == Screen::Discard);
+        assert!(app.key(press(KeyCode::Enter)));
+        assert!(app.original.contains("E1000=y\n"));
+    }
+
+    #[test]
+    fn f4_asks_before_replacing_the_draft() {
+        let mut app = App::new(".config".into(), "E1000=n\n").unwrap();
+        let saved = app.original.clone();
+        let press = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        app.toggle();
+        let draft = config_text(&app.settings);
+
+        app.key(press(KeyCode::F(4)));
+        assert!(app.screen == Screen::Reset);
+        let prompt = screen(&mut app, 58, 17);
+        assert!(prompt.contains("Restore default settings?"));
+        assert!(prompt.contains("This replaces the draft. Press F10 to save."));
+        assert!(prompt.contains("Restore defaults"));
+        assert_eq!(config_text(&app.settings), draft);
+        app.key(press(KeyCode::Esc));
+        assert!(app.screen == Screen::Settings);
+        assert_eq!(config_text(&app.settings), draft);
+
+        app.key(press(KeyCode::F(4)));
+        app.key(press(KeyCode::Enter));
+        assert!(app.screen == Screen::Settings);
+        assert!(
+            app.settings
+                .iter()
+                .all(|setting| setting.requested == setting.default)
+        );
+        assert_eq!(app.original, saved);
+        app.key(press(KeyCode::F(4)));
+        assert!(app.screen == Screen::Settings);
+        assert_eq!(app.status, "Settings already match the defaults.");
     }
 }
