@@ -44,6 +44,7 @@ global console_input_init
 global console_input_irq
 global net_timer, net_timer_irq
 extern jobs_checkpoint
+extern jobs_io_running, jobs_disk_cancelled
 extern scheduler_bsp_idle, scheduler_pit_active
 extern user_timer_irq
 extern ip_service, ip_checkpoint, net_rx_boundary

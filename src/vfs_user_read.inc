@@ -2,7 +2,7 @@
 ; keep their own cursor between BSP requests.
 section .text
 global user_file_open_at, user_file_read, user_file_close
-global user_file_absolute_path, user_file_cwd
+global user_file_absolute_path, user_file_cwd, user_file_check_cwd
 global user_file_open_with_cursor, user_file_detach, user_fat_read
 
 ; rdi = LINE_BUF_SIZE bytes of job storage.
@@ -13,6 +13,48 @@ user_file_cwd:
     stosb
     test    al, al
     jnz     .copy
+    mov     rcx, [rel current_path + path_state.depth]
+    shl     rcx, 4
+    lea     rax, [rel current_path + path_state.levels]
+    add     rax, rcx
+    mov     rdx, [rax + location.volume]
+    mov     ecx, [rax + location.cluster]
+    ret
+
+; rdi = saved absolute directory, rdx/ecx = its original volume and object.
+; Resolve again before using the text as a relative lookup base.
+user_file_check_cwd:
+    xor     eax, eax
+    cmp     byte [rdi], 0
+    je      .done
+    cmp     rdx, -1
+    je      .invalid
+    push    rbx
+    push    r12
+    sub     rsp, 8
+    mov     rbx, rdx
+    mov     r12d, ecx
+    xor     esi, esi
+    call    resolve_path
+    test    rax, rax
+    jnz     .stale
+    call    work_location
+    cmp     rax, rbx
+    jne     .stale
+    cmp     edx, r12d
+    jne     .stale
+    xor     eax, eax
+    jmp     .restore
+.stale:
+    mov     rax, -1
+.restore:
+    add     rsp, 8
+    pop     r12
+    pop     rbx
+.done:
+    ret
+.invalid:
+    mov     rax, -1
     ret
 
 ; Copy the most recently resolved file path into a LINE_BUF_SIZE buffer.

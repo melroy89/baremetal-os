@@ -17,6 +17,7 @@ default rel
 
 extern pci_walk, pci_config_read32, pci_config_write16, pci_memory_bar
 extern virtio_reset, timer_ns, ip_checkpoint_at, page_alloc, page_free
+extern jobs_disk_poll, jobs_disk_poll_at, jobs_disk_wait, jobs_io_running
 extern net_timer
 global virtio_blk_init, virtio_blk_transfer, virtio_blk_count, virtio_blk_writable
 global virtio_blk_shutdown
@@ -361,6 +362,7 @@ virtio_blk_transfer:
     mov     r14d, ecx
     shl     r14d, 9
 .request:
+    call    jobs_disk_poll
     mov     [r15], r13d
     mov     dword [r15 + 4], 0
     mov     [r15 + 8], rdi
@@ -422,6 +424,7 @@ virtio_blk_transfer:
     call    timer_ns
     cmp     rax, r15
     jae     .lost
+    call    jobs_disk_poll_at
     call    ip_checkpoint_at
     cmp     byte [rel irq_checked], 0
     jne     .wait_mode
@@ -435,9 +438,14 @@ virtio_blk_transfer:
     sub     ax, [rel seen_used]
     jnz     .complete
     inc     qword [rel virtio_blk_irq_waits]
+    cmp     byte [rel jobs_io_running], 0
+    jne     .yield
     sti
     hlt
     cli
+    jmp     .wait
+.yield:
+    call    jobs_disk_wait
     jmp     .wait
 .poll:
     pause

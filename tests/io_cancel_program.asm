@@ -2,6 +2,7 @@ bits 64
 default rel
 %include "user_abi.inc"
 %include "scheduler.inc"
+%include "io_cancel.inc"
 
     mov     r12, USER_WORK_PAGE
     mov     edi, park_worker - $$
@@ -38,11 +39,13 @@ default rel
     jne     fail
     mov     r13, r14
     call    wait_for_worker
-    mov     eax, SCHED_SYS_TIME
+.wait_for_copy:
+    cmp     dword [r12 + IO_CANCEL_WORD], IO_CANCEL_READY
+    je      .cancel_copy
+    mov     eax, SCHED_SYS_YIELD
     int     USER_SYSCALL_VECTOR
-    lea     rdi, [rax + 12000000]      ; Allow the BSP to claim the throttled read.
-    mov     eax, SCHED_SYS_SLEEP
-    int     USER_SYSCALL_VECTOR
+    jmp     .wait_for_copy
+.cancel_copy:
     call    cancel_worker
     xor     edi, edi
     jmp     exit
@@ -97,6 +100,7 @@ read_worker:
     cmp     eax, USER_FILE_HANDLE
     jne     fail
     call    publish_worker
+    mov     dword [r12 + IO_CANCEL_WORD], IO_CANCEL_ARMED
     sub     rsp, 32
     mov     rsi, rsp
     mov     edx, 24

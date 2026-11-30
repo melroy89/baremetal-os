@@ -44,7 +44,7 @@ endstruc
 
 extern block_read, block_read_range
 extern block_write, block_flush, page_alloc, page_free, ip_checkpoint
-extern jobs_invalidate_file
+extern jobs_invalidate_file, jobs_invalidate_dir
 extern console_write, console_write_cstr, console_putc
 extern console_cancel_check, console_cancel_commit, interrupted_text
 

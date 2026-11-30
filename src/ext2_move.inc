@@ -403,6 +403,12 @@ ext_move_general:
     call    rw_change_links_timestamp
     jmp     .finish
 .drop_inode:
+    cmp     byte [rel reclaim_is_dir], 0
+    je      .drop
+    mov     r8, rbp
+    mov     r9d, r14d
+    call    jobs_invalidate_dir
+.drop:
     call    rw_drop_inode
 .finish:
     test    rax, rax

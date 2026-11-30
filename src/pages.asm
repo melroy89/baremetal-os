@@ -208,6 +208,7 @@ reserve_range:
 
 ; Return a physical address in rax, or zero on exhaustion.
 page_alloc:
+    call    lock_pages
     xor     eax, eax
     cmp     qword [rel pages_free], 0
     je      .done
@@ -229,6 +230,7 @@ page_alloc:
     add     rax, rcx
     shl     rax, PAGE_SHIFT
 .done:
+    mov     dword [rel page_lock], 0
     ret
 
 ; Free the physical address in rdi. Return eax = 0, or -1 if invalid.
@@ -242,26 +244,43 @@ page_free:
     lea     rdx, [rel managed_bitmap]
     bt      qword [rdx], rdi
     jnc     .invalid
+    call    lock_pages
     lea     rdx, [rel free_bitmap]
     bts     qword [rdx], rdi
-    jc      .invalid
+    jc      .already_free
     inc     qword [rel pages_free]
     shr     edi, 6
     cmp     edi, [rel next_word]
     jae     .done
     mov     [rel next_word], edi
 .done:
+    mov     dword [rel page_lock], 0
     xor     eax, eax
     ret
+.already_free:
+    mov     dword [rel page_lock], 0
 .invalid:
     mov     eax, -1
     ret
+
+; Allocation is callable from scheduler code on any CPU. IRQ handlers
+; do not allocate, and the scheduler never preempts these kernel paths.
+lock_pages:
+    lock bts dword [rel page_lock], 0
+    jc      .wait
+    ret
+.wait:
+    pause
+    test    byte [rel page_lock], 1
+    jnz     .wait
+    jmp     lock_pages
 
 section .bss
 alignb 8
 pages_managed:  resq 1
 pages_free:     resq 1
 next_word:      resd 1
+page_lock:      resd 1
 alignb 8
 managed_bitmap: resq BITMAP_WORDS
 free_bitmap:    resq BITMAP_WORDS

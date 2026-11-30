@@ -5,7 +5,7 @@ default rel
 %include "user_abi.inc"
 %include "scheduler.inc"
 
-%define THREAD_COUNT 13
+%define THREAD_COUNT 15
 %define USER_STACK_SLOT 2
 
 extern scheduler_run, scheduler_cpu_epoch
@@ -413,7 +413,7 @@ __wrap_apic_send_ipi:
     ret
 
 section .rodata
-expected_status: dd 0, 1, 0x106, 0x200, 44, 45, 46, 47, 48, SCHED_CANCELLED, 10, 11, 0x200
+expected_status: dd 0, 1, 0x106, 0x200, 44, 45, 46, 47, 48, SCHED_CANCELLED, 10, 11, 0x200, 0x200, 0x200
 passed: db "Scheduler fixture passed", 10, 0
 failed: db "Scheduler fixture failed", 10, 0
 cpus_text: db "Scheduling CPUs online: ", 0

@@ -20,7 +20,8 @@ extern console_cancel_commit, console_write_interruptible
 extern block_read
 extern vfs_dir_busy, path_not_directory
 extern block_write
-extern jobs_invalidate_file
+extern jobs_invalidate_file, jobs_invalidate_dir
+extern jobs_disk_poll
 extern block_flush
 extern console_write
 extern console_write_cstr
@@ -1224,6 +1225,12 @@ fat_rm:
     lea     rbx, [rel sector_buffer]
     mov     eax, [rel slot_offset]
     mov     byte [rbx + rax], 0xE5
+    test    byte [rel slot_attr], FAT_ATTR_DIRECTORY
+    jz      .invalidate_file
+    mov     r8, rbp
+    mov     r9d, [rel slot_cluster]
+    call    jobs_invalidate_dir
+.invalidate_file:
     call    fat_slot_key
     mov     r8, rbp
     mov     r9, rcx
@@ -1544,6 +1551,7 @@ fat_read_link:
     test    byte [rel fat_read_link_count], 63
     jnz     cached_fat_link
     sub     rsp, 8
+    call    jobs_disk_poll
     call    console_cancel_check
     add     rsp, 8
     test    rax, rax

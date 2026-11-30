@@ -35,6 +35,7 @@ extern copy_operand, parse_lba, acpi_power_poll
 extern console_cancel_begin, console_cancel_pending, interrupted_text
 extern vfs_transfer_open, vfs_transfer_read, vfs_transfer_begin, vfs_transfer_append
 extern vfs_transfer_commit, vfs_transfer_abort, vfs_transfer_no_space
+extern jobs_drain_io
 
 section .text
 global command_tftp
@@ -112,6 +113,9 @@ command_tftp:
     mov     rdi, r13
     call    tftp_server
     jc      .print_error
+    ; DNS may have started scheduled file I/O before resolving the server.
+    ; Finish that request before opening TFTP's synchronous transaction.
+    call    jobs_drain_io
 
     mov     rdi, r15
     cmp     r12d, TFTP_PUT
@@ -318,7 +322,7 @@ tftp_transfer:
     je      .finish
 .sleep:
     mov     eax, ebx
-    call    ip_wait_rx
+    call    ip_wait_rx_no_io
     jmp     .wait
 .received_ack:
     call    tftp_prepare_upload

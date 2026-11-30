@@ -28,7 +28,7 @@ extern net_rx_boundary, net_rx_recycle, net_timer, net_irq_enable, net_irq_disab
 extern net_irq_rearm
 extern timer_ns, console_write_cstr, console_putc, write_u64, str_eq
 extern console_cancel_check, interrupted_text
-extern jobs_cpu_checkpoint, scheduler_bsp_idle
+extern jobs_checkpoint, jobs_cpu_checkpoint, scheduler_bsp_idle, scheduler_bsp_idle_no_io
 
 global ip_mode, ip_command, ip_service, ip_info, command_ping, ip_usage
 global ip_checkpoint, ip_checkpoint_at
@@ -512,14 +512,25 @@ ip_service:
 ; Called with interrupts disabled and eax holding the ip_service batch result.
 ; Poll again after a full batch or if arming RX finds queued completions.
 ip_wait_rx:
+    mov     edx, 1
+    jmp     ip_wait_rx_mode
+ip_wait_rx_no_io:
+    xor     edx, edx
+ip_wait_rx_mode:
     test    eax, eax
     jnz     .done
-    sub     rsp, 8
+    push    rdx
     call    net_irq_rearm
     test    eax, eax
     jnz     .return
-    call    jobs_cpu_checkpoint
+    cmp     dword [rsp], 0
+    je      .no_io
+    call    jobs_checkpoint
     call    scheduler_bsp_idle
+    jmp     .return
+.no_io:
+    call    jobs_cpu_checkpoint
+    call    scheduler_bsp_idle_no_io
 .return:
     add     rsp, 8
 .done:

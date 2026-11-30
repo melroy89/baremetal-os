@@ -38,6 +38,7 @@ extern pci_config_read32
 extern pci_config_write16
 extern timer_ns
 extern ip_checkpoint, ip_checkpoint_at
+extern jobs_disk_poll, jobs_disk_poll_at
 
 section .text
 global ata_init
@@ -218,6 +219,7 @@ block_transfer:
     mov     rbx, rdi
     mov     r12, rsi
     mov     r14d, edx
+    call    jobs_disk_poll
     call    ip_checkpoint
     mov     r13d, ATA_READ
     mov     al, ATA_MASTER_LBA
@@ -395,6 +397,7 @@ ata_wait:
     call    timer_ns
     cmp     rax, rbx
     jae     .timeout
+    call    jobs_disk_poll_at
     call    ip_checkpoint_at
     pause
     jmp     .poll

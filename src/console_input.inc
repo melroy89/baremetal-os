@@ -6,6 +6,7 @@
 section .text
 global console_cancel_begin, console_cancel_check, console_cancel_commit
 global console_cancel_pending, console_cancel_end
+global console_cancel_suspend, console_cancel_restore
 global interrupted_text, interrupted_line
 
 console_device_key:
@@ -32,6 +33,17 @@ console_cancel_begin:
     mov     byte [rel cancel_state], CANCEL_OPEN
     jmp     console_cancel_check
 
+; Suspend polling while the BSP serves an unrelated job. Leave the
+; pending flag and device input for the active console operation.
+console_cancel_suspend:
+    movzx   eax, byte [rel cancel_state]
+    mov     byte [rel cancel_state], 0
+    ret
+
+console_cancel_restore:
+    mov     [rel cancel_state], dil
+    ret
+
 ; Check and then defer cancellation for an update that must finish.
 console_cancel_commit:
     call    console_cancel_check
@@ -46,6 +58,14 @@ console_cancel_commit:
 ; Safe to call while registers hold a read or write's arguments.
 ; Only rax and flags change. Return an error string or zero.
 console_cancel_check:
+    cmp     byte [rel jobs_io_running], 0
+    je      .console
+    call    jobs_disk_cancelled
+    test    eax, eax
+    jz      .console
+    lea     rax, [rel interrupted_text]
+    ret
+.console:
     call    console_cancel_pending
     cmp     byte [rel cancel_state], CANCEL_DEFERRED
     jne     .done

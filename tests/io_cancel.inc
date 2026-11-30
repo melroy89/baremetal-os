@@ -1,0 +1,3 @@
+%define IO_CANCEL_WORD  8
+%define IO_CANCEL_ARMED 1
+%define IO_CANCEL_READY 2

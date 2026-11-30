@@ -11,6 +11,10 @@ start:
     je      .bad_stack
     cmp     edi, 12
     je      .bad_console_stack
+    cmp     edi, 13
+    je      .bad_acpi_stack
+    cmp     edi, 14
+    je      .bad_irq15_stack
     jae     fail
     cmp     edi, 10
     jae     .cpu_bound
@@ -165,8 +169,16 @@ start:
     jmp     fail
 .bad_console_stack:
     mov     rsp, 0x8000000000000000
-    int     0x21                      ; Fixture-only software entry to the PIC handler.
-    ud2                               ; Returning from IRQ1 is itself a failure.
+    int     PIC_MASTER_VECTOR + 1
+    ud2
+.bad_acpi_stack:
+    mov     rsp, 0x8000000000000000
+    int     PIC_SLAVE_VECTOR + 1
+    ud2
+.bad_irq15_stack:
+    mov     rsp, 0x8000000000000000
+    int     PIC_SLAVE_VECTOR + 7
+    ud2
 
 .shared:
     mov     r14d, edi

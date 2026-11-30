@@ -51,6 +51,22 @@ check_pit_network_off() {
     expect_serial 'baremetal> '
 }
 
+check_startup_retry() {
+    local attempt used=0
+    expect_serial 'baremetal> '
+    check_command '/ram/overlap 4 &' 'Started job 1 /ram/overlap'
+    for ((attempt = 0; attempt < 20; attempt++)); do
+        printf 'jobs\r' >&"$serial_write"
+        expect_serial '(Running|Done) job 1 /ram/overlap \| CPUs used: ([0-9]+)'
+        used=${BASH_REMATCH[2]}
+        expect_serial 'baremetal> '
+        (( used > 1 )) && break
+        sleep 0.01
+    done
+    (( used > 1 ))
+    check_command 'fg 1' 'Program exited with status 0'
+}
+
 check_slot_reuse() {
     local id before after
     expect_serial 'baremetal> '
@@ -214,6 +230,8 @@ check_dns_jobs() {
 
 run_guest 'Production PIT preemption with networking disabled' 2 64M check_pit_network_off \
     -kernel "$build/jobs-pit.elf" -initrd "$files/jobs.tar"
+run_guest 'Rejected and dropped initial scheduler wakes' 4 64M check_startup_retry \
+    -kernel "$build/jobs-startup-retry.elf" -initrd "$files/jobs.tar"
 run_guest 'Job slot reuse after AP retirement' 2 64M check_slot_reuse \
     -kernel "$build/jobs-reuse.elf" -initrd "$files/jobs.tar"
 run_guest 'Full background job output and cancellation' 2 64M check_output_backpressure \

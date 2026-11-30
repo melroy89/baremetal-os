@@ -6,6 +6,9 @@ default rel
 %include "user_abi.inc"
 %include "scheduler.inc"
 %include "fat32_cursor.inc"
+%ifdef TEST_IO_CANCEL
+%include "io_cancel.inc"
+%endif
 
 %define JOB_LIMIT            8
 %define JOB_STACK_BYTES      (2 * PAGE_SIZE)
@@ -22,6 +25,8 @@ struc job
     .file_offset: resq 1
     .file_volume: resq 1
     .file_object: resq 1
+    .cwd_volume: resq 1
+    .cwd_cluster: resd 1
     .fat_handle: resb user_fat_handle_size
     .output_len: resd 1
     .frame_shape: resd 1
@@ -35,24 +40,28 @@ struc job
 endstruc
 
 extern scheduler_runtime_init, scheduler_runtime_step, scheduler_runtime_active
-extern scheduler_bsp_idle
+extern scheduler_bsp_idle, scheduler_bsp_idle_no_io
 extern scheduler_bsp_service
 extern scheduler_submit, scheduler_cancel_process, scheduler_init_frame
-extern scheduler_service_io
+extern scheduler_service_io, scheduler_io_pending
+extern timer_ns
 extern scheduler_refill_output_locked
 extern scheduler_lock, scheduler_unlock
 extern scheduler_parallelism
 extern user_cpu_prepare, user_address_space_init, user_stack_args
 extern user_file_open_at, user_file_read, user_file_close, user_file_absolute_path
 extern user_file_open_with_cursor, user_file_detach, user_fat_read, fat_range_close
-extern user_file_cwd
+extern user_file_cwd, user_file_check_cwd
 extern page_alloc, page_free
 extern console_write, console_write_cstr, write_u64, console_putc
 extern console_cancel_begin, console_cancel_check, console_present_text, interrupted_line
+extern console_cancel_suspend, console_cancel_restore
 extern acpi_power_poll, ip_checkpoint_at, net_irq_rearm, ip_checkpoint_interval
 global jobs_launch, jobs_checkpoint, jobs_syscall, jobs_roots, jobs_roots_end
 global command_jobs, command_fg, command_kill
 global jobs_file_request, jobs_write_locked, jobs_invalidate_file
+global jobs_invalidate_dir
+global jobs_worker_stack
 global jobs_cpu_checkpoint
 global jobs_shutdown
 global jobs_cancelled_copybacks
@@ -139,6 +148,8 @@ jobs_launch:
     jnz     .copy_name
     lea     rdi, [rbx + job.cwd]
     call    user_file_cwd
+    mov     [rbx + job.cwd_volume], rdx
+    mov     [rbx + job.cwd_cluster], ecx
 
     lea     rax, [rel jobs_roots]
     imul    edx, r14d, JOB_ROOT_BYTES
@@ -156,7 +167,7 @@ jobs_launch:
     mov     ecx, PAGE_SIZE / 8
     rep     stosq
     inc     r14d
-    cmp     r14d, JOB_PAGE_COUNT
+    cmp     r14d, 3                   ; Image, work page and the main stack.
     jb      .alloc
 
     mov     rdi, [r15]
@@ -200,9 +211,12 @@ jobs_launch:
     mov     [r12 + sched_thread.stack_top], r13
     mov     rdx, [r15 + r14 * 8 + 16]
     mov     [r12 + sched_thread.user_page], rdx
+    test    rdx, rdx
+    jz      .stack_bounds
     or      edx, 7
     bts     rdx, 63
     mov     [rax + 3 * PAGE_SIZE + rcx * 8], rdx
+.stack_bounds:
     mov     rax, USER_IMAGE_BASE
     mov     edx, ecx
     shl     edx, PAGE_SHIFT
@@ -293,9 +307,10 @@ release_job_pages:
 .next:
     mov     rdi, [r12]
     test    rdi, rdi
-    jz      .done
+    jz      .advance
     mov     qword [r12], 0
     call    page_free
+.advance:
     add     r12, 8
     dec     r13d
     jnz     .next
@@ -305,13 +320,47 @@ release_job_pages:
     pop     rbx
     ret
 
+; rdi = worker slot under the scheduler lock. Install its first mapping
+; before that slot becomes runnable. Keep existing mappings until teardown.
+jobs_worker_stack:
+    mov     rax, [rdi + sched_thread.user_page]
+    test    rax, rax
+    jnz     .done
+    push    rbx
+    mov     rbx, rdi
+    call    page_alloc
+    test    rax, rax
+    jz      .restore
+    mov     [rbx + sched_thread.user_page], rax
+    mov     rdi, rax
+    mov     ecx, PAGE_SIZE / 8
+    xor     eax, eax
+    rep     stosq
+    mov     rax, [rbx + sched_thread.user_page]
+    mov     rdx, [rbx + sched_thread.stack_base]
+    mov     rcx, USER_IMAGE_BASE
+    sub     rdx, rcx
+    shr     rdx, PAGE_SHIFT
+    mov     rdi, [rbx + sched_thread.root]
+    mov     rcx, rax
+    or      rcx, 7
+    bts     rcx, 63
+    mov     [rdi + 3 * PAGE_SIZE + rdx * 8], rcx
+    shr     edx, 1
+    mov     rcx, [rbx + sched_thread.process]
+    mov     [rcx + job.pages + rdx * 8], rax
+.restore:
+    pop     rbx
+.done:
+    ret
+
 jobs_checkpoint:
     cmp     byte [rel scheduler_runtime_active], 0
     je      .inactive
     sub     rsp, 8
     call    scheduler_runtime_step
     call    scheduler_bsp_service
-    call    scheduler_service_io
+    call    jobs_io_step
     add     rsp, 8
     jmp     jobs_reap
 .inactive:
@@ -323,10 +372,8 @@ jobs_cpu_checkpoint:
     cmp     byte [rel scheduler_runtime_active], 0
     je      .done
     sub     rsp, 8
-    inc     byte [rel defer_file_io]
     call    scheduler_runtime_step
     call    scheduler_bsp_service
-    dec     byte [rel defer_file_io]
     add     rsp, 8
 .done:
     ret
@@ -338,11 +385,16 @@ jobs_reap:
     lea     r12, [rel jobs]
     mov     r13d, JOB_LIMIT
 .next:
+    cmp     dword [r12 + job.process + sched_process.io_refs], 0
+    jne     .advance
+    cmp     qword [r12 + job.process + sched_process.open_owner], SCHED_OPEN_ABANDONED
+    jne     .pages
+    mov     rdi, r12
+    call    jobs_clear_file
+.pages:
     cmp     qword [r12 + job.pages], 0
     je      .advance
     cmp     dword [r12 + job.process + sched_process.live], 0
-    jne     .advance
-    cmp     dword [r12 + job.process + sched_process.io_refs], 0
     jne     .advance
     mov     rdi, r12
     call    release_job_pages
@@ -372,7 +424,7 @@ jobs_shutdown:
     call    jobs_cpu_checkpoint
     cmp     dword [r12 + job.process + sched_process.live], 0
     je      .advance
-    call    scheduler_bsp_idle
+    call    scheduler_bsp_idle_no_io
     jmp     .wait
 .advance:
     add     r12, job_size
@@ -391,10 +443,6 @@ jobs_service:
     mov     rax, rdi
     call    ip_checkpoint_at
     call    net_irq_rearm
-    cmp     byte [rel defer_file_io], 0
-    jne     .interval
-    call    scheduler_service_io
-.interval:
     add     rsp, 8
     jmp     ip_checkpoint_interval
 
@@ -672,6 +720,27 @@ jobs_invalidate_file:
     add     r10, job_size
     cmp     r10, r11
     jb      .next
+    test    r9, r9
+    jz      jobs_invalidate_dir
+    ret
+
+; r8 = volume, r9d = directory inode or cluster (zero on detach).
+jobs_invalidate_dir:
+    lea     r10, [rel jobs]
+    lea     r11, [rel jobs + JOB_LIMIT * job_size]
+.next:
+    cmp     [r10 + job.cwd_volume], r8
+    jne     .advance
+    test    r9d, r9d
+    jz      .invalidate
+    cmp     [r10 + job.cwd_cluster], r9d
+    jne     .advance
+.invalidate:
+    mov     qword [r10 + job.cwd_volume], -1
+.advance:
+    add     r10, job_size
+    cmp     r10, r11
+    jb      .next
     ret
 
 ; Run on the BSP while the scheduler owns a pinned, blocked request.
@@ -685,6 +754,13 @@ jobs_file_request:
     mov     rbx, [rdi + sched_thread.process]
     mov     r12, rsi
     mov     r13, rdi
+    mov     [rel io_thread], r13
+    call    io_job_console
+    cmp     qword [rbx + job.process + sched_process.open_owner], SCHED_OPEN_ABANDONED
+    jne     .request
+    mov     rdi, rbx
+    call    jobs_clear_file
+.request:
     cmp     byte [r13 + sched_thread.cancelled], 0
     jne     .invalid
     mov     rax, [r12 + SF_RAX]
@@ -740,6 +816,20 @@ jobs_file_request:
 .copy:
     test    r15, r15
     js      .io_error
+%ifdef TEST_IO_CANCEL
+    ; Hold the completed read and its process reference until the sibling
+    ; cancels. The fixture can then assert that copy-back was skipped.
+    mov     rax, [rbx + job.process + sched_process.work_page]
+    cmp     dword [rax + IO_CANCEL_WORD], IO_CANCEL_ARMED
+    jne     .probe_done
+    mov     dword [rax + IO_CANCEL_WORD], IO_CANCEL_READY
+.probe_wait:
+    cmp     byte [r13 + sched_thread.cancelled], 0
+    jne     .probe_done
+    call    jobs_disk_poll
+    jmp     .probe_wait
+.probe_done:
+%endif
     call    scheduler_lock
     cmp     byte [r13 + sched_thread.cancelled], 0
     jne     .cancelled_copy
@@ -767,6 +857,7 @@ jobs_file_request:
     cmp     rax, LINE_BUF_SIZE - 2
     ja      .invalid
     mov     rdx, [r12 + SF_RDI]
+    mov     rdi, r13
     call    job_buffer
     test    rax, rax
     jz      .invalid
@@ -784,6 +875,12 @@ jobs_file_request:
     lea     rdi, [rel request_path]
     cmp     byte [rdi], '/'
     je      .open_path
+    lea     rdi, [rbx + job.cwd]
+    mov     rdx, [rbx + job.cwd_volume]
+    mov     ecx, [rbx + job.cwd_cluster]
+    call    user_file_check_cwd
+    test    rax, rax
+    jnz     .invalid
     ; Resolve relative operands against the job's launch directory.
     lea     rsi, [rbx + job.cwd]
     lea     rdi, [rel absolute_request]
@@ -819,16 +916,22 @@ jobs_file_request:
     lea     rdi, [rbx + job.file_path]
     call    user_file_absolute_path
     call    user_file_detach
+    call    scheduler_lock
+    cmp     byte [r13 + sched_thread.cancelled], 0
+    jne     .cancelled_open
+    mov     [rbx + job.process + sched_process.open_owner], r13
+    call    scheduler_unlock
     mov     eax, USER_FILE_HANDLE
     jmp     .done
+.cancelled_open:
+    call    scheduler_unlock
+    jmp     .io_error
 .close:
     xor     eax, eax
 .clear_handle:
-    mov     byte [rbx + job.file_path], 0
-    mov     qword [rbx + job.file_volume], 0
     mov     r15, rax
-    lea     rdi, [rbx + job.fat_handle]
-    call    fat_range_close
+    mov     rdi, rbx
+    call    jobs_clear_file
     mov     rax, r15
     jmp     .done
 .changed:
@@ -845,6 +948,18 @@ jobs_file_request:
     pop     r12
     pop     rbx
     ret
+
+; BSP only. Release the cursor outside the ready-queue lock.
+jobs_clear_file:
+    sub     rsp, 8
+    call    scheduler_lock
+    mov     qword [rdi + job.process + sched_process.open_owner], 0
+    mov     byte [rdi + job.file_path], 0
+    mov     qword [rdi + job.file_volume], 0
+    call    scheduler_unlock
+    lea     rdi, [rdi + job.fat_handle]
+    add     rsp, 8
+    jmp     fat_range_close
 
 ; rdi = thread, rsi = saved user frame. No console access off the BSP.
 jobs_syscall:
@@ -923,6 +1038,9 @@ jobs_write_locked:
     mov     rbx, [rdi + sched_thread.process]
     mov     rdx, [rsi + SF_RDI]
     mov     rsi, [rsi + SF_RSI]
+    xor     eax, eax
+    test    rsi, rsi
+    jz      .done
     call    job_buffer
     test    rax, rax
     jz      .invalid
@@ -1010,6 +1128,6 @@ frame_buffer:   resb JOB_FRAME_BYTES
 request_path:   resb LINE_BUF_SIZE
 file_buffer:    resb USER_READ_MAX
 absolute_request: resb LINE_BUF_SIZE
-defer_file_io:  resb 1
+%include "jobs_io.inc"
 alignb 8
 jobs_cancelled_copybacks: resq 1

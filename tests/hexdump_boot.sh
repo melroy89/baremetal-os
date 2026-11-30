@@ -126,6 +126,22 @@ check_fat_ranges() {
     check_command 'cp /fat/tail.bin /ram/tail.bin' 'FAT32 check failed: FAT copies disagree\.'
 }
 
+check_fat_one_page() {
+    expect_serial 'baremetal> '
+    check_command 'mount -o ro disk0p1 /fat' 'FAT32 mounted read-only\.'
+    check_command 'mem' '4 KiB pages: 1 managed, 0 used, 1 free'
+    check_command 'crc32range 0 1 /fat/range.bin' $'D202EF8D\r?\n'
+    check_command 'mem' '4 KiB pages: 1 managed, 0 used, 1 free'
+}
+
+check_fat_two_pages() {
+    expect_serial 'baremetal> '
+    check_command 'mount -o ro disk0p1 /fat' 'FAT32 mounted read-only\.'
+    check_command 'mem' '4 KiB pages: 2 managed, 0 used, 2 free'
+    check_command 'crc32range 18874368 1 /fat/deep.bin' $'D202EF8D\r?\n'
+    check_command 'mem' '4 KiB pages: 2 managed, 0 used, 2 free'
+}
+
 check_job_handles() {
     local volume part mount_message memory job=2
     expect_serial 'baremetal> '
@@ -202,6 +218,18 @@ check_job_handles() {
     check_command 'echo A1 >/fat/held.txt' 'echo A1'
     check_app '/ram/handles /fat/held.txt 1!' 0 ''
     check_command 'mem' "$memory"
+    check_app '/ram/handles zw' 0 ''
+    check_command 'mkdir /ext/work' 'Ext2 directory created'
+    check_command 'echo A >/ext/work/needle' 'Ext2 file saved'
+    check_command 'cd /ext/work' 'cd /ext/work'
+    job=$((job + 3))
+    check_command '/ram/handles cwd &' "Started job $job /ram/handles"
+    check_command 'cd /' 'cd /'
+    check_command 'mv /ext/work /ext/old' 'mv /ext/work /ext/old'
+    check_command 'mkdir /ext/work' 'Ext2 directory created'
+    check_command 'echo B >/ext/work/needle' 'Ext2 file saved'
+    check_command 'echo ready >/ram/cwd-ready' 'echo ready'
+    check_app "fg $job" 0 ''
 }
 
 fat_file_cluster() {
@@ -253,6 +281,8 @@ printf 'ABCD' | dd of="$files/range.bin" bs=1 seek=1022 conv=notrunc status=none
 mcopy -i "$files/fat.img" "$files/range.bin" ::RANGE.BIN
 mcopy -i "$files/fat.img" "$files/range.bin" ::TAIL.BIN
 mcopy -i "$files/fat.img" "$files/range.bin" ::CYCLE.BIN
+truncate -s 19M "$files/deep.bin"
+mcopy -i "$files/fat.img" "$files/deep.bin" ::DEEP.BIN
 truncate -s 16M "$files/ext.img"
 mke2fs -q -F -t ext2 -b 4096 -O none,filetype,sparse_super,large_file "$files/ext.img"
 printf 'Z' | dd of="$files/sparse" bs=1 seek=4294967312 status=none
@@ -273,4 +303,8 @@ disk_hash=$(sha256sum "$files/disk.img")
 
 run_guest 'User-mode hexdump' 1 64M check_hexdump -machine pc -kernel "$build/baremetal-os.elf" \
     -initrd "$files/programs.tar" -drive "file=$files/disk.img,if=ide,format=raw"
+run_guest 'FAT32 range with one allocatable page' 1 64M check_fat_one_page -machine pc \
+    -kernel "$build/smp-fixture-one_page.elf" -drive "file=$files/disk.img,if=ide,format=raw"
+run_guest 'FAT32 range with two allocatable pages' 1 64M check_fat_two_pages -machine pc \
+    -kernel "$build/smp-fixture-two_pages.elf" -drive "file=$files/disk.img,if=ide,format=raw"
 [[ $(sha256sum "$files/disk.img") == "$disk_hash" ]]

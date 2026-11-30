@@ -97,6 +97,12 @@ ext_rm:
     jc      .clock_error
     mov     r12d, eax
 .unlink:
+    cmp     byte [rel reclaim_is_dir], 0
+    je      .unpublish
+    mov     r8, rbp
+    mov     r9d, ebx
+    call    jobs_invalidate_dir
+.unpublish:
     call    rw_unpublish
     test    rax, rax
     jnz     .write_error

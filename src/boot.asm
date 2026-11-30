@@ -32,7 +32,7 @@ global g_mb_magic
 global g_mb_info
 global g_boot_tsc
 global bsp_tss
-global pci_irq_return
+global pci_irq_return, device_irq_return
 
 ; ============================================================================
 ; Multiboot 1 Header (must reside in first 8192 bytes of ELF file)
@@ -208,8 +208,10 @@ idt_setup_and_load:
 .load:
     mov     byte [rel idt64 + USER_SYSCALL_VECTOR * 16 + 5], 0xEE ; DPL=3 interrupt gate
 %ifdef SCHEDULER_FIXTURE
-    ; Allow a test program to enter the IRQ1 return path at a precise RIP.
+    ; Let the fixture enter each PIC return path with an invalid user RSP.
     mov     byte [rel idt64 + (PIC_MASTER_VECTOR + 1) * 16 + 5], 0xEE
+    mov     byte [rel idt64 + (PIC_SLAVE_VECTOR + 1) * 16 + 5], 0xEE
+    mov     byte [rel idt64 + (PIC_SLAVE_VECTOR + 7) * 16 + 5], 0xEE
 %endif
     lidt    [rel idt64_ptr]
     ret
@@ -241,7 +243,7 @@ pic_irq15:
     mov     al, PIC_SPECIFIC_EOI | 2
     out     PIC_MASTER_CMD, al
     pop     rax
-    iretq
+    jmp     device_irq_return
 
 %ifndef SCHEDULER_FIXTURE
 syscall_gate:
@@ -258,8 +260,13 @@ console_irq_gate:
 %endif
 
 pci_irq_return:
+device_irq_return:
+%ifdef SCHEDULER_FIXTURE
+    jmp     scheduler_spurious_irq
+%else
     SCHED_JUMP_MANAGED scheduler_spurious_irq
     iretq
+%endif
 
 ; A spurious local APIC interrupt does not require an EOI.
 apic_spurious_irq:

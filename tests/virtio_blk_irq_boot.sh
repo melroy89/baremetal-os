@@ -89,14 +89,13 @@ if [[ ${2:-} == throttled ]]; then
     tar --format=ustar -cf "$files/apps.tar" -C "$build" mandelbrot hexdump io-cancel-program
 
     for missed in 0 1; do
-        image="$build/baremetal-os"
+        image="$build/virtio-blk-cancel"
         if (( missed )); then
             image="$build/virtio-blk-drop-irq"
         fi
-        # Leave time for the AP to cancel a read after the BSP submits it.
         run_guest "Throttled virtio-blk, missed IRQ $missed" 2 64M check_disk \
             -kernel "$image.elf" -initrd "$files/apps.tar" \
-            -drive "if=none,id=vd,format=raw,file=$files/disk,throttling.iops-total=12" \
+            -drive "if=none,id=vd,format=raw,file=$files/disk,throttling.iops-total=30" \
             -device virtio-blk-pci,drive=vd,disable-legacy=on \
             -qmp "unix:$files/qmp,server=on,wait=off"
     done

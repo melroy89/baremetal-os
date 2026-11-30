@@ -35,6 +35,7 @@ $(BUILD)/%.o: src/%.asm src/os_constants.inc | $(BUILD)
 $(BUILD)/kernel.o: $(BUILD)/build_id.inc src/completion.inc src/completion_operand.inc
 $(BUILD)/boot.o $(BUILD)/user.o: src/user_abi.inc
 $(BUILD)/boot.o $(BUILD)/user.o $(BUILD)/jobs.o: src/scheduler.inc
+$(BUILD)/jobs.o $(BUILD)/jobs-reuse.o: src/jobs_io.inc
 $(BUILD)/user.o: src/user_workers.inc
 $(BUILD)/drivers.o: src/console_frame.inc
 $(BUILD)/virtio_pci.o $(BUILD)/virtio_blk.o $(BUILD)/virtio_net.o: src/virtio_pci.inc
@@ -99,14 +100,17 @@ $(SCHEDULER_FIXTURES): %.elf: %.elf64
 test-scheduler: $(SCHEDULER_FIXTURES)
 	bash tests/scheduler_boot.sh "$(QEMU)" $(foreach fixture,$^,"$(fixture)")
 
-JOB_FIXTURES := $(addprefix $(BUILD)/,jobs-pit.elf jobs-reuse.elf)
-$(BUILD)/jobs-pit.o: src/scheduler.asm src/scheduler.inc src/user_abi.inc src/os_constants.inc | $(BUILD)
-	$(NASM) -f elf64 -Isrc/ -DTEST_ZERO_LAPIC_TICKS $< -o $@
+JOB_FIXTURES := $(addprefix $(BUILD)/,jobs-pit.elf jobs-reuse.elf jobs-startup-retry.elf)
+$(BUILD)/jobs-pit.o: JOB_SCHEDULER_TEST := -DTEST_ZERO_LAPIC_TICKS
+$(BUILD)/jobs-startup-retry.o: JOB_SCHEDULER_TEST := -DTEST_REJECT_SCHEDULER_AP_WAKE
+$(BUILD)/jobs-pit.o $(BUILD)/jobs-startup-retry.o: src/scheduler.asm src/scheduler.inc src/user_abi.inc src/os_constants.inc | $(BUILD)
+	$(NASM) -f elf64 -Isrc/ $(JOB_SCHEDULER_TEST) $< -o $@
 
 $(BUILD)/jobs-reuse.o: src/jobs.asm src/scheduler.inc src/user_abi.inc src/os_constants.inc | $(BUILD)
 	$(NASM) -f elf64 -Isrc/ -DTEST_JOB_REUSE_RACE $< -o $@
 
 $(BUILD)/jobs-pit.elf64: $(BUILD)/jobs-pit.o $(filter-out $(BUILD)/scheduler.o,$(OBJECTS))
+$(BUILD)/jobs-startup-retry.elf64: $(BUILD)/jobs-startup-retry.o $(filter-out $(BUILD)/scheduler.o,$(OBJECTS))
 $(BUILD)/jobs-reuse.elf64: $(BUILD)/jobs-reuse.o $(filter-out $(BUILD)/jobs.o,$(OBJECTS))
 $(JOB_FIXTURES:.elf=.elf64): src/linker.ld
 	$(LD) -m elf_x86_64 -T src/linker.ld -z max-page-size=0x1000 -z noexecstack $(filter %.o,$^) -o $@
@@ -125,28 +129,35 @@ test-job-yield-timing: $(KERNEL) $(BUILD)/job-hold-program
 	bash tests/jobs_boot.sh "$(BUILD)" yield-timing
 
 VIRTIO_BLK_FAST_FIXTURES := $(addprefix $(BUILD)/,virtio-blk-early.elf virtio-blk-timeout.elf virtio-blk-reset-fail.elf)
-VIRTIO_BLK_FIXTURES := $(VIRTIO_BLK_FAST_FIXTURES) $(BUILD)/virtio-blk-drop-irq.elf
+VIRTIO_BLK_CANCEL_FIXTURES := $(addprefix $(BUILD)/,virtio-blk-cancel.elf virtio-blk-drop-irq.elf)
+VIRTIO_BLK_FIXTURES := $(VIRTIO_BLK_FAST_FIXTURES) $(VIRTIO_BLK_CANCEL_FIXTURES)
 $(BUILD)/virtio-blk-early.o: VIRTIO_BLK_TEST := -DTEST_VIRTIO_BLK_COMPLETE_EARLY
 $(BUILD)/virtio-blk-drop-irq.o: VIRTIO_BLK_TEST := -DTEST_VIRTIO_BLK_DROP_IRQ
 $(BUILD)/virtio-blk-timeout.o: VIRTIO_BLK_TEST := -DTEST_VIRTIO_BLK_TIMEOUT
 $(BUILD)/virtio-blk-reset-fail.o: VIRTIO_BLK_TEST := -DTEST_VIRTIO_BLK_TIMEOUT -DTEST_VIRTIO_BLK_RESET_FAILURE
-$(VIRTIO_BLK_FIXTURES:.elf=.o): src/virtio_blk.asm src/virtio_pci.inc src/os_constants.inc | $(BUILD)
+$(VIRTIO_BLK_FAST_FIXTURES:.elf=.o) $(BUILD)/virtio-blk-drop-irq.o: src/virtio_blk.asm src/virtio_pci.inc src/os_constants.inc | $(BUILD)
 	$(NASM) -f elf64 -Isrc/ $(VIRTIO_BLK_TEST) $< -o $@
 
-$(VIRTIO_BLK_FIXTURES:.elf=.elf64): %.elf64: %.o $(filter-out $(BUILD)/virtio_blk.o,$(OBJECTS)) src/linker.ld
+$(BUILD)/jobs-cancel-copy.o: src/jobs.asm src/jobs_io.inc src/scheduler.inc src/user_abi.inc src/fat32_cursor.inc src/os_constants.inc tests/io_cancel.inc | $(BUILD)
+	$(NASM) -f elf64 -Isrc/ -Itests/ -DTEST_IO_CANCEL $< -o $@
+
+$(VIRTIO_BLK_FAST_FIXTURES:.elf=.elf64): %.elf64: %.o $(filter-out $(BUILD)/virtio_blk.o,$(OBJECTS))
+$(BUILD)/virtio-blk-cancel.elf64: $(BUILD)/jobs-cancel-copy.o $(filter-out $(BUILD)/jobs.o,$(OBJECTS))
+$(BUILD)/virtio-blk-drop-irq.elf64: $(BUILD)/jobs-cancel-copy.o $(BUILD)/virtio-blk-drop-irq.o $(filter-out $(BUILD)/jobs.o $(BUILD)/virtio_blk.o,$(OBJECTS))
+$(VIRTIO_BLK_FIXTURES:.elf=.elf64): src/linker.ld
 	$(LD) -m elf_x86_64 -T src/linker.ld -z max-page-size=0x1000 -z noexecstack $(filter %.o,$^) -o $@
 
 $(VIRTIO_BLK_FIXTURES): %.elf: %.elf64
 	$(OBJCOPY) --strip-all -O elf32-i386 $< $@
 
-$(BUILD)/io-cancel-program: tests/io_cancel_program.asm src/scheduler.inc src/user_abi.inc | $(BUILD)
-	$(NASM) -f bin -Isrc/ $< -o $@
+$(BUILD)/io-cancel-program: tests/io_cancel_program.asm tests/io_cancel.inc src/scheduler.inc src/user_abi.inc | $(BUILD)
+	$(NASM) -f bin -Isrc/ -Itests/ $< -o $@
 
 test-virtio-blk: $(VIRTIO_BLK_FAST_FIXTURES)
 	bash tests/virtio_blk_irq_boot.sh "$(BUILD)"
 
-# The in-flight cancellation race depends on throttled host I/O timing.
-test-virtio-blk-irq: test-virtio-blk $(KERNEL) $(BUILD)/virtio-blk-drop-irq.elf $(BUILD)/mandelbrot $(BUILD)/hexdump $(BUILD)/io-cancel-program
+# Exercise real IRQ delivery and fallback on a throttled device.
+test-virtio-blk-irq: test-virtio-blk $(VIRTIO_BLK_CANCEL_FIXTURES) $(BUILD)/mandelbrot $(BUILD)/hexdump $(BUILD)/io-cancel-program
 	bash tests/virtio_blk_irq_boot.sh "$(BUILD)" throttled
 
 hello: $(BUILD)/hello.tar
@@ -194,7 +205,7 @@ HEXDUMP_FIXTURES := $(addprefix $(BUILD)/user-fixture-,file_api file_fault file_
 $(BUILD)/job-handles: tests/job_handles.asm src/user_abi.inc | $(BUILD)
 	$(NASM) -f bin -Isrc/ $< -o $@
 
-test-hexdump: $(KERNEL) $(BUILD)/hexdump.tar $(BUILD)/hello $(HEXDUMP_FIXTURES) $(BUILD)/job-handles
+test-hexdump: $(KERNEL) $(BUILD)/hexdump.tar $(BUILD)/hello $(HEXDUMP_FIXTURES) $(BUILD)/job-handles $(BUILD)/smp-fixture-one_page.elf $(BUILD)/smp-fixture-two_pages.elf
 	bash tests/hexdump_boot.sh "$(BUILD)"
 
 test-tftp: test-tftp-e1000 test-tftp-virtio test-tftp-disk-faults
@@ -244,7 +255,7 @@ test-pages: $(BUILD)/test_pages
 $(BUILD)/smp-fixture-%.o: tests/smp_boot_fixture.asm src/os_constants.inc | $(BUILD)
 	$(NASM) -f elf64 -Isrc/ -DTEST_$* $< -o $@
 
-$(BUILD)/smp-fixture-missing_map.elf64 $(BUILD)/smp-fixture-one_page.elf64: SMP_WRAPPERS := --wrap=smp_init
+$(BUILD)/smp-fixture-missing_map.elf64 $(BUILD)/smp-fixture-one_page.elf64 $(BUILD)/smp-fixture-two_pages.elf64: SMP_WRAPPERS := --wrap=smp_init
 $(BUILD)/smp-fixture-tftp_low_memory.elf64 $(BUILD)/smp-fixture-tftp_disk_memory.elf64: SMP_WRAPPERS := --wrap=smp_init
 $(BUILD)/smp-fixture-delayed_ap.elf64: SMP_WRAPPERS := --wrap=pit_delay_us --wrap=console_readline --wrap=smp_ping_irq --wrap=apic_send_ipi
 $(BUILD)/smp-fixture-lost_ping.elf64 $(BUILD)/smp-fixture-stop_retry.elf64: SMP_WRAPPERS := --wrap=apic_send_ipi

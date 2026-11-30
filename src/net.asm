@@ -60,6 +60,7 @@ extern virtio_irq_mask, virtio_irq_arm
 extern virtio_blk_irq_ack, pci_irq_return
 
 section .text
+extern jobs_network_checkpoint
 global command_net
 global net_frame_receive
 global net_frame_send
@@ -487,6 +488,7 @@ wait_descriptor:
     call    timer_ns
     cmp     rax, r12
     jae     .timeout
+    call    jobs_network_checkpoint
     pause
     jmp     .next
 .ready:
@@ -611,7 +613,10 @@ wait_virtio_rx:
     jnz     .done
     call    timer_ns
     cmp     rax, r13
-    jb      .next
+    jae     .timeout
+    call    jobs_network_checkpoint
+    jmp     .next
+.timeout:
     lea     rax, [rel rx_timeout]
 .done:
     pop     r13

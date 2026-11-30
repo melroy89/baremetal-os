@@ -188,10 +188,29 @@ fat_range_position:
     add     rsp, 8
     ret
 
-; Each table holds pointers to bitmap pages. Allocate only entries needed
-; by this cursor, including when multiple reads interleave with a checker.
+; Index the first few bitmap pages directly, without allocating tables.
+; Cache the last bitmap for sequential cluster walks.
 fat_range_mark:
     push    r13
+    mov     rax, [r12 + fat_range.last_bitmap]
+    mov     ecx, ebx
+    shr     ecx, FAT_BITMAP_SHIFT
+    test    rax, rax
+    jz      .search
+    cmp     ecx, [r12 + fat_range.last_index]
+    je      .mark
+.search:
+    lea     r13, [r12 + fat_range.inline]
+.inline:
+    mov     rax, [r13 + fat_bitmap_ref.page]
+    test    rax, rax
+    jz      .allocate_inline
+    cmp     ecx, [r13 + fat_bitmap_ref.index]
+    je      .cache
+    add     r13, fat_bitmap_ref_size
+    lea     rax, [r12 + fat_range.tables]
+    cmp     r13, rax
+    jb      .inline
     mov     eax, ebx
     shr     eax, FAT_BITMAP_SHIFT + FAT_RANGE_TABLE_SHIFT
     lea     r13, [r12 + fat_range.tables + rax * 8]
@@ -209,11 +228,23 @@ fat_range_mark:
     lea     r13, [rax + rcx * 8]
     mov     rax, [r13]
     test    rax, rax
-    jnz     .mark
+    jnz     .cache
     call    fat_range_alloc_page
     test    rax, rax
     jz      .oom
     mov     [r13], rax
+    jmp     .cache
+.allocate_inline:
+    mov     [r13 + fat_bitmap_ref.index], ecx
+    call    fat_range_alloc_page
+    test    rax, rax
+    jz      .oom
+    mov     [r13 + fat_bitmap_ref.page], rax
+.cache:
+    mov     ecx, ebx
+    shr     ecx, FAT_BITMAP_SHIFT
+    mov     [r12 + fat_range.last_index], ecx
+    mov     [r12 + fat_range.last_bitmap], rax
 .mark:
     mov     ecx, ebx
     and     ecx, FAT_BITMAP_BITS - 1
@@ -255,8 +286,21 @@ fat_range_close:
     push    r13
     push    r14
     sub     rsp, 8
-    lea     r12, [rdi + fat_range.tables]
-    lea     r13, [r12 + FAT_RANGE_TABLES * 8]
+    mov     qword [rdi + fat_range.last_bitmap], 0
+    lea     r12, [rdi + fat_range.inline]
+    lea     r13, [rdi + fat_range.tables]
+.inline:
+    mov     rdi, [r12 + fat_bitmap_ref.page]
+    test    rdi, rdi
+    jz      .tables
+    mov     qword [r12 + fat_bitmap_ref.page], 0
+    add     r12, fat_bitmap_ref_size
+    call    page_free
+    cmp     r12, r13
+    jb      .inline
+.tables:
+    mov     r12, r13
+    add     r13, FAT_RANGE_TABLES * 8
 .table:
     mov     r14, [r12]
     mov     qword [r12], 0

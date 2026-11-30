@@ -6,6 +6,8 @@ default rel
 %include "build_id.inc"
 
 %define BOOT_LOG_CAPACITY 4
+%define COMMAND_ARGS 1
+%define COMMAND_DURING_IO 2
 
 extern g_mb_magic
 extern g_mb_info
@@ -45,7 +47,7 @@ extern command_mount, command_umount
 extern command_echo
 extern launch_program_path
 extern command_jobs, command_fg, command_kill
-extern jobs_shutdown
+extern jobs_shutdown, jobs_drain_io
 
 section .text
 global kernel_main, prompt
@@ -160,12 +162,16 @@ kernel_main:
     cmp     byte [r13], ' '
     je      .skip_space
 .arguments:
-    mov     rdi, r13
-    cmp     byte [rdi], 0
+    cmp     byte [r13], 0
     je      .invoke
-    cmp     qword [rbx + 16], 0         ; Does this command accept arguments?
+    test    byte [rbx + 16], COMMAND_ARGS
     je      .unknown
 .invoke:
+    test    byte [rbx + 16], COMMAND_DURING_IO
+    jnz     .handler
+    call    jobs_drain_io
+.handler:
+    mov     rdi, r13
     call    [rbx + 8]
 .command_done:
     call    console_cancel_end
@@ -185,6 +191,8 @@ kernel_main:
     cmp     byte [rdi + 2], '/'
     jne     .unknown
 .launch_path:
+    call    jobs_drain_io
+    mov     rdi, r14
     call    launch_program_path
     jmp     .command_done
 
@@ -280,6 +288,7 @@ command_version:
 
 command_reboot:
     sub     rsp, 8
+    call    jobs_drain_io
     call    vfs_shutdown
     test    rax, rax
     jnz     power_error
@@ -342,6 +351,7 @@ command_uptime:
 
 command_halt:
     sub     rsp, 8
+    call    jobs_drain_io
     call    vfs_shutdown
     test    rax, rax
     jnz     power_error
@@ -479,12 +489,13 @@ exit_name:         db "exit", 0
 
 align 8
 commands:
-    ; Name, handler, accepts arguments
-    dq help_name, command_help, 0
-    dq info_name, command_info, 0
+    ; Name, handler, flags. Only handlers independent of VFS and block state
+    ; may execute while a file request is suspended.
+    dq help_name, command_help, COMMAND_DURING_IO
+    dq info_name, command_info, COMMAND_DURING_IO
     dq cpu_name, command_cpu, 1
-    dq mem_name, command_mem, 0
-    dq memmap_name, command_memmap, 0
+    dq mem_name, command_mem, COMMAND_DURING_IO
+    dq memmap_name, command_memmap, COMMAND_DURING_IO
     dq lspci_name, command_lspci, 1
     dq disk_name, command_disk, 1
     dq net_name, command_net, 1
@@ -508,18 +519,18 @@ commands:
     dq touch_name, command_touch, 1
     dq mkdir_name, command_mkdir, 1
     dq rm_name, command_rm, 1
-    dq uptime_name, command_uptime, 0
-    dq log_name, command_log, 0
-    dq history_name, command_history, 0
-    dq jobs_name, command_jobs, 0
-    dq fg_name, command_fg, 1
-    dq kill_name, command_kill, 1
-    dq version_name, command_version, 0
-    dq clear_name, console_clear, 0
-    dq reboot_name, command_reboot, 0
-    dq halt_name, command_halt, 0
-    dq quit_name, command_halt, 0
-    dq exit_name, command_halt, 0
+    dq uptime_name, command_uptime, COMMAND_DURING_IO
+    dq log_name, command_log, COMMAND_DURING_IO
+    dq history_name, command_history, COMMAND_DURING_IO
+    dq jobs_name, command_jobs, COMMAND_DURING_IO
+    dq fg_name, command_fg, COMMAND_ARGS | COMMAND_DURING_IO
+    dq kill_name, command_kill, COMMAND_ARGS | COMMAND_DURING_IO
+    dq version_name, command_version, COMMAND_DURING_IO
+    dq clear_name, console_clear, COMMAND_DURING_IO
+    dq reboot_name, command_reboot, COMMAND_DURING_IO
+    dq halt_name, command_halt, COMMAND_DURING_IO
+    dq quit_name, command_halt, COMMAND_DURING_IO
+    dq exit_name, command_halt, COMMAND_DURING_IO
     dq 0
 
 section .bss

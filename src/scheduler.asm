@@ -27,8 +27,10 @@ struc sched_cpu
     .current:   resq 1
     .epoch:     resq 1
     .reserved:  resq 1
+    .retry_at:  resq 1
     .slice_end: resq 1
     .idle:      resb 1
+    .idle_io:   resb 1
     .wake_seen: resb 1
     .apic_id:   resb 1
     .tss:       resb TSS_SIZE
@@ -42,7 +44,8 @@ extern g_smp_online_cpus
 extern user_cpu_prepare
 extern pit_delay_us, timer_ns, net_timer, console_input_irq
 extern jobs_syscall, jobs_file_request, jobs_roots, jobs_roots_end, user_ap_irq_return
-extern jobs_write_locked
+extern jobs_write_locked, jobs_worker_stack
+extern jobs_io_active
 %ifdef TEST_SCHEDULER_RETIREMENT
 extern scheduler_fixture_retirement
 %endif
@@ -51,9 +54,10 @@ global scheduler_pit_irq, scheduler_lapic_irq, scheduler_wake_irq
 global scheduler_ap_entry, scheduler_spurious_irq, scheduler_cpu_epoch
 global scheduler_console_irq
 global scheduler_runtime_init, scheduler_runtime_step, scheduler_runtime_active
-global scheduler_bsp_idle
+global scheduler_bsp_idle, scheduler_bsp_idle_no_io
 global scheduler_ap_enabled, scheduler_pit_active
 global scheduler_submit, scheduler_cancel_process, scheduler_lock, scheduler_unlock
+global scheduler_io_pending
 global scheduler_init_frame
 global scheduler_parallelism
 global scheduler_service_io, scheduler_refill_output_locked
@@ -139,16 +143,65 @@ scheduler_runtime_init:
     cmova   eax, ecx
     mov     [rel scheduler_parallelism], eax
     mov     byte [rel scheduler_ap_enabled], 1
-    xor     edi, edi
-    mov     esi, APIC_WAKE_VECTOR | (3 << 18) ; All APs, excluding the BSP.
-    call    apic_send_ipi
+    cmp     dword [rel g_smp_online_cpus], 1
+    jbe     .restore
+    mov     byte [rel ap_start_pending], 1
+    call    wake_scheduler_aps
 .restore:
     pop     r15
 .done:
     ret
 
+; Stop only after the online APs have reached scheduler setup. Transport
+; completion does not guarantee that an AP observed the interrupt.
+wake_scheduler_aps:
+    push    r12
+    mov     eax, [rel g_smp_online_cpus]
+    dec     eax
+    cmp     [rel ap_start_seen], eax
+    jae     .seen
+    call    timer_ns
+    cmp     rax, [rel ap_start_retry_at]
+    jb      .done
+    add     rax, QUANTUM_NS
+    mov     [rel ap_start_retry_at], rax
+    mov     r12d, WAKE_SEND_ATTEMPTS
+.send:
+    xor     edi, edi
+    mov     esi, APIC_WAKE_VECTOR | (3 << 18) ; All APs, excluding the BSP.
+    mov     rdx, [rel lapic_base]
+%ifdef TEST_REJECT_SCHEDULER_AP_WAKE
+    cmp     byte [rel ap_start_fault], 2
+    jae     .transport
+    inc     byte [rel ap_start_fault]
+    xor     eax, eax                   ; Second attempt is accepted but lost.
+    cmp     byte [rel ap_start_fault], 2
+    je      .result
+    mov     eax, APIC_IPI_NOT_SENT
+    jmp     .result
+.transport:
+%endif
+    call    apic_send_ipi
+.result:
+    test    eax, eax
+    jz      .done
+    dec     r12d
+    jnz     .send
+    jmp     .done
+.seen:
+    mov     byte [rel ap_start_pending], 0
+.done:
+    pop     r12
+    ret
+
 ; Run at most one BSP quantum and return to the shell or foreground wait.
 scheduler_runtime_step:
+    cmp     byte [rel ap_start_pending], 0
+    je      .dispatch
+    sub     rsp, 8
+    call    wake_scheduler_aps
+    add     rsp, 8
+.dispatch:
     cmp     dword [rel living], 0
     je      .done
     push    rbx
@@ -177,9 +230,17 @@ scheduler_runtime_step:
 ; Called by the shell after synchronous I/O and console work. Those calls
 ; may already have consumed the one-shot timer armed at the last dispatch.
 scheduler_bsp_idle:
+    mov     eax, 1
+    jmp     bsp_idle
+scheduler_bsp_idle_no_io:
+    xor     eax, eax
+bsp_idle:
     cmp     dword [rel living], 0
+    jne     .arm
+    cmp     byte [rel ap_start_pending], 0
     je      .no_jobs
-    sub     rsp, 8
+.arm:
+    push    rax
     cmp     qword [rel lapic_base], 0
     jne     .lapic
     in      al, PIC_MASTER_DATA
@@ -192,11 +253,22 @@ scheduler_bsp_idle:
 .lapic:
     call    timer_arm
 .restore:
-    add     rsp, 8
+    pop     rax
     call    lock_queue
     cmp     qword [rel ready_head], 0
     jne     unlock_queue
+    test    al, al
+    jz      .idle
+    cmp     byte [rel jobs_io_active], 0
+    jne     .active_io
+    cmp     dword [rel io_waiting], 0
+    jne     unlock_queue
+    jmp     .idle
+.active_io:
+    xor     eax, eax
+.idle:
     mov     rdi, [rel host_cpu]
+    mov     [rdi + sched_cpu.idle_io], al
     call    mark_idle
     call    unlock_queue
     sti
@@ -266,7 +338,8 @@ cancel_thread_locked:
     jz      .done
     cmp     eax, SCHED_RETIRING
     jae     .done
-    mov     byte [r10 + sched_thread.cancelled], 1
+    mov     rdi, r10
+    call    mark_cancelled_locked
     cmp     eax, SCHED_BLOCKED
     jne     .done
     cmp     byte [r10 + sched_thread.wait_kind], SCHED_WAIT_IO_ACTIVE
@@ -274,6 +347,18 @@ cancel_thread_locked:
     mov     rdi, r10
     call    unlink_waiter
     call    enqueue
+.done:
+    ret
+
+; rdi = thread. Invalidate an OPEN result that has yet to reach user mode.
+mark_cancelled_locked:
+    mov     byte [rdi + sched_thread.cancelled], 1
+    mov     rdx, [rdi + sched_thread.process]
+    test    rdx, rdx
+    jz      .done
+    cmp     [rdx + sched_process.open_owner], rdi
+    jne     .done
+    mov     qword [rdx + sched_process.open_owner], SCHED_OPEN_ABANDONED
 .done:
     ret
 
@@ -309,6 +394,8 @@ scheduler_ap_entry:
     mov     [r15 + sched_cpu.stack_top], rsp
     call    load_ap_tss
     call    user_cpu_prepare
+    ; Record arrival even if this AP cannot execute user code.
+    lock inc dword [rel ap_start_seen]
     test    eax, eax
     jz      park_cpu
     mov     rax, cr0
@@ -636,6 +723,21 @@ save_user:
     jae     .invalid_locked
     cmp     dword [rdi + sched_process.live], 1
     jne     .invalid_locked
+    ; Allocate every requested lane before publishing the legacy batch.
+    mov     r13d, 1
+    mov     r14, [rdi + sched_process.threads]
+.legacy_stacks:
+    cmp     r13d, [rel scheduler_parallelism]
+    jae     .legacy_begin
+    add     r14, sched_thread_size
+    mov     rdi, r14
+    call    jobs_worker_stack
+    test    rax, rax
+    jz      .invalid_locked
+    inc     r13d
+    jmp     .legacy_stacks
+.legacy_begin:
+    mov     rdi, [rbx + sched_thread.process]
     mov     byte [rdi + sched_process.legacy_started], 1
     mov     byte [rdi + sched_process.legacy_failed], 0
     mov     r13d, 1
@@ -789,7 +891,8 @@ save_user:
     jc      .invalid_locked
     cmp     dword [rax + sched_thread.state], SCHED_RETIRING
     jae     .invalid_locked
-    mov     byte [rax + sched_thread.cancelled], 1
+    mov     rdi, rax
+    call    mark_cancelled_locked
     cmp     dword [rax + sched_thread.state], SCHED_BLOCKED
     jne     .cancel_sent
     cmp     byte [rax + sched_thread.wait_kind], SCHED_WAIT_IO_ACTIVE
@@ -839,7 +942,18 @@ save_user:
     jmp     dispatch_locked
 .blocked_or_retiring:
     cmp     dword [rbx + sched_thread.state], SCHED_RETIRING
+    je      retire_locked
+    cmp     byte [rbx + sched_thread.wait_kind], SCHED_WAIT_IO
     jne     dispatch_locked
+    mov     rax, [rel host_cpu]
+    cmp     byte [rax + sched_cpu.idle_io], 0
+    je      dispatch_locked
+    cmp     qword [rax + sched_cpu.reserved], 0
+    jne     dispatch_locked
+    call    reserve_target
+    call    unlock_queue
+    call    send_wake
+    jmp     dispatch
 retire_locked:
     lea     rax, [rel pml4_table]
     mov     cr3, rax
@@ -958,6 +1072,9 @@ dispatch_locked:
     je      .wake
     mov     rax, [rbx + sched_thread.process]
     bts     qword [rax + sched_process.cpu_mask], rcx
+    cmp     [rax + sched_process.open_owner], rbx
+    jne     .wake
+    mov     qword [rax + sched_process.open_owner], 0
 .wake:
     call    reserve_wake
     call    unlock_queue
@@ -1046,6 +1163,16 @@ dispatch_idle:
     je      .idle
     cmp     r15, [rel host_cpu]
     je      return_to_bsp
+    ; The BSP already checks scheduling work at its service ticks. APs
+    ; can leave their timer off until there is a runnable thread.
+    lea     rax, [rel pml4_table]
+    mov     cr3, rax
+    mov     rdi, r15
+    call    mark_idle
+    call    unlock_queue
+    mov     rax, [rel lapic_base]
+    mov     dword [rax + LAPIC_INITIAL], 0
+    jmp     .halt
 .idle:
     lea     rax, [rel pml4_table]
     mov     cr3, rax
@@ -1089,6 +1216,7 @@ clear_idle:
     dec     dword [rel idle_count]
     inc     qword [rel scheduler_idle_wakes]
     mov     byte [rdi + sched_cpu.idle], 0
+    mov     byte [rdi + sched_cpu.idle_io], 0
     mov     qword [rdi + sched_cpu.reserved], 0
 .done:
     ret
@@ -1166,15 +1294,41 @@ reserve_wake:
     cmp     byte [rax + sched_cpu.idle], 0
     je      .advance
     cmp     qword [rax + sched_cpu.reserved], 0
+    je      reserve_target
+    ; The BSP owns the watchdog for lost runtime wakes. Retry a reservation
+    ; only when work is still ready and its epoch has gone unobserved.
+    cmp     byte [rel scheduler_runtime_active], 0
+    je      .advance
+    cmp     r15, [rel host_cpu]
     jne     .advance
-    mov     r14, [rax + sched_cpu.epoch]
-    mov     [rax + sched_cpu.reserved], r14
-    mov     r13, rax
-    ret
+    push    rax
+    push    rcx
+    call    timer_ns
+    mov     rdx, rax
+    pop     rcx
+    pop     rax
+    cmp     rdx, [rax + sched_cpu.retry_at]
+    jb      .advance
+    jmp     reserve_target
 .advance:
     add     rax, sched_cpu_size
     dec     ecx
     jnz     .next
+.done:
+    ret
+
+; rax = an idle CPU with no reservation, under the queue lock.
+reserve_target:
+    mov     r14, [rax + sched_cpu.epoch]
+    mov     [rax + sched_cpu.reserved], r14
+    mov     r13, rax
+    cmp     byte [rel scheduler_runtime_active], 0
+    je      .done
+    sub     rsp, 8
+    call    timer_ns
+    add     rsp, 8
+    add     rax, IDLE_NS
+    mov     [r13 + sched_cpu.retry_at], rax
 .done:
     ret
 
@@ -1188,7 +1342,12 @@ send_wake:
     cmp     [r13 + sched_cpu.reserved], r14
     jne     .unlock
     cmp     qword [rel ready_head], 0
+    jne     .send
+    cmp     byte [r13 + sched_cpu.idle_io], 0
     je      .withdraw
+    cmp     dword [rel io_waiting], 0
+    je      .withdraw
+.send:
     call    unlock_queue
     movzx   edi, byte [r13 + sched_cpu.apic_id]
     mov     esi, APIC_WAKE_VECTOR
@@ -1384,6 +1543,10 @@ unlink_waiter:
 
 ; One BSP transaction per checkpoint. The parked frame and process stay
 ; pinned from claim through final copy-back or cancellation.
+scheduler_io_pending:
+    mov     eax, [rel io_waiting]
+    ret
+
 scheduler_service_io:
     cmp     dword [rel io_waiting], 0
     je      .none
@@ -1479,6 +1642,10 @@ spawn_locked:
     jnz     .find
     jmp     .invalid
 .slot:
+    mov     rdi, rbx
+    call    jobs_worker_stack
+    test    rax, rax
+    jz      .invalid
     mov     byte [rbx + sched_thread.wait_kind], 0
     mov     byte [rbx + sched_thread.joined], 0
     mov     byte [rbx + sched_thread.cancelled], 0
@@ -1708,6 +1875,7 @@ idle_count:     resd 1
 sleeping_count: resd 1
 io_cursor:      resd 1
 io_waiting:     resd 1
+ap_start_seen:  resd 1
 alignb 8
 scheduler_empty_wakes: resq 1
 scheduler_dispatches: resq 1
@@ -1720,5 +1888,11 @@ scheduler_io_cancellations: resq 1
 scheduler_started: resb 1
 scheduler_runtime_active: resb 1
 scheduler_ap_enabled: resb 1
+ap_start_pending: resb 1
+%ifdef TEST_REJECT_SCHEDULER_AP_WAKE
+ap_start_fault: resb 1
+%endif
+alignb 8
+ap_start_retry_at: resq 1
 scheduler_pit_active: resb 1
 bsp_dispatched: resb 1

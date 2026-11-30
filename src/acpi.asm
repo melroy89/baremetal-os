@@ -12,7 +12,7 @@ default rel
 %define ELCR_SLAVE 0x4d1
 %define POWER_BUTTON (1 << 8)
 
-extern timer_ns
+extern timer_ns, device_irq_return
 global acpi_find_table, acpi_power_init, acpi_power_irq
 global acpi_power_poll, acpi_power_take
 
@@ -258,7 +258,7 @@ acpi_power_irq:
     out     PIC_MASTER_CMD, al
     pop     rdx
     pop     rax
-    iretq
+    jmp     device_irq_return
 
 ; Latch a sticky power-button event, including when commands held IF clear.
 acpi_power_poll:
