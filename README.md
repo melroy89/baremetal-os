@@ -12,6 +12,7 @@ Bare Metal OS is a small operating system written in x86-64 assembly and designe
 - Browse multiple mounted volumes with `cd` and `ls`, read files with `cat`, and copy them between volumes with `cp`.
 - IPv4 networking with `virtio-net` and Intel `e1000` adapters, including ARP, UDP, `ping`, DHCP, DNS, and TFTP file transfers.
 - Tools to inspect CPUs, memory, and PCI devices.
+- Optional `make menuconfig` to select network drivers, set DHCP startup behaviour, and bundle apps into the bootable ISO.
 
 ## Download
 
@@ -104,11 +105,15 @@ make
 
 The kernel is `build/baremetal-os.elf`. With QEMU/KVM set up, use `make os-run` to build and boot it directly, or `make os-run SMP=4` for four vCPUs.
 
-### Configure a build
+### Optional build configuration
 
-Run `make menuconfig` to choose NIC drivers, DHCP startup, and which apps to include in a bootable ISO. The optional editor requires Rust 1.88 or newer and Cargo. If your distribution ships an older toolchain, install a newer one. Save to `.config`, then run `make`. Plain builds do not require Rust.
+With no saved configuration, `make` builds the standard ELF. And is sufficient for most people.
 
-Use `make CONFIG=path/to/config` for a named configuration or `make CONFIG=` to build with the standard defaults. Configuration files use one `KEY=y` or `KEY=n` per line. Run `make size-report` to compare your ELF with a default build from the same checkout.
+To choose NIC drivers, DHCP startup, or which apps to include in a bootable ISO, run `make menuconfig`, save to `.config`, and run `make` again. Configuration files use one `KEY=y` or `KEY=n` per line. This `menuconfig` editor is optional and requires Rust 1.88 or newer and Cargo.
+
+Once you have `.config` file in place, just use `make` to build the kernel or use `make CONFIG=path/to/config` for a named configuration.
+
+Run `make size-report` to compare your ELF with a default build from the same checkout.
 
 ### Build a BIOS and UEFI bootable ISO
 
