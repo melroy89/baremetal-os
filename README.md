@@ -7,10 +7,11 @@ Bare Metal OS is a small operating system written in x86-64 assembly and designe
 **Key features**
 
 - Fast direct kernel boot in QEMU/KVM, plus ISO boot on BIOS and UEFI.
+- Preemptive multicore scheduling for ring 3 programs, with job control via `&`, `jobs`, `fg`, and `kill`.
 - IDE and modern virtio-blk storage with GPT partition inspection, with writable ext2, FAT32, and a built-in RAM filesystem.
 - Browse multiple mounted volumes with `cd` and `ls`, read files with `cat`, and copy them between volumes with `cp`.
-- Multicore startup and tools to inspect CPUs, memory, and PCI devices.
 - IPv4 networking with `virtio-net` and Intel `e1000` adapters, including ARP, UDP, `ping`, DHCP, DNS, and TFTP file transfers.
+- Tools to inspect CPUs, memory, and PCI devices.
 
 ## Download
 
