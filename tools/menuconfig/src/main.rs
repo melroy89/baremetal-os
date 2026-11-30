@@ -791,18 +791,28 @@ fn render(frame: &mut Frame, app: &mut App, targets: &mut ClickTargets) {
         Paragraph::new(hint).wrap(Wrap { trim: true })
     };
     frame.render_widget(message, Rect::new(footer.x, footer.y, footer.width, 1));
+    let actions: Vec<_> = actions
+        .iter()
+        .enumerate()
+        .map(|(index, &(label, code))| {
+            let style = if index == 0 {
+                Style::default().fg(Color::Cyan).bold()
+            } else {
+                Style::default()
+            };
+            let action = Line::from(vec![
+                Span::styled(code.to_string(), highlight()),
+                Span::raw(" "),
+                Span::styled(label, style),
+            ]);
+            (action, code)
+        })
+        .collect();
+    let action_width: usize = actions.iter().map(|(action, _)| action.width()).sum();
+    let spare_width = usize::from(footer.width).saturating_sub(action_width);
+    let gap = (spare_width / actions.len().saturating_sub(1).max(1)).clamp(1, 3) as u16;
     let mut x = footer.x;
-    for (index, &(label, code)) in actions.iter().enumerate() {
-        let style = if index == 0 {
-            Style::default().fg(Color::Cyan).bold()
-        } else {
-            Style::default()
-        };
-        let action = Line::from(vec![
-            Span::styled(code.to_string(), highlight()),
-            Span::raw(" "),
-            Span::styled(label, style),
-        ]);
+    for (action, code) in actions {
         let width = action.width() as u16;
         if width > footer.right().saturating_sub(x) {
             break;
@@ -810,7 +820,7 @@ fn render(frame: &mut Frame, app: &mut App, targets: &mut ClickTargets) {
         let area = Rect::new(x, footer.y + 1, width, 1);
         frame.render_widget(Paragraph::new(action), area);
         targets.push((area, Click::Key(code)));
-        x += width + if footer.width < 64 { 1 } else { 3 };
+        x += width + gap;
     }
 }
 
@@ -1006,7 +1016,14 @@ mod tests {
                 &[("Discard & quit", Enter), ("Return to editing", Esc)],
             ),
         ];
-        for (width, height, footer_row) in [(58, 17, 16), (80, 24, 22), (200, 50, 25)] {
+        for (width, height, footer_row) in [
+            (58, 17, 16),
+            (63, 24, 22),
+            (64, 24, 22),
+            (65, 24, 22),
+            (80, 24, 22),
+            (200, 50, 25),
+        ] {
             let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
             let mut app = App::new(".config".into(), "").unwrap();
             let mut targets = ClickTargets::new();
