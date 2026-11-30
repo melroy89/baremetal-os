@@ -104,6 +104,12 @@ make
 
 The kernel is `build/baremetal-os.elf`. With QEMU/KVM set up, use `make os-run` to build and boot it directly, or `make os-run SMP=4` for four vCPUs.
 
+### Configure a build
+
+Run `make menuconfig` to choose NIC drivers, DHCP startup, and which apps to include in a bootable ISO. The optional editor requires Rust 1.88 or newer and Cargo. If your distribution ships an older toolchain, install a newer one. Save to `.config`, then run `make`. Plain builds do not require Rust.
+
+Use `make CONFIG=path/to/config` for a named configuration or `make CONFIG=` to build with the standard defaults. Configuration files use one `KEY=y` or `KEY=n` per line. Run `make size-report` to compare your ELF with a default build from the same checkout.
+
 ### Build a BIOS and UEFI bootable ISO
 
 Install both GRUB platform packages for a hybrid image. GRUB uses the platform modules available when it builds the ISO.
@@ -117,7 +123,7 @@ The image is `build/baremetal-os.iso`. If you added a GRUB platform after buildi
 
 ### Run the tests
 
-Run `make test` for the same suite as GitHub Actions, or use a focused target such as `make test-fat32`, `make test-tftp`, or `make test-boot`. The full suite needs the build and ISO tools above, plus QEMU, OVMF, `qemu-img`, `sgdisk`, `dosfstools`, `e2fsprogs`, `socat`, and a host C compiler with libc headers for the TFTP test peer.
+Run `make test` for the same suite as GitHub Actions, or use a focused target such as `make test-fat32`, `make test-tftp`, or `make test-boot`. Tests use the standard configuration and build separately when a custom configuration is active. The full suite needs the build and ISO tools above, plus QEMU, OVMF, `qemu-img`, `sgdisk`, `dosfstools`, `e2fsprogs`, `socat`, and a host C compiler with libc headers for the TFTP test peer.
 
 ### Kernel overview
 

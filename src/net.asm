@@ -1,8 +1,9 @@
-; Polled, single-interface Ethernet for QEMU's 82540EM (e1000).
+; Single-interface Ethernet with selectable e1000 and VirtIO backends.
 bits 64
 default rel
 
 %include "os_constants.inc"
+%include "kernel_config.inc"
 
 %define E1000_ID    0x100E8086
 %define PCI_CMD     4
@@ -53,10 +54,12 @@ extern console_write_cstr
 extern format_hex_raw
 extern write_u64
 extern ip_command, ip_info, ip_mode, ip_usage
+%if CONFIG_VIRTIO_NET
 extern virtio_init, virtio_shutdown, virtio_link
 extern virtio_rx_poll, virtio_rx_boundary, virtio_rx_recycle
 extern virtio_tx_submit, virtio_tx_complete
 extern virtio_irq_mask, virtio_irq_arm
+%endif
 extern virtio_blk_irq_ack, pci_irq_return
 
 section .text
@@ -160,12 +163,20 @@ command_net:
     lea     rdi, [rel link_down]
 .print_info:
     call    console_write_cstr
+%if CONFIG_E1000
     lea     rdi, [rel e1000_driver]
+%endif
+%if CONFIG_E1000 && CONFIG_VIRTIO_NET
     cmp     byte [rel backend], 2
     jne     .driver
+%endif
+%if CONFIG_VIRTIO_NET
     lea     rdi, [rel virtio_driver]
+%endif
+%if CONFIG_E1000 || CONFIG_VIRTIO_NET
 .driver:
     call    console_write_cstr
+%endif
     lea     rdi, [rel irq_polling]
     cmp     byte [rel net_irq_line], 0
     je      .irq_mode
@@ -241,6 +252,7 @@ require_link:
 .done:
     ret
 
+%if CONFIG_E1000
 find_nic:
     xor     eax, eax
     cmp     esi, E1000_ID
@@ -249,48 +261,78 @@ find_nic:
     inc     eax
 .done:
     ret
+%endif
 
 net_init:
+%if CONFIG_E1000 || CONFIG_VIRTIO_NET
     cmp     byte [rel backend], 0
     jne     .ready
     push    rbx
+%if CONFIG_VIRTIO_NET
     call    virtio_init
     test    rax, rax
     jz      .virtio
+%endif
+%if CONFIG_E1000 && CONFIG_VIRTIO_NET
     mov     rbx, rax
+%endif
+%if CONFIG_E1000
     call    e1000_init
     test    rax, rax
     jnz     .fallback_error
     mov     byte [rel backend], 1
     jmp     .done
 .fallback_error:
+%if CONFIG_VIRTIO_NET
     cmp     rbx, 1
     cmovne  rax, rbx
+%endif
     jmp     .done
+%elif CONFIG_VIRTIO_NET
+    cmp     rax, 1                    ; Driver's no-device sentinel
+    jne     .done
+    lea     rax, [rel no_supported_nic]
+    jmp     .done
+%endif
+%if CONFIG_VIRTIO_NET
 .virtio:
     mov     byte [rel backend], 2
+%endif
 .done:
     pop     rbx
     ret
 .ready:
     xor     eax, eax
     ret
+%else
+    lea     rax, [rel no_supported_nic]
+    ret
+%endif
 
 net_link:
+%if CONFIG_VIRTIO_NET
     cmp     byte [rel backend], 2
     je      virtio_link
+%endif
+%if CONFIG_E1000
     mov     rax, [rel nic_mmio]
     mov     eax, [rax + REG_STATUS]
     shr     eax, 1
     and     eax, 1
+%else
+    xor     eax, eax
+%endif
     ret
 
 net_shutdown:
     sub     rsp, 8
     call    net_irq_disable
     add     rsp, 8
+%if CONFIG_VIRTIO_NET
     cmp     byte [rel backend], 2
     je      virtio_shutdown
+%endif
+%if CONFIG_E1000
     mov     rax, [rel nic_mmio]
     test    rax, rax
     jz      .done
@@ -305,8 +347,10 @@ net_shutdown:
     and     edx, ~4
     jmp     set_command
 .done:
+%endif
     ret
 
+%if CONFIG_E1000
 e1000_init:
     cmp     qword [rel nic_mmio], 0
     jne     .ready
@@ -468,6 +512,7 @@ e1000_init:
 .ready:
     xor     eax, eax
     ret
+%endif
 
 set_command:
     mov     edi, [rel nic_bdf]
@@ -475,6 +520,7 @@ set_command:
     jmp     pci_config_write16
 
 ; rdi = completion byte. Return CF set on timeout.
+%if CONFIG_E1000
 wait_descriptor:
     push    rbx
     push    r12
@@ -502,6 +548,7 @@ wait_descriptor:
     pop     r12
     pop     rbx
     ret
+%endif
 
 ; rdi = caller buffer, rsi = capacity. Return error string in rax or
 ; zero with frame length in edx. DMA buffers stay private to the driver.
@@ -522,8 +569,11 @@ receive_frame:
     call    require_link
     test    rax, rax
     jnz     .done
+%if CONFIG_VIRTIO_NET
     cmp     byte [rel backend], 2
     je      .virtio
+%endif
+%if CONFIG_E1000
     mov     r12d, [rel rx_next]
     mov     ebx, r12d
     shl     ebx, 4
@@ -578,6 +628,8 @@ receive_frame:
 .timeout:
     lea     rax, [rel rx_timeout]
     jmp     .done
+%endif
+%if CONFIG_VIRTIO_NET
 .virtio:
     mov     rdi, r13
     mov     rsi, r14
@@ -587,6 +639,7 @@ receive_frame:
     jmp     .done
 .virtio_poll:
     call    virtio_rx_poll
+%endif
 .done:
     pop     r15
     pop     r14
@@ -595,6 +648,7 @@ receive_frame:
     pop     rbx
     ret
 
+%if CONFIG_VIRTIO_NET
 wait_virtio_rx:
     push    rbx
     push    r12
@@ -623,6 +677,7 @@ wait_virtio_rx:
     pop     r12
     pop     rbx
     ret
+%endif
 
 ; rdi = complete Ethernet header and payload, rsi = length without FCS.
 ; Return error string or zero with the padded byte count in edx.
@@ -655,8 +710,11 @@ net_frame_send:
     ret
 
 net_tx_complete:
+%if CONFIG_VIRTIO_NET
     cmp     byte [rel backend], 2
     je      virtio_tx_complete
+%endif
+%if CONFIG_E1000
     mov     rcx, [rel tx_pending]
     xor     eax, eax
     test    rcx, rcx
@@ -673,6 +731,9 @@ net_tx_complete:
     ret
 .busy:
     lea     rax, [rel tx_busy]
+%else
+    xor     eax, eax
+%endif
     ret
 
 net_tx_submit:
@@ -688,8 +749,11 @@ net_tx_submit:
     call    require_link
     test    rax, rax
     jnz     .done
+%if CONFIG_VIRTIO_NET
     cmp     byte [rel backend], 2
     je      .virtio
+%endif
+%if CONFIG_E1000
     call    net_tx_complete
     cmp     qword [rel tx_pending], 0
     jne     .done
@@ -725,11 +789,14 @@ net_tx_submit:
     mov     edx, r13d
     xor     eax, eax
     jmp     .done
+%endif
+%if CONFIG_VIRTIO_NET
 .virtio:
     mov     rdi, r12
     mov     rsi, r13
     call    virtio_tx_submit
     jmp     .done
+%endif
 .invalid:
     lea     rax, [rel invalid_tx_size]
 .done:
@@ -876,9 +943,12 @@ print_bdf:
 
 ; Snapshot completed descriptors without returning ownership to the NIC.
 net_rx_boundary:
+%if CONFIG_VIRTIO_NET
     cmp     byte [rel backend], 2
     je      virtio_rx_boundary
+%endif
     xor     eax, eax
+%if CONFIG_E1000
     cmp     qword [rel nic_mmio], 0
     je      .done
     mov     rdx, [rel dma_pages]
@@ -894,12 +964,16 @@ net_rx_boundary:
     cmp     eax, DESC_COUNT
     jb      .next
 .done:
+%endif
     ret
 
 ; edi = count from net_rx_boundary. No dispatch during this operation.
 net_rx_recycle:
+%if CONFIG_VIRTIO_NET
     cmp     byte [rel backend], 2
     je      virtio_rx_recycle
+%endif
+%if CONFIG_E1000
     test    edi, edi
     jz      .done
     mov     r8, [rel nic_mmio]
@@ -920,6 +994,7 @@ net_rx_recycle:
     mfence
     mov     [r8 + REG_RDT], esi
 .done:
+%endif
     ret
 
 ; Only claim the two level-triggered PCI routes used on our PC target.
@@ -1006,11 +1081,15 @@ pci_irq_handler:
     jmp     pci_irq_return
 
 mask_nic_irq:
+%if CONFIG_VIRTIO_NET
     cmp     byte [rel backend], 2
     je      virtio_irq_mask
+%endif
+%if CONFIG_E1000
     mov     rax, [rel nic_mmio]
     mov     dword [rax + REG_IMC], IRQ_RX
     mov     eax, [rax + REG_ICR]
+%endif
     ret
 
 net_irq_rearm:
@@ -1023,13 +1102,21 @@ net_irq_rearm:
     test    eax, eax
     jnz     .pending
     mov     byte [rel net_irq_armed], 1
+%if CONFIG_VIRTIO_NET && CONFIG_E1000
     cmp     byte [rel backend], 2
     jne     .e1000
+%endif
+%if CONFIG_VIRTIO_NET
     call    virtio_irq_arm
+%endif
+%if CONFIG_VIRTIO_NET && CONFIG_E1000
     jmp     .recheck
 .e1000:
+%endif
+%if CONFIG_E1000
     mov     rax, [rel nic_mmio]
     mov     dword [rax + REG_IMS], IRQ_RX
+%endif
 .recheck:
     mfence
     call    net_rx_boundary
@@ -1044,15 +1131,23 @@ section .rodata
 irq_polling: db "RX wakeup: polling", 10, 0
 irq_active:  db "RX wakeup: PCI interrupt", 10, 0
 raw_only:        db "Raw Ethernet commands require net off.", 10, 0
+%if CONFIG_E1000
 e1000_driver:    db "Driver: e1000", 10, 0
+%endif
+%if CONFIG_VIRTIO_NET
 virtio_driver:   db "Driver: virtio-net", 10, 0
+%endif
 info_arg:        db "info", 0
 recv_arg:        db "recv", 0
+%if CONFIG_E1000
 no_nic:          db "QEMU e1000 NIC unavailable.", 10, 0
 unsupported_bar: db "e1000 BAR0 is outside supported uncached MMIO.", 10, 0
 bad_mac:         db "e1000 has no valid station address.", 10, 0
 no_dma_pages:    db "No free DMA pages for e1000.", 10, 0
 reset_timeout:   db "e1000 reset timed out.", 10, 0
+%else
+no_supported_nic: db "No supported network adapter.", 10, 0
+%endif
 link_down_error: db "Ethernet link is down.", 10, 0
 too_large:       db "Ethernet payload exceeds 1500 bytes.", 10, 0
 pci_label:       db "PCI: ", 0
@@ -1065,26 +1160,36 @@ src_label:       db 10, "Source: ", 0
 type_label:      db 10, "EtherType: ", 0
 sent_label:      db "Sent ", 0
 bytes_label:     db " bytes.", 10, 0
+%if CONFIG_E1000 || CONFIG_VIRTIO_NET
 rx_timeout:      db "Ethernet receive timed out.", 10, 0
+%endif
 invalid_frame:   db "Invalid Ethernet receive descriptor.", 10, 0
 tx_busy:         db "Previous transmit is still pending.", 10, 0
 tx_timeout:      db "Ethernet transmit timed out.", 10, 0
+%if CONFIG_E1000
 rx_capacity:     db "Ethernet receive buffer is too small.", 10, 0
+%endif
 invalid_tx_size: db "Invalid Ethernet transmit length.", 10, 0
+%if CONFIG_E1000
 tx_error:        db "Ethernet transmit failed.", 10, 0
+%endif
 
 section .bss
 alignb 8
+%if CONFIG_E1000
 nic_mmio:    resq 1
 dma_pages:   resq PAGES
 tx_pending:  resq 1
+%endif
 destination: resq 1
 net_mac:
 nic_mac:     resb 6
 ether_type:  resw 1
 nic_bdf:     resd 1
+%if CONFIG_E1000
 rx_next:     resd 1
 tx_next:     resd 1
+%endif
 backend:     resb 1
 
 console_frame: resb FRAME_HDR + PAYLOAD_MAX

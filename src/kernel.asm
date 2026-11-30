@@ -4,6 +4,7 @@ default rel
 
 %include "os_constants.inc"
 %include "build_id.inc"
+%include "kernel_config.inc"
 
 %define BOOT_LOG_CAPACITY 4
 %define COMMAND_ARGS 1
@@ -85,7 +86,9 @@ kernel_main:
 
     ; The DHCP state machine starts only after the NIC and PIC are ready.
     ; Explicit network commands can report and retry initialization errors.
+%if CONFIG_DHCP_BOOT
     call    dhcp_start
+%endif
     lea     rdi, [rel welcome]
     call    console_write_cstr
 

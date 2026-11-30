@@ -3,10 +3,52 @@ LD      ?= ld
 OBJCOPY ?= objcopy
 QEMU    ?= qemu-system-x86_64
 HOSTCC  ?= cc
+CARGO   ?= cargo
 
 BUILD   := build
 KERNEL  := $(BUILD)/baremetal-os.elf
-OBJECTS := $(addprefix $(BUILD)/,acpi.o ata.o block.o boot.o cpu.o crc32.o disk.o drivers.o echo.o ext2.o fat32.o gpt.o ip.o jobs.o kernel.o net.o pages.o pci.o ramfs.o rtc.o runtime.o scheduler.o smp.o user.o vfs.o virtio_pci.o virtio_blk.o virtio_net.o)
+CONFIG_RESOLVER := tools/config.awk
+quote = '$(subst ','"'"',$(1))'
+CONFIG_FILE := $(if $(filter undefined,$(origin CONFIG)),$(wildcard .config),$(CONFIG))
+MENU_CONFIG_MODE := $(if $(CONFIG_FILE),required,$(if $(filter undefined,$(origin CONFIG)),optional,defaults))
+
+ifneq ($(strip $(filter-out clean menuconfig,$(or $(MAKECMDGOALS),all))),)
+resolved_config := $(shell LC_ALL=C CONFIG_SOURCE=$(call quote,$(CONFIG_FILE)) awk -f $(CONFIG_RESOLVER) < $(call quote,$(or $(CONFIG_FILE),/dev/null)))
+ifneq ($(.SHELLSTATUS),0)
+$(error Could not load build configuration $(CONFIG_FILE))
+endif
+endif
+
+requested_tests := $(filter test test-%,$(MAKECMDGOALS))
+ifneq ($(requested_tests),)
+default_config := $(shell LC_ALL=C awk -f $(CONFIG_RESOLVER) < /dev/null)
+ifneq ($(resolved_config),$(default_config))
+isolated_tests := $(requested_tests)
+endif
+endif
+
+ifneq ($(isolated_tests),)
+# Test scripts assume the standard feature set. Keep their artifacts separate
+# from the configured image, including when builds and tests are requested together.
+configured_goals := $(filter-out $(isolated_tests),$(MAKECMDGOALS))
+.PHONY: $(isolated_tests) $(configured_goals) _test-default _build-configured
+$(isolated_tests): _test-default
+_test-default: $(if $(configured_goals),_build-configured)
+	+$(MAKE) BUILD="$(BUILD)/default-tests" CONFIG= $(isolated_tests)
+ifneq ($(configured_goals),)
+$(configured_goals): _build-configured
+_build-configured:
+	+$(MAKE) $(configured_goals)
+endif
+else
+setting = $(patsubst $(1)=%,%,$(filter $(1)=%,$(resolved_config)))
+KERNEL_CONFIG := $(BUILD)/kernel_config.inc
+KERNEL_OPTIONS := $(foreach key,DHCP_BOOT VIRTIO_NET E1000,CONFIG_$(key)=$(if $(filter y,$(call setting,$(key))),1,0))
+IMAGE_CONFIG := $(BUILD)/image_config
+ISO_APPS := $(if $(filter y,$(call setting,APP_HELLO)),hello) \
+            $(if $(filter y,$(call setting,APP_HEXDUMP)),hexdump) \
+            $(if $(filter y,$(call setting,APP_MANDELBROT)),mandelbrot)
+OBJECTS := $(addprefix $(BUILD)/,acpi.o ata.o block.o boot.o cpu.o crc32.o disk.o drivers.o echo.o ext2.o fat32.o gpt.o ip.o jobs.o kernel.o net.o pages.o pci.o ramfs.o rtc.o runtime.o scheduler.o smp.o user.o vfs.o virtio_pci.o virtio_blk.o $(if $(filter y,$(call setting,VIRTIO_NET)),virtio_net.o))
 BUILD_ID_INPUTS := Makefile $(sort $(wildcard apps/wc.asm src/*.asm src/*.inc src/*.ld))
 SMP_FIXTURES := $(addprefix $(BUILD)/smp-fixture-,missing_map.elf one_page.elf delayed_ap.elf lost_ping.elf crc32_work.elf)
 FAT_FIXTURES := $(addprefix $(BUILD)/fat32-,interrupt.elf mkdir-linked.elf fault.elf overlap.elf)
@@ -15,24 +57,57 @@ RAM     ?= 64M
 SMP     ?= 1
 INITRAMFS ?=
 
-.PHONY: all os os-check os-run os-iso hello hexdump mandelbrot wc clean test-mandelbrot test-scheduler test-jobs \
+.PHONY: all os os-check os-run os-iso menuconfig size-report force-config hello hexdump mandelbrot wc clean test-mandelbrot test-scheduler test-jobs \
 	test-job-yield-timing test-pipe test-virtio-blk test-virtio-blk-irq \
 	test test-boot test-pages test-smp test-ramfs test-ata test-gpt test-fat32 test-storage \
 	test-network test-network-e1000 test-network-virtio test-network-dhcp-e1000 \
 	test-network-dhcp-virtio test-ext2 test-ext2-extended \
 	test-network-irq test-console-and-storage test-acpi-power test-user test-hexdump test-tftp test-tftp-e1000 test-tftp-virtio test-tftp-disk-faults
 
-all: os
+all: os $(if $(filter y,$(call setting,BUILD_ISO)),os-iso)
 
 os: $(KERNEL)
 
+menuconfig:
+	$(CARGO) run --quiet --locked --manifest-path tools/menuconfig/Cargo.toml --target-dir "$(BUILD)/menuconfig" -- $(call quote,$(or $(CONFIG_FILE),.config)) $(MENU_CONFIG_MODE)
+
+size-report: $(KERNEL)
+	+@$(MAKE) --no-print-directory -s BUILD="$(BUILD)/default-size" CONFIG= os
+	@current=$$(wc -c < "$(KERNEL)"); \
+	base=$$(wc -c < "$(BUILD)/default-size/baremetal-os.elf"); \
+	printf 'ELF: %s bytes (%+d bytes vs default)\n' "$$current" "$$((current - base))"; \
+	if test -f "$(BUILD)/baremetal-os.iso"; then \
+		printf 'ISO on disk: %s bytes\n' "$$(wc -c < "$(BUILD)/baremetal-os.iso")"; \
+	fi
+
 $(BUILD):
 	mkdir -p $@
+
+force-config:
+
+# A changed effective configuration invalidates the stamp, even if it came
+# from another file. An unchanged stamp remains up to date for make -q.
+ifneq ($(strip $(file <$(KERNEL_CONFIG))),$(foreach option,$(KERNEL_OPTIONS),%define $(subst =, ,$(option))))
+$(KERNEL_CONFIG): force-config
+endif
+
+$(KERNEL_CONFIG): | $(BUILD)
+	@{ $(foreach option,$(KERNEL_OPTIONS),printf '%%define %s\n' '$(subst =, ,$(option))';) } > "$@.tmp"
+	@mv "$@.tmp" "$@"
+
+ifneq ($(strip $(file <$(IMAGE_CONFIG))),$(strip $(ISO_APPS)))
+$(IMAGE_CONFIG): force-config
+endif
+
+$(IMAGE_CONFIG): | $(BUILD)
+	@printf '%s\n' '$(strip $(ISO_APPS))' > "$@.tmp"
+	@mv "$@.tmp" "$@"
 
 $(BUILD)/%.o: src/%.asm src/os_constants.inc | $(BUILD)
 	$(NASM) -f elf64 -Isrc/ -I$(BUILD)/ $< -o $@
 
 $(BUILD)/kernel.o: $(BUILD)/build_id.inc $(BUILD)/wc src/completion.inc src/completion_operand.inc
+$(BUILD)/kernel.o $(BUILD)/net.o: $(KERNEL_CONFIG)
 $(BUILD)/boot.o $(BUILD)/user.o: src/user_abi.inc
 $(BUILD)/boot.o $(BUILD)/user.o $(BUILD)/jobs.o: src/scheduler.inc
 $(BUILD)/jobs.o $(BUILD)/jobs-reuse.o: src/jobs_io.inc src/user_abi.inc
@@ -47,12 +122,13 @@ $(BUILD)/fat32.o $(BUILD)/vfs.o $(BUILD)/jobs.o $(BUILD)/jobs-reuse.o: src/fat32
 $(BUILD)/vfs.o: src/vfs_copy.inc src/vfs_read.inc src/vfs_user_read.inc src/vfs_transfer.inc src/vfs_move.inc src/vfs_namespace.inc src/user_abi.inc
 $(BUILD)/disk.o $(BUILD)/ext2.o $(BUILD)/fat32.o $(BUILD)/vfs.o: src/volume.inc
 
-$(BUILD)/build_id.inc: $(BUILD_ID_INPUTS) | $(BUILD)
+$(BUILD)/build_id.inc: $(BUILD_ID_INPUTS) $(KERNEL_CONFIG) | $(BUILD)
 	@hash=$$(sha256sum $(BUILD_ID_INPUTS)) && \
-	id=$$(printf '%s\n' "$$hash" | sha256sum | cut -c1-12) && \
+	config_hash=$$(sha256sum < "$(KERNEL_CONFIG)") && \
+	id=$$(printf '%s\n' "$$hash" "$$config_hash" | sha256sum | cut -c1-12) && \
 	printf '%%define BUILD_ID "%s"\n' "$$id" > $@
 
-$(BUILD)/baremetal-os.elf64: $(OBJECTS) src/linker.ld
+$(BUILD)/baremetal-os.elf64: $(OBJECTS) $(KERNEL_CONFIG) src/linker.ld
 	$(LD) -m elf_x86_64 -T src/linker.ld -z max-page-size=0x1000 -z noexecstack $(OBJECTS) -o $@
 
 $(KERNEL): $(BUILD)/baremetal-os.elf64
@@ -376,11 +452,20 @@ os-run: $(KERNEL)
 
 os-iso: $(BUILD)/baremetal-os.iso
 
-$(BUILD)/baremetal-os.iso: $(KERNEL) boot/grub.cfg
-	mkdir -p $(BUILD)/iso/boot/grub
-	cp $(KERNEL) $(BUILD)/iso/boot/
-	cp boot/grub.cfg $(BUILD)/iso/boot/grub/
-	grub-mkrescue -o $@ $(BUILD)/iso
+$(BUILD)/baremetal-os.iso: $(KERNEL) boot/grub.cfg $(IMAGE_CONFIG) $(addprefix $(BUILD)/,$(ISO_APPS))
+	@set -eu; \
+	stage=$$(mktemp -d "$(BUILD)/iso.XXXXXX"); \
+	trap 'rm -rf "$$stage"; rm -f "$@.tmp"' EXIT; \
+	mkdir -p "$$stage/boot/grub"; \
+	cp "$(KERNEL)" "$$stage/boot/"; \
+	if test -n '$(strip $(ISO_APPS))'; then \
+		tar --format=ustar -cf "$$stage/boot/ramfs.tar" -C "$(BUILD)" $(ISO_APPS); \
+		sed '/^[[:space:]]*multiboot /a\    module /boot/ramfs.tar' boot/grub.cfg > "$$stage/boot/grub/grub.cfg"; \
+	else \
+		cp boot/grub.cfg "$$stage/boot/grub/"; \
+	fi; \
+	grub-mkrescue -o "$@.tmp" "$$stage"; \
+	mv "$@.tmp" "$@"
 
 clean:
 	rm -rf $(BUILD)
@@ -477,3 +562,5 @@ $(BUILD)/pipe-fixture: tests/pipe_fixture.asm src/user_abi.inc | $(BUILD)
 
 test-pipe: $(KERNEL) $(BUILD)/hello $(BUILD)/hexdump $(BUILD)/pipe-fixture $(BUILD)/smp-fixture-pipe_low_memory.elf
 	bash tests/pipe_boot.sh "$(BUILD)"
+
+endif
