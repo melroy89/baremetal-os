@@ -469,7 +469,6 @@ help_text:
     db "           Options -o ro and -t fat32 or -t ext2", 10
     help_row "umount",   "Unmount the volume at /NAME"
     help_row "cat PATH", "Print a file"
-    help_row "hexdump",  "Show file bytes with /ram/hexdump PATH (optional app)"
     help_row "crc32 FILE", "Show a RAM file's CRC-32 checksum"
     help_row "crc32range", "Checksum a file byte range"
     help_row "echo",     "Print text or write it to a file with >"

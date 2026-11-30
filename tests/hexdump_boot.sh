@@ -38,7 +38,7 @@ row() {
 }
 
 check_hexdump() {
-    local binary first_byte fat_range sparse_range default_range offset memory
+    local binary first_byte fat_range sparse_range default_range offset memory help_start
     local zero_hex='0000 0000 0000 0000 0000 0000 0000 0000'
     local dots='................'
     binary=$(row 0 '0001 415a 207e 7f80 ff0a 3031 3233 3435' '..AZ ~....012345'
@@ -56,7 +56,12 @@ check_hexdump() {
                     done)
 
     expect_serial 'baremetal> '
-    check_command 'help' 'hexdump[ ]+Show file bytes with /ram/hexdump PATH \(optional app\)'
+    help_start=${#transcript}
+    check_command 'help' 'wc[ ]+Count lines, words and bytes'
+    if [[ ${transcript:help_start} =~ (^|[^[:alnum:]_])(hello|hexdump|mandelbrot)([^[:alnum:]_]|$) ]]; then
+        printf 'Guest help lists optional app %s\n' "${BASH_REMATCH[2]}" >&2
+        return 1
+    fi
     check_app '/ram/hexdump "/ram/sample file.bin"' 0 "$binary"
     check_app '"/ram/hex dump" "/ram/sample file.bin" -n 0x1' 0 "$first_byte"
     check_app '/ram/hexdump -s 0x10 "/ram/sample file.bin" -n 64' 0 "$(row 16 '3637' '67')"

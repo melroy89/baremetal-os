@@ -1,6 +1,6 @@
 # Console commands
 
-Type `help` at the `baremetal>` prompt for the full command list.
+Type `help` at the `baremetal>` prompt for the full list of default commands.
 
 These shortcuts work in the on-screen console and over a serial connection. For serial access, use an ANSI-compatible terminal at least 80 columns wide.
 
