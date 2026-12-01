@@ -60,6 +60,7 @@ The console starts at `/`. Use `ls` there to see mounted volumes, or `cd /ram` t
 | `cd PATH`                       | Change directory. Use `cd ..` to go up.                     |
 | `pwd`                           | Show the current directory.                                 |
 | `cat PATH`                      | Print a file.                                               |
+| `source PATH`                   | Run commands from a file in the current shell.             |
 | `wc [-lwc] [FILE]`              | Count lines, words, and bytes from a file or pipe.          |
 | `echo [TEXT]`                   | Print text and a newline.                                   |
 | `echo [TEXT] > PATH`            | Write text and a newline to a file.                         |
@@ -93,6 +94,15 @@ Use `|` to send the output of one app to another as input.
 
 ```sh
 /ram/hexdump /ram/sample.bin | wc -l
+```
+
+### Run commands from a file
+
+Save these commands in `/ram/setup.sh`, then run `source /ram/setup.sh` to execute them in the current shell.
+
+```text
+mount disk1p1 /data
+cd /data
 ```
 
 ### Optional boot archive

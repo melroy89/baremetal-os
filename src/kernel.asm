@@ -119,18 +119,41 @@ kernel_main:
     call    command_halt
     jmp     .prompt
 .line_ready:
-    jz      .prompt
+    mov     rsi, rax
+    lea     rdi, [rel line_buffer]
+    call    shell_dispatch_line
+    jmp     .prompt
+
+.too_long:
+    lea     rdi, [rel command_too_long]
+    call    console_write_cstr
+    jmp     .prompt
+
+.bad_boot:
+    lea     rdi, [rel bad_boot]
+    call    console_write_cstr
+    jmp     qemu_shutdown
+
+; rdi = mutable, NUL-terminated line, rsi = length. Return pending Ctrl+C.
+shell_dispatch_line:
+    push    rbx
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    test    rsi, rsi
+    jz      .command_done
 
     ; Trim padding before checking built-ins or explicit program paths.
-    lea     r12, [rel line_buffer]
-    lea     rcx, [r12 + rax]
+    mov     r12, rdi
+    lea     rcx, [rdi + rsi]
 .trim_end:
     cmp     byte [rcx - 1], ' '
     jne     .trim_start
     dec     rcx
     mov     byte [rcx], 0
     cmp     rcx, r12
-    je      .prompt
+    je      .command_done
     jmp     .trim_end
 .trim_start:
     cmp     byte [r12], ' '
@@ -176,13 +199,20 @@ kernel_main:
 .invoke:
     test    byte [rbx + 16], COMMAND_DURING_IO
     jnz     .handler
-    call    jobs_drain_io
+    call    shell_drain_io
+    test    rax, rax
+    jnz     .command_done
 .handler:
     mov     rdi, r13
     call    [rbx + 8]
 .command_done:
     call    console_cancel_end
-    jmp     .prompt
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
 
 .program_line:
     mov     [r13], r15b
@@ -206,14 +236,18 @@ kernel_main:
     cmp     byte [rdi + 2], '/'
     jne     .unknown
 .launch_path:
-    call    jobs_drain_io
+    call    shell_drain_io
+    test    rax, rax
+    jnz     .command_done
     mov     rdi, r14
     call    launch_program_path
     jmp     .command_done
 
 .pipeline:
     mov     r13, rax
-    call    jobs_drain_io
+    call    shell_drain_io
+    test    rax, rax
+    jnz     .command_done
     mov     rdi, r14
     mov     rsi, r13
     call    launch_pipeline
@@ -227,17 +261,9 @@ kernel_main:
 .unknown:
     lea     rdi, [rel unknown]
     call    console_write_cstr
-    jmp     .prompt
+    jmp     .command_done
 
-.too_long:
-    lea     rdi, [rel command_too_long]
-    call    console_write_cstr
-    jmp     .prompt
-
-.bad_boot:
-    lea     rdi, [rel bad_boot]
-    call    console_write_cstr
-    jmp     qemu_shutdown
+%include "source.inc"
 
 ; Return the command table entry for a NUL-terminated name, or zero.
 shell_command_lookup:
@@ -480,6 +506,7 @@ help_text:
     db "           Options -o ro and -t fat32 or -t ext2", 10
     help_row "umount",   "Unmount the volume at /NAME"
     help_row "cat PATH", "Print a file"
+    help_row "source",   "Run commands from a file (source PATH)"
     help_row "crc32 FILE", "Show a RAM file's CRC-32 checksum"
     help_row "crc32range", "Checksum a file byte range"
     help_row "echo",     "Print text or write it to a file with >"
@@ -541,6 +568,7 @@ pwd_name:          db "pwd", 0
 mount_name:        db "mount", 0
 umount_name:       db "umount", 0
 cat_name:          db "cat", 0
+source_name:       db "source", 0
 crc32_name:        db "crc32", 0
 crc32range_name:   db "crc32range", 0
 echo_name:         db "echo", 0
@@ -593,6 +621,8 @@ commands:
     dq mount_name, command_mount, 1
     dq umount_name, command_umount, 1
     dq cat_name, command_cat, 1
+    ; Source owns its interruptible drain. A nested call rejects before I/O.
+    dq source_name, command_source, COMMAND_ARGS | COMMAND_DURING_IO
     dq crc32_name, command_crc32, 1
     dq crc32range_name, command_crc32range, 1
     dq echo_name, command_echo, 1

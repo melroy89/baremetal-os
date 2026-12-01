@@ -90,6 +90,7 @@ completion_operand:
     completion_handler command_cd, .directory
     completion_handler command_ls, .directory
     completion_handler command_cat, .path
+    completion_handler command_source, .path
     completion_handler command_rm, .path
     completion_handler command_touch, .path
     completion_handler command_mkdir, .directory

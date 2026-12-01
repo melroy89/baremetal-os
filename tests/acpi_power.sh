@@ -76,13 +76,25 @@ check_shutdown() {
 }
 
 check_flush_failure() {
+    local start
     mount_writable
-    printf 'echo GATEFAIL > /ext/sentinel\r' >&"$serial_write"
+    start=${#transcript}
+    if [[ ${source_powerdown:-0} == 1 ]]; then
+        printf 'source /ram/power.sh\r' >&"$serial_write"
+    else
+        printf 'echo GATEFAIL > /ext/sentinel\r' >&"$serial_write"
+    fi
     expect_serial 'Test write awaiting host power request'
     request_powerdown async
     expect_serial 'Ext2 file saved'
     expect_serial 'Test shutdown flush failed'
     expect_serial 'baremetal> '
+    if [[ ${source_powerdown:-0} == 1 ]]; then
+        [[ ${transcript:start} != *'UNEXPECTED AFTER POWER'* ]]
+        printf 'source /ram/recover.sh\r' >&"$serial_write"
+        expect_serial $'\nSOURCE RECOVERED\r?\n'
+        expect_serial 'baremetal> '
+    fi
     printf 'cat /ext/sentinel\r' >&"$serial_write"
     expect_serial $'\nGATEFAIL\r?\n'
     expect_serial 'baremetal> '
@@ -135,6 +147,14 @@ done
 cp --sparse=always "$files/base" "$files/disk"
 partition=disk0p1 run_guest 'ACPI powerdown during a write recovers from a shutdown flush failure' 1 64M check_flush_failure \
     -machine pc -kernel "$build_dir/acpi-power-fixture.elf" "${ata[@]}" "${monitor[@]}"
+
+printf 'echo GATEFAIL > /ext/sentinel\necho UNEXPECTED AFTER POWER\n' > "$files/power.sh"
+printf 'echo SOURCE RECOVERED\n' > "$files/recover.sh"
+tar --format=ustar -cf "$files/power.tar" -C "$files" power.sh recover.sh
+cp --sparse=always "$files/base" "$files/disk"
+source_powerdown=1 partition=disk0p1 run_guest 'ACPI powerdown interrupts source and recovers after a flush failure' 1 64M \
+    check_flush_failure -machine pc -kernel "$build_dir/acpi-power-fixture.elf" -initrd "$files/power.tar" \
+    "${ata[@]}" "${monitor[@]}"
 
 cp "$build_dir/user-fixture-spin" "$files/spin"
 tar --format=ustar -cf "$files/spin.tar" -C "$files" spin

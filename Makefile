@@ -66,7 +66,7 @@ INITRAMFS ?=
 	test test-boot test-pages test-smp test-ramfs test-ata test-gpt test-fat32 test-storage \
 	test-network test-network-e1000 test-network-virtio test-network-dhcp-e1000 \
 	test-network-dhcp-virtio test-ext2 test-ext2-extended \
-	test-network-irq test-console-and-storage test-acpi-power test-user test-hexdump test-tftp test-tftp-e1000 test-tftp-virtio test-tftp-disk-faults
+	test-network-irq test-console-and-storage test-source test-acpi-power test-user test-hexdump test-tftp test-tftp-e1000 test-tftp-virtio test-tftp-disk-faults
 
 all: os $(if $(filter y,$(call setting,BUILD_ISO)),os-iso)
 
@@ -110,7 +110,7 @@ $(IMAGE_CONFIG): | $(BUILD)
 $(BUILD)/%.o: src/%.asm src/os_constants.inc | $(BUILD)
 	$(NASM) -f elf64 -Isrc/ -I$(BUILD)/ $< -o $@
 
-$(BUILD)/kernel.o: $(BUILD)/build_id.inc $(BUILD)/wc src/completion.inc src/completion_operand.inc
+$(BUILD)/kernel.o: $(BUILD)/build_id.inc $(BUILD)/wc src/completion.inc src/completion_operand.inc src/source.inc src/user_abi.inc
 $(BUILD)/block.o $(BUILD)/drivers.o $(BUILD)/kernel.o $(BUILD)/net.o: $(KERNEL_CONFIG)
 $(BUILD)/boot.o $(BUILD)/user.o: src/user_abi.inc
 $(BUILD)/boot.o $(BUILD)/user.o $(BUILD)/jobs.o: src/scheduler.inc
@@ -143,7 +143,7 @@ os-check: $(KERNEL)
 	readelf -l $(KERNEL)
 
 # Start the longer suites first when running with parallel make.
-test: os-check test-ext2 test-storage test-network test-console-and-storage test-acpi-power test-boot test-pages test-smp test-ramfs test-user test-hexdump test-tftp test-mandelbrot test-scheduler test-jobs test-pipe test-virtio-blk
+test: os-check test-ext2 test-storage test-network test-console-and-storage test-source test-acpi-power test-boot test-pages test-smp test-ramfs test-user test-hexdump test-tftp test-mandelbrot test-scheduler test-jobs test-pipe test-virtio-blk
 
 $(BUILD)/scheduler-boot.o: src/boot.asm src/os_constants.inc src/user_abi.inc src/scheduler.inc | $(BUILD)
 	$(NASM) -f elf64 -Isrc/ -DSCHEDULER_FIXTURE $< -o $@
@@ -399,6 +399,19 @@ test-network-irq: $(BUILD)/net-irq.elf $(BUILD)/net-poll.elf
 
 test-console-and-storage: $(KERNEL) $(BUILD)/ext2-fixture-BEFORE.elf $(BUILD)/console-cancel.elf
 	bash tests/console_storage_boot.sh "$(BUILD)"
+
+test-source: $(KERNEL) $(BUILD)/source-fixture.elf $(BUILD)/hello $(BUILD)/user-fixture-spin
+	bash tests/source_boot.sh "$(BUILD)"
+
+$(BUILD)/source-fixture.o: tests/source_fixture.asm src/os_constants.inc | $(BUILD)
+	$(NASM) -f elf64 -Isrc/ $< -o $@
+
+$(BUILD)/source-fixture.elf64: $(BUILD)/source-fixture.o $(OBJECTS) src/linker.ld
+	$(LD) -m elf_x86_64 -T src/linker.ld -z max-page-size=0x1000 -z noexecstack \
+		--wrap=ext_read_at --wrap=console_write_cstr --wrap=console_cancel_end $(filter %.o,$^) -o $@
+
+$(BUILD)/source-fixture.elf: $(BUILD)/source-fixture.elf64
+	$(OBJCOPY) --strip-all -O elf32-i386 $< $@
 
 test-acpi-power: $(KERNEL) $(BUILD)/acpi-power-fixture.elf $(BUILD)/user-fixture-spin
 	bash tests/acpi_power.sh "$(BUILD)"
