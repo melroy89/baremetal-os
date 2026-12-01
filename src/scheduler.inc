@@ -42,6 +42,7 @@ struc sched_process
     alignb 8
     .pipe:       resq 1
     .pipe_writer: resb 1
+    .redirected: resb 1
     alignb 8
     .open_owner: resq 1               ; Requester until dispatch, or SCHED_OPEN_ABANDONED.
 endstruc

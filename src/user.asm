@@ -32,7 +32,7 @@ endstruc
 
 extern pml4_table, bsp_tss
 extern page_alloc, page_free
-extern shell_word, vfs_program_image, ramfs_not_found
+extern shell_word, copy_operand, vfs_program_image, ramfs_not_found
 extern shell_program_lookup
 extern user_file_open_at, user_file_read, user_file_close
 extern console_write_interruptible, console_write_cstr, console_putc, write_u64
@@ -48,13 +48,15 @@ section .text
 global launch_program_path, user_syscall, user_fault, user_timer_irq
 global user_cpu_prepare, user_address_space_init
 global user_stack_args, split_pipeline, launch_pipeline
-global program_size_error
+global program_size_error, redirect_target
 
-; rdi = trimmed command. Return right stage or zero, CF on invalid pipeline.
-; Leave lines without a pipe untouched for standalone path lookup.
+; Split native stages and decode an optional final output operand in place.
+; Return the right stage or zero, CF on invalid syntax.
 split_pipeline:
     mov     rsi, rdi
     xor     eax, eax
+    xor     r10d, r10d                 ; Output operator, if present.
+    mov     [rel redirect_target], rax
     xor     edx, edx                   ; Inside quotes.
     mov     r9d, 1                     ; Start of a shell word.
 .scan:
@@ -87,11 +89,20 @@ split_pipeline:
     xor     edx, edx
     jmp     .advance
 .operator:
+    cmp     r8b, '>'
+    je      .output
     cmp     r8b, '|'
     jne     .word
+    test    r10, r10
+    jnz     .bad
     test    rax, rax
     jnz     .bad
     mov     rax, rsi
+    jmp     .separator
+.output:
+    test    r10, r10
+    jnz     .bad
+    mov     r10, rsi
 .separator:
     mov     r9d, 1
     jmp     .advance
@@ -101,12 +112,42 @@ split_pipeline:
     inc     rsi
     jmp     .scan
 .end:
-    test    rax, rax
+    mov     rcx, rax
+    or      rcx, r10
     jz      .ok
     test    edx, edx
     jnz     .bad
+    test    r10, r10
+    jz      .split_pipe
+    lea     rsi, [r10 + 1]
+    mov     rdx, r10
+    call    .split
+    jc      .bad
+    cmp     word [rsi], '&'
+    je      .bad
+    push    rdi
+    push    rax
+    sub     rsp, 8
+    mov     rdi, rsi
+    call    copy_operand
+    mov     r10, rdi
+    lea     rsp, [rsp + 8]
+    pop     rax
+    pop     rdi
+    jc      .bad
+    cmp     byte [rsi], 0
+    jne     .bad
+    mov     [rel redirect_target], r10
+    test    rax, rax
+    jz      .ok
+.split_pipe:
     lea     rsi, [rax + 1]
     mov     rdx, rax
+    call    .split
+    jc      .bad
+    mov     rax, rsi
+    ret
+.split:
 .trim_left:
     cmp     rdx, rdi
     je      .bad
@@ -122,8 +163,17 @@ split_pipeline:
 .right:
     cmp     byte [rsi], 0
     je      .bad
+    test    r10, r10
+    jz      .terminate
+    cmp     byte [rdx - 1], '&'
+    jne     .terminate
+    lea     rcx, [rdx - 1]
+    cmp     rcx, rdi
+    je      .bad
+    cmp     byte [rcx - 1], ' '
+    je      .bad
+.terminate:
     mov     byte [rdx], 0
-    mov     rax, rsi
 .ok:
     clc
     ret
@@ -241,7 +291,9 @@ resolve_program:
 launch_program_path:
     sub     rsp, 8
     lea     rsi, [rel main_stage]
-    mov     edx, 1
+    xor     edx, edx
+    cmp     qword [rel redirect_target], 0
+    sete    dl                         ; Only unredirected jobs can background.
     call    resolve_program
     test    rax, rax
     jz      .error
@@ -250,6 +302,8 @@ launch_program_path:
     mov     rsi, rdx
     test    r8d, r8d
     jnz     .scheduled
+    cmp     qword [rel redirect_target], 0
+    jne     .scheduled
     cmp     byte [rel scheduler_runtime_active], 0
     jne     .scheduled
     cmp     rsi, 10
@@ -959,6 +1013,7 @@ user_pdpt:        resb PAGE_SIZE
 user_pd:          resb PAGE_SIZE
 user_pt:          resb PAGE_SIZE
 saved_kernel_rsp: resq 1
+redirect_target:  resq 1
 program_image_size: resd 1
 program_frame_shape: resd 1
 program_frame_deadline: resq 1

@@ -1,7 +1,6 @@
 ; The foreground reader owns the devices and the decoded input queue.
 %define INPUT_QUEUE_SIZE 4096
 %define CANCEL_OPEN 1
-%define CANCEL_DEFERRED 2
 
 section .text
 global console_cancel_begin, console_cancel_check, console_cancel_commit
@@ -62,6 +61,8 @@ console_cancel_commit:
 ; Safe to call while registers hold a read or write's arguments.
 ; Only rax and flags change. Return an error string or zero.
 console_cancel_check:
+    cmp     byte [rel cancel_state], CANCEL_DEFERRED
+    je      .console
     cmp     byte [rel jobs_io_running], 0
     je      .console
     call    jobs_disk_cancelled

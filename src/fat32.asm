@@ -1852,6 +1852,7 @@ sector_buffer:       resb BLOCK_SIZE
 %include "fat32_check.inc"
 %include "fat32_copy.inc"
 %include "fat32_stream.inc"
+%include "fat32_output.inc"
 %include "fat32_move.inc"
 
 section .text

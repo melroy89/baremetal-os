@@ -180,6 +180,8 @@ shell_dispatch_line:
     jz      .find_command
     cmp     al, ' '
     je      .find_command
+    cmp     al, '>'
+    je      .find_command
     inc     r13
     jmp     .scan_command
 .find_command:
@@ -192,6 +194,8 @@ shell_dispatch_line:
     jz      .program_line
     test    byte [rbx + 16], COMMAND_PROGRAM
     jnz     .program_line
+    cmp     r15b, '>'
+    je      .unknown
     test    r15b, r15b
     jz      .arguments
 .skip_space:
@@ -479,7 +483,7 @@ power_error:
     jmp     console_write_cstr
 
 section .rodata
-bad_pipe_text: db "Usage: PROGRAM [ARGS] | PROGRAM [ARGS]", 10, 0
+bad_pipe_text: db "Usage: PROGRAM [ARGS] [| PROGRAM [ARGS]] [> FILE]", 10, 0
 welcome:           db "Bare Metal OS | x86-64", 10, "Type help for commands.", 10, 0
 prompt:            db CONSOLE_PROMPT, 0
 unknown:           db "Unknown command. Type help.", 10, 0
@@ -554,7 +558,7 @@ milliseconds_text: db " ms", 10, 0
 poweroff_text:     db "Powering off...", 10, 0
 reboot_text:       db "Rebooting...", 10, 0
 reboot_failed:     db "Reboot failed. Devices have already been shut down.", 10, 0
-version_text:      db "Bare Metal OS 2.2.0 (x86-64)", 10, "Build: ", BUILD_ID, 10, 0
+version_text:      db "Bare Metal OS 2.3.0 (x86-64)", 10, "Build: ", BUILD_ID, 10, 0
 log_text:          db "Boot log", 10, 0
 event_multiboot:   db "Multiboot handoff accepted.", 10, 0
 event_timer:       db "Timer initialized.", 10, 0

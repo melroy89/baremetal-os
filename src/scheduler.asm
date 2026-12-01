@@ -710,6 +710,8 @@ save_user:
     mov     rax, [rbx + sched_thread.process]
     cmp     byte [rax + sched_process.pipe_writer], 0
     jne     .pipe_write
+    cmp     byte [rax + sched_process.redirected], 0
+    jne     .defer_io
     call    lock_queue
     mov     rdi, rbx
     mov     rsi, r12

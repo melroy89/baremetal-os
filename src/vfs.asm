@@ -1176,5 +1176,6 @@ component:    resb LINE_BUF_SIZE
 %include "vfs_read.inc"
 %include "vfs_user_read.inc"
 %include "vfs_transfer.inc"
+%include "vfs_output.inc"
 %include "vfs_move.inc"
 %include "vfs_namespace.inc"

@@ -62,7 +62,7 @@ SMP     ?= 1
 INITRAMFS ?=
 
 .PHONY: all os os-check os-run os-iso menuconfig size-report force-config hello hexdump mandelbrot wc grep clean test-mandelbrot test-scheduler test-jobs test-reboot test-framebuffer \
-	test-job-yield-timing test-pipe test-virtio-blk test-virtio-blk-irq \
+	test-job-yield-timing test-pipe test-redirect test-virtio-blk test-virtio-blk-irq \
 	test test-boot test-pages test-smp test-ramfs test-ata test-gpt test-fat32 test-storage \
 	test-network test-network-e1000 test-network-virtio test-network-dhcp-e1000 \
 	test-network-dhcp-virtio test-ext2 test-ext2-extended \
@@ -124,10 +124,10 @@ endif
 $(BUILD)/drivers.o: $(DRIVER_INCLUDES)
 $(BUILD)/virtio_pci.o $(BUILD)/virtio_blk.o $(BUILD)/virtio_net.o: src/virtio_pci.inc
 $(BUILD)/ip.o: src/udp.inc src/dhcp.inc src/dns.inc src/tftp.inc
-$(BUILD)/ext2.o: src/ext2_verify.inc src/ext2_features.inc src/ext2_tree.inc src/ext2_sparse.inc src/ext2_write.inc src/ext2_stream.inc src/ext2_remove.inc src/ext2_move.inc src/ext2_namespace.inc
-$(BUILD)/fat32.o: src/fat32_check.inc src/fat32_copy.inc src/fat32_stream.inc src/fat32_move.inc
+$(BUILD)/ext2.o: src/ext2_verify.inc src/ext2_features.inc src/ext2_tree.inc src/ext2_sparse.inc src/ext2_write.inc src/ext2_stream.inc src/ext2_output.inc src/ext2_remove.inc src/ext2_move.inc src/ext2_namespace.inc
+$(BUILD)/fat32.o: src/fat32_check.inc src/fat32_copy.inc src/fat32_stream.inc src/fat32_output.inc src/fat32_move.inc
 $(BUILD)/fat32.o $(BUILD)/vfs.o $(BUILD)/jobs.o $(BUILD)/jobs-reuse.o: src/fat32_cursor.inc
-$(BUILD)/vfs.o: src/vfs_copy.inc src/vfs_df.inc src/vfs_read.inc src/vfs_user_read.inc src/vfs_transfer.inc src/vfs_move.inc src/vfs_namespace.inc src/user_abi.inc
+$(BUILD)/vfs.o: src/vfs_copy.inc src/vfs_df.inc src/vfs_read.inc src/vfs_user_read.inc src/vfs_transfer.inc src/vfs_output.inc src/vfs_move.inc src/vfs_namespace.inc src/user_abi.inc
 $(BUILD)/disk.o $(BUILD)/ext2.o $(BUILD)/fat32.o $(BUILD)/vfs.o: src/volume.inc
 
 $(BUILD)/build_id.inc: $(BUILD_ID_INPUTS) $(KERNEL_CONFIG) | $(BUILD)
@@ -147,7 +147,7 @@ os-check: $(KERNEL)
 	readelf -l $(KERNEL)
 
 # Start the longer suites first when running with parallel make.
-test: os-check test-ext2 test-storage test-network test-console-and-storage test-source test-acpi-power test-boot test-pages test-smp test-ramfs test-user test-hexdump test-tftp test-mandelbrot test-scheduler test-jobs test-pipe test-virtio-blk test-reboot test-framebuffer
+test: os-check test-ext2 test-storage test-network test-console-and-storage test-source test-acpi-power test-boot test-pages test-smp test-ramfs test-user test-hexdump test-tftp test-mandelbrot test-scheduler test-jobs test-pipe test-redirect test-virtio-blk test-reboot test-framebuffer
 
 $(BUILD)/reboot-wait-test.o: tests/reboot_wait.asm src/reboot_wait.inc | $(BUILD)
 	$(NASM) -f elf64 -Isrc/ $< -o $@
@@ -574,7 +574,7 @@ bench-ext2: $(addprefix $(BUILD)/ext2-bench-,4.elf 16.elf 64.elf)
 $(BUILD)/ext2-bench.o: tests/ext2_bench.asm | $(BUILD)
 	$(NASM) -f elf64 $< -o $@
 
-$(BUILD)/vfs-bench-%.o: src/vfs.asm src/vfs_copy.inc src/vfs_df.inc src/vfs_read.inc src/vfs_transfer.inc src/vfs_move.inc src/vfs_namespace.inc src/volume.inc src/os_constants.inc | $(BUILD)
+$(BUILD)/vfs-bench-%.o: src/vfs.asm src/vfs_copy.inc src/vfs_df.inc src/vfs_read.inc src/vfs_transfer.inc src/vfs_output.inc src/vfs_move.inc src/vfs_namespace.inc src/volume.inc src/os_constants.inc | $(BUILD)
 	$(NASM) -f elf64 -Isrc/ -DEXT_RANGE_BUFFER='($* * 1024)' $< -o $@
 
 $(BUILD)/ext2-bench-%.elf64: $(BUILD)/vfs-bench-%.o $(BUILD)/ext2-bench.o $(filter-out $(BUILD)/vfs.o,$(OBJECTS)) src/linker.ld
@@ -626,5 +626,8 @@ $(BUILD)/pipe-fixture: tests/pipe_fixture.asm src/user_abi.inc | $(BUILD)
 
 test-pipe: $(KERNEL) $(BUILD)/hello $(BUILD)/hexdump $(BUILD)/pipe-fixture $(BUILD)/smp-fixture-pipe_low_memory.elf
 	bash tests/pipe_boot.sh "$(BUILD)"
+
+test-redirect: $(KERNEL) $(BUILD)/hello $(BUILD)/pipe-fixture
+	bash tests/redirect_boot.sh "$(BUILD)"
 
 endif

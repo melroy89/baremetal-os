@@ -46,6 +46,13 @@ spin:
     pause
     jmp     spin
 fault:
+    cmp     byte [rax + 5], '-'
+    jne     .trap
+    lea     rdi, [rel waiting]
+    mov     esi, waiting_end - waiting
+    mov     eax, USER_SYS_WRITE
+    int     USER_SYSCALL_VECTOR
+.trap:
     ud2
 
 send:

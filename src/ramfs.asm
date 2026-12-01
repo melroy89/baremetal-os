@@ -42,7 +42,7 @@ section .text
 global ramfs_mount
 global ramfs_ls, ramfs_visit
 global ramfs_cat
-global ramfs_write, ramfs_reserve_write, ramfs_publish_write
+global ramfs_write, ramfs_reserve_write, ramfs_publish_write, ramfs_append
 global ramfs_touch
 global ramfs_rm
 global ramfs_lookup
@@ -654,6 +654,24 @@ ramfs_publish_write:
     jz      .done
     mov     byte [rax + INDEX_SHADOWED], 1
 .done:
+    ret
+
+; Append to a published writable file. Keep the prefix that fits its page.
+ramfs_append:
+    lea     r8, [rdi - FILE_DATA]      ; Writable record behind the data pointer.
+    mov     rax, [r8 + FILE_SIZE]
+    add     rdi, rax
+    mov     ecx, RAMFS_FILE_MAX
+    sub     rcx, rax
+    cmp     rcx, rdx
+    cmova   rcx, rdx
+    lea     rax, [rax + rcx]           ; Preserve the capacity comparison.
+    rep     movsb
+    mov     [r8 + FILE_SIZE], rax
+    lea     rax, [rel file_too_long]
+    jb      .full
+    xor     eax, eax
+.full:
     ret
 
 ramfs_rm:

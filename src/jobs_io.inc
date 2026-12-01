@@ -120,11 +120,20 @@ jobs_disk_wait:
     push    r13
     push    r14
     push    r15
+    call    console_cancel_suspend
+    mov     [rel io_worker_cancel], al
     mov     [rel io_worker_rsp], rsp
     jmp     io_return_to_host
 
 io_worker_resume:
+    cmp     byte [rel io_worker_cancel], CANCEL_DEFERRED
+    jne     .job_console
+    mov     edi, CANCEL_DEFERRED
+    call    console_cancel_restore
+    jmp     .resume
+.job_console:
     call    io_job_console
+.resume:
     pop     r15
     pop     r14
     pop     r13
@@ -195,5 +204,6 @@ io_worker_rsp:  resq 1
 io_thread:      resq 1
 io_slice_end:   resq 1
 io_host_cancel: resb 1
+io_worker_cancel: resb 1
 jobs_io_active: resb 1
 jobs_io_running: resb 1

@@ -25,6 +25,7 @@
 %define PAGE_SHIFT          12
 %define PAGE_SIZE           (1 << PAGE_SHIFT)
 %define BLOCK_SIZE          512
+%define CANCEL_DEFERRED     2          ; Finish the current filesystem mutation.
 %define RAM_MOUNT           1
 %define RAMFS_NAME_BYTES    100
 %define RAMFS_FILE_DATA     (16 + RAMFS_NAME_BYTES)

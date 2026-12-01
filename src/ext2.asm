@@ -879,6 +879,7 @@ file_block: resb EXT_BLOCK
 %include "ext2_sparse.inc"
 %include "ext2_write.inc"
 %include "ext2_stream.inc"
+%include "ext2_output.inc"
 %include "ext2_remove.inc"
 %include "ext2_move.inc"
 %include "ext2_namespace.inc"

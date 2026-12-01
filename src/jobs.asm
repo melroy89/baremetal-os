@@ -25,6 +25,7 @@ struc job
     .file_offset: resq 1
     .file_volume: resq 1
     .file_object: resq 1
+    .output_error: resq 1
     .cwd_volume: resq 1
     .cwd_cluster: resd 1
     .fat_handle: resb user_fat_handle_size
@@ -53,6 +54,7 @@ extern user_cpu_prepare, user_address_space_init, user_stack_args
 extern user_file_open_at, user_file_read, user_file_close, user_file_absolute_path
 extern user_file_open_with_cursor, user_file_detach, user_fat_read, fat_range_close
 extern user_file_cwd, user_file_check_cwd
+extern redirect_target, vfs_output_open, vfs_output_write, interrupted_text
 extern page_alloc, page_free
 extern console_write, console_write_cstr, write_u64, console_putc
 extern console_cancel_begin, console_cancel_check, console_present_text, interrupted_line
@@ -79,6 +81,14 @@ jobs_launch:
     test    rax, rax
     jz      .done
     mov     rbx, rax
+    mov     rdi, rbx
+    call    prepare_output
+    test    rax, rax
+    jz      .start
+    mov     rdi, rbx
+    call    discard_prepared_job
+    jmp     .done
+.start:
     call    jobs_start_scheduler
     mov     rdi, rbx
     call    assign_job_id
@@ -121,6 +131,10 @@ jobs_launch_pipe:
     jz      .out_of_memory
     lea     rbx, [rel foreground_pipe]
     mov     [rbx + sched_pipe.data], rax
+    mov     rdi, r12
+    call    prepare_output
+    test    rax, rax
+    jnz     .release_pipe
     mov     [rbx + sched_pipe.reader], r12
     mov     [rbx + sched_pipe.writer], r13
     mov     [r12 + job.process + sched_process.pipe], rbx
@@ -141,9 +155,15 @@ jobs_launch_pipe:
     mov     rsi, r13
     call    foreground_job
     jmp     .done
+.release_pipe:
+    mov     rdi, [rbx + sched_pipe.data]
+    mov     qword [rbx + sched_pipe.data], 0
+    call    page_free
+    jmp     .release_consumer
 .out_of_memory:
     lea     rdi, [rel oom_text]
     call    console_write_cstr
+.release_consumer:
     mov     rdi, r12
     call    discard_prepared_job
 .release_producer:
@@ -152,6 +172,28 @@ jobs_launch_pipe:
 .done:
     pop     r13
     pop     r12
+    pop     rbx
+    ret
+
+; Both executable images and all job pages are ready before truncating.
+prepare_output:
+    mov     rax, [rel redirect_target]
+    test    rax, rax
+    jz      .done
+    push    rbx
+    mov     rbx, rdi
+    mov     rdi, rax
+    call    vfs_output_open
+    test    rax, rax
+    jnz     .error
+    mov     byte [rbx + sched_process.redirected], 1
+    pop     rbx
+.done:
+    ret
+.error:
+    mov     rdi, rax
+    call    console_write_cstr
+    mov     eax, 1
     pop     rbx
     ret
 
@@ -697,10 +739,10 @@ foreground_job:
     call    jobs_checkpoint
     call    flush_foreground
     mov     eax, [rbx + job.process + sched_process.live]
+    or      eax, [rbx + job.process + sched_process.io_refs]
     test    r13, r13
     jz      .check_live
     or      eax, [r13 + job.process + sched_process.live]
-    or      eax, [rbx + job.process + sched_process.io_refs]
     or      eax, [r13 + job.process + sched_process.io_refs]
 .check_live:
     test    eax, eax
@@ -710,6 +752,8 @@ foreground_job:
     call    acpi_power_poll
     test    eax, eax
     jz      .check_cancel
+    cmp     byte [rbx + sched_process.redirected], 0
+    jne     .cancel
     test    r13, r13
     jz      .suspend
     jmp     .cancel
@@ -734,6 +778,15 @@ foreground_job:
     jmp     .wait
 .finished:
     call    flush_foreground
+    cmp     byte [rbx + sched_process.redirected], 0
+    je      .status
+    mov     byte [rbx + sched_process.redirected], 0
+    mov     rdi, [rbx + job.output_error]
+    test    rdi, rdi
+    jz      .status
+    call    console_write_cstr
+    jmp     .retire
+.status:
     test    r13, r13
     jz      .report_consumer
     test    r14d, r14d
@@ -938,6 +991,8 @@ jobs_file_request:
     cmp     byte [r13 + sched_thread.cancelled], 0
     jne     .invalid
     mov     rax, [r12 + SF_RAX]
+    cmp     rax, USER_SYS_WRITE
+    je      .output
     cmp     rax, USER_SYS_OPEN_READ
     je      .open
     cmp     qword [r12 + SF_RDI], USER_FILE_HANDLE
@@ -1100,6 +1155,45 @@ jobs_file_request:
 .cancelled_open:
     call    scheduler_unlock
     jmp     .io_error
+.output:
+    mov     rsi, [r12 + SF_RSI]
+    xor     eax, eax
+    test    rsi, rsi
+    jz      .done
+    mov     rdx, [r12 + SF_RDI]
+    mov     rdi, r13
+    call    job_buffer
+    test    rax, rax
+    jz      .invalid
+    ; A sibling may still be writing to the shared work page.
+    mov     rsi, rax
+    lea     rdi, [rel file_buffer]
+    mov     rcx, [r12 + SF_RSI]
+    rep     movsb
+    lea     rdi, [rel file_buffer]
+    mov     rsi, [r12 + SF_RSI]
+    call    vfs_output_write
+    test    rax, rax
+    jnz     .output_failed
+    mov     rax, [r12 + SF_RSI]
+    jmp     .done
+.output_failed:
+    lea     rdx, [rel interrupted_text]
+    cmp     rax, rdx
+    jne     .stop_output
+    cmp     byte [r13 + sched_thread.cancelled], 0
+    jne     .invalid                   ; An individually cancelled worker.
+    lea     rax, [rel interrupted_line]
+.stop_output:
+    mov     [rbx + job.output_error], rax
+    mov     rdi, rbx
+    mov     rsi, [rbx + sched_process.pipe]
+    test    rsi, rsi
+    jz      .stop_writers
+    mov     rsi, [rsi + sched_pipe.writer]
+.stop_writers:
+    call    scheduler_cancel_pair
+    jmp     .invalid
 .close:
     xor     eax, eax
 .clear_handle:
@@ -1303,7 +1397,7 @@ next_job:      resq 1
 console_buffer: resb JOB_OUTPUT_BYTES
 frame_buffer:   resb JOB_FRAME_BYTES
 request_path:   resb LINE_BUF_SIZE
-file_buffer:    resb USER_READ_MAX
+file_buffer:    resb PAGE_SIZE         ; One validated read or write span.
 absolute_request: resb LINE_BUF_SIZE
 %include "jobs_io.inc"
 alignb 8

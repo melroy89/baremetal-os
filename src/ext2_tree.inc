@@ -227,7 +227,7 @@ create_roots: resd 15
 section .text
 ; Identify and validate the pointer path for one append at EOF. Reserve
 ; workspace for a detached copy of the path before overwriting anything.
-rw_plan_directory_path:
+rw_plan_append_path:
     push    rbx
     push    r12
     push    r13
@@ -251,8 +251,7 @@ rw_plan_directory_path:
     mov     [rel growth_depth], ebx
     lea     eax, [rbx + EXT_DIRECT - 1]
     mov     [rel growth_index], eax
-    lea     rdx, [rel dir_inode + ext_inode.blocks]
-    mov     r14d, [rdx + rax * 4]
+    mov     r14d, [rsi + ext_inode.blocks + rax * 4]
 .next:
     dec     ebx
     mov     eax, [rbp + mount_volume.ext_block_shift]
@@ -324,7 +323,7 @@ rw_plan_directory_path:
     pop     rbx
     ret
 
-rw_write_directory_path:
+rw_write_append_path:
     push    rbx
     push    r12
     push    r13
@@ -375,12 +374,6 @@ rw_write_directory_path:
     pop     r13
     pop     r12
     pop     rbx
-    ret
-
-rw_release_directory_path:
-    sub     rsp, 8
-    call    rw_reclaim
-    add     rsp, 8
     ret
 
 section .bss

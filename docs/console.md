@@ -34,7 +34,7 @@ Long lines scroll horizontally and can be up to 1,023 bytes. In a serial session
 | `log`                  | Show boot milestones.                                                   |
 | `history`              | Show up to 16 recent commands, oldest first, including this invocation. |
 | `version`              | Show the kernel version and build ID.                                   |
-| `clear`                | Clear the console and on-screen scrollback.                              |
+| `clear`                | Clear the console and on-screen scrollback.                             |
 | `reboot`               | Restart the guest.                                                      |
 | `halt`, `quit`, `exit` | Power off the guest.                                                    |
 
@@ -56,28 +56,28 @@ See the [networking guide](networking.md) for setup and examples.
 
 The console starts at `/`. Use `ls` there to see mounted volumes, or `cd /ram` to work with temporary files. Relative paths start in the current directory.
 
-| Command                         | Action                                                      |
-| ------------------------------- | ----------------------------------------------------------- |
-| `ls [PATH]`                     | List the current directory or `PATH`.                       |
-| `cd PATH`                       | Change directory. Use `cd ..` to go up.                     |
-| `pwd`                           | Show the current directory.                                 |
-| `cat PATH`                      | Print a file.                                               |
-| `source PATH`                   | Run commands from a file in the current shell.             |
-| `wc [-lwc] [FILE]`              | Count lines, words, and bytes from a file or pipe.          |
+| Command                          | Action                                                      |
+| -------------------------------- | ----------------------------------------------------------- |
+| `ls [PATH]`                      | List the current directory or `PATH`.                       |
+| `cd PATH`                        | Change directory. Use `cd ..` to go up.                     |
+| `pwd`                            | Show the current directory.                                 |
+| `cat PATH`                       | Print a file.                                               |
+| `source PATH`                    | Run commands from a file in the current shell.              |
+| `wc [-lwc] [FILE]`               | Count lines, words, and bytes from a file or pipe.          |
 | `grep [-Fn] [--] PATTERN [FILE]` | Print lines containing literal text from a file or pipe.    |
-| `echo [TEXT]`                   | Print text and a newline.                                   |
-| `echo [TEXT] > PATH`            | Write text and a newline to a file.                         |
-| `cp SOURCE DEST`                | Copy a file between or within mounted volumes.              |
-| `touch PATH`                    | Create an empty file. Existing files stay unchanged.        |
-| `mkdir PATH`                    | Create one directory on a writable FAT32 or ext2 volume.    |
-| `mv SOURCE DEST`                | Rename or move an entry within one volume.                  |
-| `ln [-s] SOURCE LINK`           | Create an ext2 hard or symbolic link.                       |
-| `readlink PATH`                 | Print an ext2 symbolic link target.                         |
-| `stat PATH`                     | Inspect ext2 inode metadata.                                |
-| `truncate PATH SIZE`            | Set the length of an ext2 regular file in bytes.            |
-| `rm PATH`                       | Remove a file or an empty directory.                        |
-| `crc32 FILE`                    | Checksum a file in `/ram` from anywhere.                    |
-| `crc32range OFFSET LENGTH PATH` | Checksum up to 64 MiB of a file using decimal byte offsets. |
+| `echo [TEXT]`                    | Print text and a newline.                                   |
+| `echo [TEXT] > PATH`             | Write text and a newline to a file.                         |
+| `cp SOURCE DEST`                 | Copy a file between or within mounted volumes.              |
+| `touch PATH`                     | Create an empty file. Existing files stay unchanged.        |
+| `mkdir PATH`                     | Create one directory on a writable FAT32 or ext2 volume.    |
+| `mv SOURCE DEST`                 | Rename or move an entry within one volume.                  |
+| `ln [-s] SOURCE LINK`            | Create an ext2 hard or symbolic link.                       |
+| `readlink PATH`                  | Print an ext2 symbolic link target.                         |
+| `stat PATH`                      | Inspect ext2 inode metadata.                                |
+| `truncate PATH SIZE`             | Set the length of an ext2 regular file in bytes.            |
+| `rm PATH`                        | Remove a file or an empty directory.                        |
+| `crc32 FILE`                     | Checksum a file in `/ram` from anywhere.                    |
+| `crc32range OFFSET LENGTH PATH`  | Checksum up to 64 MiB of a file using decimal byte offsets. |
 
 ```sh
 cd /ram
@@ -93,14 +93,17 @@ For `cp` and `mv`, put paths containing spaces in double quotes. Inside quotes, 
 
 `grep -n "mount" /ram/setup.sh` prints matching lines with their line numbers. Matching is case-sensitive and literal by default (`-F`). Use `--` before a pattern beginning with a dash. An empty pattern matches every line. An omitted file or `-` reads from a connected pipe. Lines may contain up to 1,024 bytes before the newline. The exit status is 0 for a match, 1 for no match, or 2 for an error.
 
-### Foreground pipelines
+### Foreground pipelines and output redirection
 
-Use `|` to send the output of one app to another as input.
+Use `|` to send one app’s output to another. Use `> FILE` to save a foreground app’s output on `/ram`, ext2, or FAT32. A pipeline can redirect its final app the same way.
 
 ```sh
 /ram/hexdump /ram/sample.bin | wc -l
-grep "mount" /ram/setup.sh | wc -l
+grep "mount" /ram/setup.sh | wc -l > /data/count.txt
+wc -c /ram/sample.bin > "byte count.txt"
 ```
+
+The shell creates or empties the destination before starting the app. A file keeps the bytes written before an interruption or write failure. Program exit status and kernel diagnostics appear on the console. Quote paths containing spaces or a literal `>`.
 
 ### Run commands from a file
 

@@ -7,7 +7,7 @@ extern console_write_cstr
 extern console_putc
 %include "os_constants.inc"
 
-extern vfs_write
+extern vfs_write, copy_operand
 
 section .text
 global command_echo
@@ -94,6 +94,8 @@ command_echo:
 .target:
     cmp     byte [rdi], 0
     je      .usage
+    cmp     byte [rdi], '"'
+    je      .quoted_target
     mov     rcx, rdi
 .check_target:
     mov     al, [rcx]
@@ -105,6 +107,19 @@ command_echo:
     je      .usage
     inc     rcx
     jmp     .check_target
+
+.quoted_target:
+    push    rsi
+    push    rdx
+    sub     rsp, 8
+    call    copy_operand
+    mov     rcx, rsi
+    lea     rsp, [rsp + 8]
+    pop     rdx
+    pop     rsi
+    jc      .usage
+    cmp     byte [rcx], 0
+    jne     .usage
 
 .write:
     cmp     rdx, LINE_BUF_SIZE

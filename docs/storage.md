@@ -28,15 +28,9 @@ For direct QEMU boot with `-machine pc`, add one of these drives. Use `format=qc
 | `mount -t ext2 [-o ro] diskNpM /NAME`  | Select ext2 explicitly.                             |
 | `umount /NAME`                         | Flush and unmount a named volume.                   |
 
-`disk list` uses the GPT partition numbers as stored, including gaps. When the primary GPT is invalid it tries the backup. Detection reads within each partition and can report `unknown`, `ambiguous`, or `unreadable`. An explicit `-t` selects the driver, which still validates the volume.
+`disk list` keeps GPT partition numbers, including gaps, and falls back to the backup GPT if needed. Use `mount -t` to select the filesystem driver explicitly and `-o ro` for read-only access. Writable mounts require a device that can flush writes.
 
-Use `-o ro` for read-only mounts. Writable mounts require a device that can flush writes.
-
-### Free disk space
-
-Run `df` for a table of mounted FAT32 and ext2 filesystems in KiB, or `df -h /data` for human-readable units. A file or directory selects its containing filesystem. Read-only mounts report the same figures as writable mounts.
-
-On ext2, available space excludes reserved blocks. The percentage is used space divided by used plus available space, rounded up. On FAT32, the command scans the allocation tables and can be interrupted with Ctrl+C. The virtual root has no disk capacity. Files in `/ram` share kernel memory. Use `mem` to inspect the page pool.
+`df` shows space on mounted FAT32 and ext2 volumes in KiB. Use `df -h /data` for readable sizes on the filesystem containing `/data`. Ext2 available space excludes reserved blocks. Use `mem` to check the kernel page pool shared by `/ram`.
 
 ## Ext2
 

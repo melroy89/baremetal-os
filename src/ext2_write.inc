@@ -778,6 +778,13 @@ rw_change_links_timestamp:
     ret
 
 ; rcx = raw inode, eax = seconds. Keep the sector address in rdx.
+rw_set_mtime_ctime:
+    mov     [rcx + 16], eax
+    cmp     dword [rbp + mount_volume.ext_inode_size], 128
+    je      rw_set_ctime
+    cmp     word [rcx + 128], 12
+    jb      rw_set_ctime
+    mov     dword [rcx + 136], 0
 rw_set_ctime:
     mov     [rcx + 12], eax
     cmp     dword [rbp + mount_volume.ext_inode_size], 128
@@ -1119,10 +1126,20 @@ rw_plan_growth:
     ext_block_index rax
     cmp     rax, [rbp + mount_volume.ext_max_blocks]
     jae     .full
+    lea     rsi, [rel dir_inode]
+    jmp     rw_plan_append
+.done:
+    xor     eax, eax
+    ret
+.full:
+    lea     rax, [rel ext_slot_full]
+    ret
+
+; rax = vacant logical block, rsi = decoded inode being extended.
+rw_plan_append:
     cmp     eax, EXT_DIRECT
     jae     .indirect
-    lea     rcx, [rel dir_inode + ext_inode.blocks]
-    cmp     dword [rcx + rax * 4], 0
+    cmp     dword [rsi + ext_inode.blocks + rax * 4], 0
     jne     rw_invalid
     mov     [rel growth_index], eax
     inc     dword [rel create_total]
@@ -1131,10 +1148,7 @@ rw_plan_growth:
     ret
 .indirect:
     mov     edi, eax
-    jmp     rw_plan_directory_path
-.full:
-    lea     rax, [rel ext_slot_full]
-    ret
+    jmp     rw_plan_append_path
 
 rw_grow_directory:
     cmp     dword [rel growth_index], -1
@@ -1147,48 +1161,19 @@ rw_grow_directory:
     mov     esi, [rel create_owned_count]
     call    ext_list_cursor
     mov     ebx, [rax]
-    mov     [rel growth_root], ebx
     call    rw_init_directory_block
     mov     edi, ebx
     lea     rsi, [rel dir_data]
-    call    rw_write_block
-    test    rax, rax
-    jnz     .done
-    mov     eax, ebx
-    xor     esi, esi
-    xor     edx, edx
-    call    rw_change_bit
-    test    rax, rax
-    jnz     .done
-    cmp     dword [rel growth_depth], 0
-    je      .allocate_count
-    call    rw_write_directory_path
-    test    rax, rax
-    jnz     .done
-.allocate_count:
-    mov     edi, [rel growth_depth]
-    not     edi
-    xor     esi, esi
-    call    rw_adjust_super
-    test    rax, rax
-    jnz     .done
-    call    ext_flush
+    call    rw_allocate_growth
     test    rax, rax
     jnz     .done
     mov     edi, [rel parent_inode]
     call    rw_read_inode_sector
     test    rax, rax
     jnz     .done
-    mov     eax, [rel growth_index]
-    mov     esi, [rel growth_root]
-    mov     [rcx + 40 + rax * 4], esi
+    call    rw_attach_growth
     mov     eax, [rbp + mount_volume.ext_block_size]
     add     [rcx + 4], eax
-    mov     eax, [rel growth_depth]
-    inc     eax
-    sub     eax, [rel growth_old_count]
-    imul    eax, [rbp + mount_volume.ext_sectors]
-    add     [rcx + 28], eax
     call    rw_save_inode_sector
     test    rax, rax
     jnz     .done
@@ -1197,7 +1182,7 @@ rw_grow_directory:
     jnz     .done
     cmp     dword [rel growth_old_count], 0
     je      .slot
-    call    rw_release_directory_path
+    call    rw_reclaim
     test    rax, rax
     jnz     .done
 .slot:
@@ -1208,6 +1193,49 @@ rw_grow_directory:
     mov     dword [rel slot_before_length], 0
 .done:
     pop     rbx
+    ret
+
+; Write the new data and its detached pointer path before attaching the root.
+; edi = selected data block, rsi = block contents.
+rw_allocate_growth:
+    push    rdi
+    mov     [rel growth_root], edi
+    call    rw_write_block
+    test    rax, rax
+    jnz     .done
+    mov     eax, [rsp]
+    xor     esi, esi
+    xor     edx, edx
+    call    rw_change_bit
+    test    rax, rax
+    jnz     .done
+    cmp     dword [rel growth_depth], 0
+    je      .counts
+    call    rw_write_append_path
+    test    rax, rax
+    jnz     .done
+.counts:
+    mov     edi, [rel growth_depth]
+    not     edi
+    xor     esi, esi
+    call    rw_adjust_super
+    test    rax, rax
+    jnz     .done
+    call    ext_flush
+.done:
+    pop     rdi
+    ret
+
+; rcx = raw inode. Preserve its sector address in rdx.
+rw_attach_growth:
+    mov     eax, [rel growth_index]
+    mov     esi, [rel growth_root]
+    mov     [rcx + 40 + rax * 4], esi
+    mov     eax, [rel growth_depth]
+    inc     eax
+    sub     eax, [rel growth_old_count]
+    imul    eax, [rbp + mount_volume.ext_sectors]
+    add     [rcx + 28], eax
     ret
 
 rw_select_free:
@@ -1695,14 +1723,8 @@ rw_write_inode:
     rep     stosd
     mov     dword [rbx + 108], 0       ; High size of a regular file.
     mov     eax, [rel replace_time]
-    mov     [rbx + 16], eax            ; mtime
     mov     rcx, rbx
-    call    rw_set_ctime
-    cmp     dword [rbp + mount_volume.ext_inode_size], 128
-    je      .payload
-    cmp     word [rbx + 128], 12
-    jb      .payload
-    mov     dword [rbx + 136], 0
+    call    rw_set_mtime_ctime
 .payload:
     mov     rax, [rel create_size]
     mov     [rbx + 4], eax
