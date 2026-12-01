@@ -12,10 +12,14 @@ global interrupted_text, interrupted_line
 console_device_key:
     call    serial_try_getc
     cmp     eax, -1
+%if CONFIG_SERIAL_ONLY
+    jne     serial_key
+%else
     je      ps2_try_getc
     call    serial_key
     cmp     eax, -1
     je      ps2_try_getc
+%endif
     ret
 
 console_next_key:
@@ -83,10 +87,12 @@ console_cancel_pending:
     push    rdx
     mov     ebx, 32
 .next:
+%if !CONFIG_SERIAL_ONLY
     ; Give a keyboard interrupt a chance even during serial typeahead.
     call    ps2_try_getc
     cmp     eax, -1
     jne     .key
+%endif
     call    serial_try_getc
     cmp     eax, -1
     je      .check_devices
@@ -116,15 +122,19 @@ console_cancel_pending:
     mov     dx, COM1_LSR
     in      al, dx
     cmp     al, 0xFF
-    je      .ps2
+    je      .check_keyboard
     test    al, 1
     jnz     .advance
-.ps2:
+.check_keyboard:
+%if CONFIG_SERIAL_ONLY
+    jmp     .result
+%else
     in      al, PS2_STATUS
     cmp     al, 0xFF
     je      .result
     test    al, 1
     jz      .result
+%endif
 .advance:
     dec     ebx
     jnz     .next

@@ -2,6 +2,12 @@
 %defstr EDIT_PROMPT_COLUMNS EDIT_PROMPT_COLS
 %define EDIT_WIDTH (79 - EDIT_PROMPT_COLS)
 
+%macro resume_vga_view 0
+%if !CONFIG_SERIAL_ONLY
+    call    vga_resume
+%endif
+%endmacro
+
 console_readline:
     push    rbx
     push    r12
@@ -30,8 +36,14 @@ console_readline:
     call    console_next_key
     cmp     eax, -1
     jne     .got_char
+%if CONFIG_SERIAL_ONLY
+    ; A partial escape sequence may have left another byte queued.
+    mov     dx, COM1_LSR
+    in      al, dx
+%else
     ; A discarded scancode may have left another byte queued.
     in      al, PS2_STATUS
+%endif
     cmp     al, 0xFF
     je      .sleep
     test    al, 1
@@ -56,17 +68,19 @@ console_readline:
     jmp     .poll
 
 .host_power:
-    call    vga_resume
+    resume_vga_view
     mov     edi, 10
     call    console_putc
     mov     rax, -1
     jmp     .return
 
 .got_char:
+%if !CONFIG_SERIAL_ONLY
     cmp     eax, KEY_PAGE_UP
     je      .page_up
     cmp     eax, KEY_PAGE_DOWN
     je      .page_down
+%endif
     cmp     eax, 10
     jne     .not_lf
     cmp     byte [rel last_was_cr], 0
@@ -136,7 +150,7 @@ console_readline:
     sub     eax, [rel edit_view]
     cmp     eax, EDIT_WIDTH
     ja      .redraw
-    call    vga_resume
+    resume_vga_view
     movzx   edi, byte [r12 + rbx - 1]
     call    console_putc
     jmp     .poll
@@ -161,7 +175,7 @@ console_readline:
     jmp     .poll
 
 .overflow:
-    call    vga_resume
+    resume_vga_view
     mov     rbx, LINE_TOO_LONG
     mov     byte [r12], 0
     jmp     .poll
@@ -171,7 +185,7 @@ console_readline:
     cmp     eax, 0x20
     jb      .poll
 .resume_discard:
-    call    vga_resume
+    resume_vga_view
     jmp     .poll
 
 .left:
@@ -194,7 +208,7 @@ console_readline:
 .eof:
     test    ebx, ebx
     jnz     .delete
-    call    vga_resume
+    resume_vga_view
     mov     rax, -1
     jmp     .return
 .backspace:
@@ -246,7 +260,7 @@ console_readline:
 .got_cr:
     mov     byte [rel last_was_cr], 1
 .enter:
-    call    vga_resume
+    resume_vga_view
     cmp     rbx, LINE_TOO_LONG
     je      .newline
     mov     rdi, r12
@@ -267,7 +281,7 @@ console_readline:
     ret
 
 .cancel:
-    call    vga_resume
+    resume_vga_view
     lea     rdi, [rel edit_cancel_text]
     call    console_write_cstr
     xor     eax, eax
@@ -295,7 +309,7 @@ console_readline:
 .complete:
     cmp     byte [rel edit_utf8_pending], 0
     jne     .poll
-    call    vga_resume
+    resume_vga_view
     mov     rdi, r12
     mov     esi, ebx
     mov     edx, [rel edit_cursor]
@@ -322,6 +336,7 @@ console_readline:
     mov     byte [rel edit_utf8_pending], 0
     call    edit_redraw
     jmp     .poll
+%if !CONFIG_SERIAL_ONLY
 .page_up:
     mov     edi, VGA_ROWS
     jmp     .page
@@ -330,6 +345,7 @@ console_readline:
 .page:
     call    vga_page
     jmp     .poll
+%endif
 
 ; r12 = line, ebx = length, eax = byte offset. Return a character boundary.
 edit_previous:
@@ -355,15 +371,23 @@ edit_next:
     ret
 
 edit_prompt:
+%if CONFIG_SERIAL_ONLY
+    lea     rdi, [rel prompt]
+    jmp     console_write_cstr
+%else
     mov     edi, VGA_ATTR_GREEN
     call    vga_set_color
     lea     rdi, [rel prompt]
     call    console_write_cstr
     mov     edi, VGA_ATTR_WHITE
     jmp     vga_set_color
+%endif
 
 ; Advance the VGA screen past the visible rows so Page Up can recover them.
 edit_clear:
+%if CONFIG_SERIAL_ONLY
+    jmp     console_clear
+%else
     push    rbx
     call    vga_resume
     mov     ebx, VGA_ROWS
@@ -387,6 +411,7 @@ edit_clear:
     call    serial_write_cstr
     pop     rbx
     ret
+%endif
 
 ; edi = whether to redraw the prompt. Use a byte budget so even double-width
 ; UTF-8 characters fit. Serial saves its actual column before writing the tail.
@@ -395,7 +420,7 @@ edit_redraw:
     push    r14
     push    r15
     mov     r15d, edi
-    call    vga_resume
+    resume_vga_view
     mov     eax, [rel edit_view]
     mov     edx, [rel edit_cursor]
     cmp     eax, edx
@@ -433,14 +458,19 @@ edit_redraw:
     dec     r14d
     jmp     .tail_boundary
 .position:
+%if !CONFIG_SERIAL_ONLY
     mov     dword [rel vga_col], EDIT_PROMPT_COLS
+%endif
     lea     rdi, [rel edit_serial_row]
     test    r15d, r15d
     jz      .erase_row
+%if !CONFIG_SERIAL_ONLY
     mov     dword [rel vga_col], 0
+%endif
     lea     rdi, [rel edit_serial_prompt_row]
 .erase_row:
     call    serial_write_cstr
+%if !CONFIG_SERIAL_ONLY
     mov     edi, [rel vga_col]
     mov     edx, [rel vga_write_cell]
     add     edx, edi
@@ -456,6 +486,7 @@ edit_redraw:
     mov     rdi, r8
     mov     ecx, edx
     rep     stosw
+%endif
     test    r15d, r15d
     jz      .prefix
     call    edit_prompt
@@ -467,7 +498,9 @@ edit_redraw:
     mov     r13d, [rel edit_cursor]
     sub     r14d, r13d
     jz      .done
+%if !CONFIG_SERIAL_ONLY
     mov     r15d, [rel vga_col]
+%endif
     lea     rdi, [rel edit_save_cursor]
     call    serial_write_cstr
     lea     rdi, [r12 + r13]
@@ -475,8 +508,10 @@ edit_redraw:
     call    console_write
     lea     rdi, [rel edit_restore_cursor]
     call    serial_write_cstr
+%if !CONFIG_SERIAL_ONLY
     mov     [rel vga_col], r15d
     call    vga_update_cursor
+%endif
 .done:
     pop     r15
     pop     r14

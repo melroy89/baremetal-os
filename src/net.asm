@@ -60,7 +60,10 @@ extern virtio_rx_poll, virtio_rx_boundary, virtio_rx_recycle
 extern virtio_tx_submit, virtio_tx_complete
 extern virtio_irq_mask, virtio_irq_arm
 %endif
-extern virtio_blk_irq_ack, pci_irq_return
+%if CONFIG_VIRTIO_BLK
+extern virtio_blk_irq_ack
+%endif
+extern pci_irq_return
 
 section .text
 extern jobs_network_checkpoint
@@ -1064,9 +1067,11 @@ pci_irq11:
 pci_irq_handler:
     push    rax
     push    rdx
+%if CONFIG_VIRTIO_BLK
     call    virtio_blk_irq_ack
     test    eax, eax
     jnz     .eoi
+%endif
     cmp     dil, [rel net_irq_line]
     jne     .eoi
     mov     byte [rel net_irq_armed], 0

@@ -13,6 +13,7 @@ bits 64
 default rel
 
 %include "os_constants.inc"
+%include "kernel_config.inc"
 
 %define VGA_TEXT_CELLS  (0x8000 / 2)
 %define VGA_ROW_BYTES   (VGA_COLS * 2)
@@ -33,9 +34,12 @@ section .text
 global serial_init
 global serial_putc
 global serial_try_getc
+%if !CONFIG_SERIAL_ONLY
 global vga_clear
 global vga_set_color
 global vga_putc_utf8
+global ps2_try_getc
+%endif
 global console_write, console_write_interruptible
 global console_write_cstr
 global console_putc
@@ -51,7 +55,6 @@ extern ip_service, ip_checkpoint, net_rx_boundary
 extern net_irq_rearm, net_irq_line
 extern prompt, shell_complete, acpi_power_poll
 global console_readline
-global ps2_try_getc
 global pit_delay_us
 global timer_init
 global timer_ns
@@ -152,6 +155,19 @@ serial_putc:
     mov     dx, COM1_PORT
     mov     al, r8b
     out     dx, al
+%if CONFIG_SERIAL_ONLY
+    cmp     al, 10
+    je      .line_start
+    cmp     al, 13
+    je      .line_start
+    cmp     al, ' '
+    jb      .sent
+    mov     byte [rel serial_line_has_text], 1
+.sent:
+    ret
+.line_start:
+    mov     byte [rel serial_line_has_text], 0
+%endif
     ret
 .wait:
     push    rbx
@@ -186,6 +202,7 @@ serial_try_getc:
 ; 2. VGA Text Mode Driver (0xB8000, 80x25)
 ; ============================================================================
 
+%if !CONFIG_SERIAL_ONLY
 ; void vga_clear(uint8 attr in dil)
 vga_clear:
     push    rdi
@@ -223,12 +240,6 @@ vga_clear:
 vga_set_color:
     mov     [rel vga_attr], dil
     ret
-
-console_clear:
-    mov     edi, VGA_ATTR_GREY
-    call    vga_clear
-    lea     rdi, [rel serial_clear]
-    jmp     serial_write_cstr
 
 ; Internal: update hardware VGA cursor via CRTC 0x3D4/0x3D5
 vga_update_cursor:
@@ -581,10 +592,25 @@ vga_putc_utf8:
     jmp     vga_emit_ascii
 .ret:
     ret
+%endif
 
 ; ============================================================================
 ; Unified Console Output (COM1 Raw UTF-8 + VGA Text Mode)
 ; ============================================================================
+
+console_clear:
+%if !CONFIG_SERIAL_ONLY
+    mov     edi, VGA_ATTR_GREY
+    call    vga_clear
+%endif
+    lea     rdi, [rel serial_clear]
+%if CONFIG_SERIAL_ONLY
+    call    serial_write_cstr
+    mov     byte [rel serial_line_has_text], 0
+    ret
+%else
+    jmp     serial_write_cstr
+%endif
 
 ; void console_putc(uint8 ch in dil)
 console_putc:
@@ -593,9 +619,11 @@ console_putc:
     call    ip_checkpoint
     mov     al, bl
     call    serial_putc
+%if !CONFIG_SERIAL_ONLY
     movzx   edi, bl
     call    vga_putc_utf8
     call    vga_update_cursor
+%endif
     pop     rbx
     ret
 
@@ -627,10 +655,14 @@ console_write_bytes:
     cmp     rbx, r13
     jae     .complete
     movzx   eax, byte [r12 + rbx]
+%if !CONFIG_SERIAL_ONLY
     push    rax
+%endif
     call    serial_putc
+%if !CONFIG_SERIAL_ONLY
     pop     rdi
     call    vga_putc_utf8
+%endif
     inc     rbx
     test    bl, 63
     jnz     .lp
@@ -643,9 +675,11 @@ console_write_bytes:
     jz      .done
     call    console_cancel_check
 .done:
+%if !CONFIG_SERIAL_ONLY
     mov     r14, rax
     call    vga_update_cursor
     mov     rax, r14
+%endif
     pop     r14
     pop     r13
     pop     r12
@@ -660,17 +694,23 @@ console_write_cstr:
     movzx   eax, byte [rbx]
     test    al, al
     jz      .done
+%if !CONFIG_SERIAL_ONLY
     push    rax
+%endif
     call    serial_putc
+%if !CONFIG_SERIAL_ONLY
     pop     rdi
     call    vga_putc_utf8
+%endif
     inc     rbx
     test    bl, 63
     jnz     .lp
     call    ip_checkpoint
     jmp     .lp
 .done:
+%if !CONFIG_SERIAL_ONLY
     call    vga_update_cursor
+%endif
     pop     rbx
     ret
 
@@ -678,6 +718,7 @@ console_write_cstr:
 ; 3. PS/2 Keyboard Driver (0x60 / 0x64 polling, Scancode Set 1 -> ASCII)
 ; ============================================================================
 
+%if !CONFIG_SERIAL_ONLY
 ; Return ASCII, a special key event, or -1 if no key was decoded.
 ps2_try_getc:
     in      al, PS2_STATUS
@@ -789,6 +830,7 @@ ps2_try_getc:
 .none:
     mov     eax, -1
     ret
+%endif
 
 ; ============================================================================
 ; Input interrupts and interactive line reader
@@ -811,8 +853,12 @@ console_input_init:
     out     PIC_SLAVE_DATA, al
     mov     al, 0xFF
     out     PIC_SLAVE_DATA, al
-    mov     al, 0xFF ^ ((1 << 1) | (1 << 4))
-    out     PIC_MASTER_DATA, al         ; PS/2 keyboard and COM1 only
+%if CONFIG_SERIAL_ONLY
+    mov     al, 0xFF ^ (1 << 4)          ; COM1 only
+%else
+    mov     al, 0xFF ^ ((1 << 1) | (1 << 4)) ; PS/2 keyboard and COM1
+%endif
+    out     PIC_MASTER_DATA, al
 
     mov     dx, COM1_IER
     mov     al, 1                       ; Receive data available
@@ -1034,6 +1080,7 @@ section .rodata
 
 serial_clear: db 27, "[2J", 27, "[H", 0
 
+%if !CONFIG_SERIAL_ONLY
 ; Cyrillic U+0410..U+044F (А..Я, а..я) -> single-char ASCII translit for VGA
 cyr_ascii_tbl:
     ; А Б В Г Д Е Ж З И Й К Л М Н О П Р С Т У Ф Х Ц Ч Ш Щ Ъ Ы Ь Э Ю Я
@@ -1062,6 +1109,7 @@ ps2_tbl_shift:
     db 'D', 'F', 'G', 'H', 'J', 'K', 'L', ':', '"', '~', 0,   '|', 'Z', 'X', 'C', 'V'
     db 'B', 'N', 'M', '<', '>', '?', 0,   '*', 0,   ' ', 0,   0,   0,   0,   0,   0
     times 64 db 0
+%endif
 
 ; ============================================================================
 ; Driver State (.bss)
@@ -1069,6 +1117,9 @@ ps2_tbl_shift:
 section .bss
 alignb 8
 g_tsc_hz:       resq 1
+%if CONFIG_SERIAL_ONLY
+serial_line_has_text: resb 1
+%else
 vga_row:        resd 1
 vga_col:        resd 1
 vga_start_cell: resd 1
@@ -1083,10 +1134,11 @@ ps2_shift:      resb 1
 ps2_ctrl:       resb 1
 ps2_extended:   resb 1
 ps2_pause_bytes: resb 1
-last_was_cr:    resb 1
 alignb 8
 vga_ram_row:    resq 1
 vga_ring:       resb VGA_RING_BYTES
+%endif
+last_was_cr:    resb 1
 
 %include "history.inc"
 %include "console_input.inc"

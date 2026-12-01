@@ -6,15 +6,21 @@ console_present_text:
     push    rbp
     push    r12
     push    r13
+%if !CONFIG_SERIAL_ONLY
     push    r14
     push    r15
+%endif
     sub     rsp, 8
     mov     r12, rdi
     mov     r13d, esi
     mov     ebp, edx
     test    ecx, ecx
     jnz     .redraw
+%if CONFIG_SERIAL_ONLY
+    cmp     byte [rel serial_line_has_text], 0
+%else
     cmp     dword [rel vga_col], 0
+%endif
     je      .first_row
     lea     rdi, [rel frame_newline]
     mov     esi, 2
@@ -32,6 +38,7 @@ console_present_text:
     jmp     .return
 
 .redraw:
+%if !CONFIG_SERIAL_ONLY
     call    vga_resume
     imul    ecx, ebp, VGA_ROW_BYTES
     mov     eax, [rel vga_write_cell]
@@ -44,6 +51,7 @@ console_present_text:
     jae     .cursor_up
     add     r15, VGA_RING_BYTES
 .cursor_up:
+%endif
     ; The first frame left the cursor just below the image on both outputs.
     mov     al, 27
     call    serial_putc
@@ -67,9 +75,11 @@ console_present_text:
     xor     ebx, ebx
 .column:
     mov     al, [r12 + rbx]
+%if !CONFIG_SERIAL_ONLY
     mov     ah, [rel vga_attr]
     mov     [r14 + rbx * 2], ax
     mov     [r15 + rbx * 2], ax
+%endif
     call    serial_putc
     inc     ebx
     cmp     ebx, r13d
@@ -80,6 +90,7 @@ console_present_text:
     call    serial_putc
     call    ip_checkpoint
     add     r12, r13
+%if !CONFIG_SERIAL_ONLY
     add     r14, VGA_ROW_BYTES
     add     r15, VGA_ROW_BYTES
     lea     rax, [rel vga_ring + VGA_RING_BYTES]
@@ -87,12 +98,15 @@ console_present_text:
     jne     .next_row
     lea     r15, [rel vga_ring]
 .next_row:
+%endif
     dec     ebp
     jnz     .row
 .return:
     add     rsp, 8
+%if !CONFIG_SERIAL_ONLY
     pop     r15
     pop     r14
+%endif
     pop     r13
     pop     r12
     pop     rbp

@@ -19,22 +19,22 @@ $(error Could not load build configuration $(CONFIG_FILE))
 endif
 endif
 
-requested_tests := $(filter test test-%,$(MAKECMDGOALS))
-ifneq ($(requested_tests),)
+requested_default_goals := $(filter test test-% bench-ext2 bench-network,$(MAKECMDGOALS))
+ifneq ($(requested_default_goals),)
 default_config := $(shell LC_ALL=C awk -f $(CONFIG_RESOLVER) < /dev/null)
 ifneq ($(resolved_config),$(default_config))
-isolated_tests := $(requested_tests)
+isolated_goals := $(requested_default_goals)
 endif
 endif
 
-ifneq ($(isolated_tests),)
-# Test scripts assume the standard feature set. Keep their artifacts separate
-# from the configured image, including when builds and tests are requested together.
-configured_goals := $(filter-out $(isolated_tests),$(MAKECMDGOALS))
-.PHONY: $(isolated_tests) $(configured_goals) _test-default _build-configured
-$(isolated_tests): _test-default
-_test-default: $(if $(configured_goals),_build-configured)
-	+$(MAKE) BUILD="$(BUILD)/default-tests" CONFIG= $(isolated_tests)
+ifneq ($(isolated_goals),)
+# Tests and benchmarks expect the standard feature set.
+# Build their artifacts separately from the configured kernel.
+configured_goals := $(filter-out $(isolated_goals),$(MAKECMDGOALS))
+.PHONY: $(isolated_goals) $(configured_goals) _build-default _build-configured
+$(isolated_goals): _build-default
+_build-default: $(if $(configured_goals),_build-configured)
+	+$(MAKE) BUILD="$(BUILD)/default-tests" CONFIG= $(isolated_goals)
 ifneq ($(configured_goals),)
 $(configured_goals): _build-configured
 _build-configured:
@@ -43,12 +43,16 @@ endif
 else
 setting = $(patsubst $(1)=%,%,$(filter $(1)=%,$(resolved_config)))
 KERNEL_CONFIG := $(BUILD)/kernel_config.inc
-KERNEL_OPTIONS := $(foreach key,DHCP_BOOT VIRTIO_NET E1000,CONFIG_$(key)=$(if $(filter y,$(call setting,$(key))),1,0))
+KERNEL_OPTIONS := $(foreach key,DHCP_BOOT VIRTIO_NET E1000 ATA VIRTIO_BLK SERIAL_ONLY,CONFIG_$(key)=$(if $(filter y,$(call setting,$(key))),1,0))
 IMAGE_CONFIG := $(BUILD)/image_config
 ISO_APPS := $(if $(filter y,$(call setting,APP_HELLO)),hello) \
             $(if $(filter y,$(call setting,APP_HEXDUMP)),hexdump) \
             $(if $(filter y,$(call setting,APP_MANDELBROT)),mandelbrot)
-OBJECTS := $(addprefix $(BUILD)/,acpi.o ata.o block.o boot.o cpu.o crc32.o disk.o drivers.o echo.o ext2.o fat32.o gpt.o ip.o jobs.o kernel.o net.o pages.o pci.o ramfs.o rtc.o runtime.o scheduler.o smp.o user.o vfs.o virtio_pci.o virtio_blk.o $(if $(filter y,$(call setting,VIRTIO_NET)),virtio_net.o))
+OBJECTS := $(addprefix $(BUILD)/,acpi.o block.o boot.o cpu.o crc32.o disk.o drivers.o echo.o ext2.o fat32.o gpt.o ip.o jobs.o kernel.o net.o pages.o pci.o ramfs.o rtc.o runtime.o scheduler.o smp.o user.o vfs.o \
+           $(if $(filter y,$(call setting,ATA)),ata.o) \
+           $(if $(filter y,$(call setting,VIRTIO_BLK)),virtio_blk.o) \
+           $(if $(filter y,$(call setting,VIRTIO_NET)),virtio_net.o) \
+           $(if $(filter y,$(call setting,VIRTIO_BLK) $(call setting,VIRTIO_NET)),virtio_pci.o))
 BUILD_ID_INPUTS := Makefile $(sort $(wildcard apps/wc.asm src/*.asm src/*.inc src/*.ld))
 SMP_FIXTURES := $(addprefix $(BUILD)/smp-fixture-,missing_map.elf one_page.elf delayed_ap.elf lost_ping.elf crc32_work.elf)
 FAT_FIXTURES := $(addprefix $(BUILD)/fat32-,interrupt.elf mkdir-linked.elf fault.elf overlap.elf)
@@ -107,7 +111,7 @@ $(BUILD)/%.o: src/%.asm src/os_constants.inc | $(BUILD)
 	$(NASM) -f elf64 -Isrc/ -I$(BUILD)/ $< -o $@
 
 $(BUILD)/kernel.o: $(BUILD)/build_id.inc $(BUILD)/wc src/completion.inc src/completion_operand.inc
-$(BUILD)/kernel.o $(BUILD)/net.o: $(KERNEL_CONFIG)
+$(BUILD)/block.o $(BUILD)/drivers.o $(BUILD)/kernel.o $(BUILD)/net.o: $(KERNEL_CONFIG)
 $(BUILD)/boot.o $(BUILD)/user.o: src/user_abi.inc
 $(BUILD)/boot.o $(BUILD)/user.o $(BUILD)/jobs.o: src/scheduler.inc
 $(BUILD)/jobs.o $(BUILD)/jobs-reuse.o: src/jobs_io.inc src/user_abi.inc

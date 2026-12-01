@@ -23,6 +23,10 @@ BEGIN {
            "Include the virtio-net driver for modern virtual network adapters.")
     option("E1000", "Drivers", "Intel e1000", "y",
            "Include the Intel 82540EM Ethernet driver used by QEMU's e1000 adapter.")
+    option("ATA", "Drivers", "IDE/ATA storage", "y",
+           "Include the legacy IDE/ATA disk driver. The primary IDE disk is disk0.")
+    option("VIRTIO_BLK", "Drivers", "VirtIO block storage", "y",
+           "Include the virtio-blk driver for modern virtual disks. The first VirtIO disk is disk1.")
     option("BUILD_ISO", "Boot & image", "Build an ISO alongside the ELF", "n",
            "Create a bootable ISO you can attach to a VM as a virtual CD.")
     option("APP_HELLO", "Boot & image", "Bundle hello", "n",
@@ -31,6 +35,8 @@ BEGIN {
            "Include /ram/hexdump in the ISO. Also applies when running make os-iso directly.")
     option("APP_MANDELBROT", "Boot & image", "Bundle Mandelbrot", "n",
            "Include /ram/mandelbrot in the ISO. Also applies when running make os-iso directly.")
+    option("SERIAL_ONLY", "Boot & image", "Serial-only console", "n",
+           "Use COM1 for all kernel console input and output. Disables VGA text and PS/2 keyboard input. Connect a serial terminal at 115200 baud, 8N1.")
 }
 
 /^[[:space:]]*(#|$)/ { next }

@@ -17,7 +17,9 @@ extern g_smp_total_cpus
 extern g_smp_online_cpus
 extern smp_stack_pages
 extern serial_init
+%if !CONFIG_SERIAL_ONLY
 extern vga_clear
+%endif
 extern console_putc
 extern console_clear
 extern console_write_cstr
@@ -41,7 +43,10 @@ extern command_disk
 extern command_history
 extern command_net, command_ping, command_tftp
 extern dhcp_start
-extern vfs_shutdown, net_shutdown, virtio_blk_shutdown
+extern vfs_shutdown, net_shutdown
+%if CONFIG_VIRTIO_BLK
+extern virtio_blk_shutdown
+%endif
 extern ramfs_mount
 extern command_ls, command_cat, command_rm, command_cd, command_pwd
 extern command_touch, command_cp, command_mkdir, command_mv, command_ln, command_readlink, command_stat, command_truncate
@@ -59,8 +64,10 @@ global shell_program_lookup
 kernel_main:
     sub     rsp, 8
     call    serial_init
+%if !CONFIG_SERIAL_ONLY
     mov     edi, VGA_ATTR_GREY
     call    vga_clear
+%endif
 
     cmp     dword [rel g_mb_magic], MB_BOOTLOADER_MAGIC
     jne     .bad_boot
@@ -363,7 +370,9 @@ command_reboot:
     lea     rdi, [rel reboot_text]
     call    console_write_cstr
     call    net_shutdown
+%if CONFIG_VIRTIO_BLK
     call    virtio_blk_shutdown
+%endif
     call    qemu_reboot
     lea     rdi, [rel reboot_failed]
     add     rsp, 8
@@ -426,7 +435,9 @@ command_halt:
     lea     rdi, [rel poweroff_text]
     call    console_write_cstr
     call    net_shutdown
+%if CONFIG_VIRTIO_BLK
     call    virtio_blk_shutdown
+%endif
     jmp     qemu_shutdown
 
 power_error:

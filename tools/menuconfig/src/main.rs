@@ -18,7 +18,7 @@ use ratatui::widgets::{Block, List, ListItem, ListState, Paragraph, Wrap};
 const RESOLVER: &str = include_str!("../../config.awk");
 const PRESETS: [(&str, &str); 3] = [
     ("Default", ""),
-    ("QEMU VirtIO", "E1000=n\n"),
+    ("QEMU VirtIO", "E1000=n\nATA=n\n"),
     (
         "Full image",
         "BUILD_ISO=y\nAPP_HELLO=y\nAPP_HEXDUMP=y\nAPP_MANDELBROT=y\n",
@@ -1129,8 +1129,34 @@ mod tests {
     }
 
     #[test]
-    fn full_image_preset_enables_every_option_and_reviews_all_apps() {
-        let mut app = App::new(".config".into(), "DHCP_BOOT=n\nE1000=n\n").unwrap();
+    fn serial_console_is_off_by_default_and_describes_the_connection() {
+        let mut app = App::new(".config".into(), "").unwrap();
+        app.category = app
+            .categories
+            .iter()
+            .position(|category| category == "Boot & image")
+            .unwrap();
+        let serial = app
+            .visible()
+            .iter()
+            .position(|&index| app.settings[index].key == "SERIAL_ONLY")
+            .unwrap();
+        app.list.select(Some(serial));
+
+        let view = screen(&mut app, 58, 17);
+        assert!(view.contains("Serial-only console"));
+        assert!(view.contains("COM1"));
+        assert!(view.contains("PS/2"));
+        assert!(view.contains("115200 baud, 8N1"));
+        assert!(view.contains("Default: Off"));
+
+        app.key(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE));
+        assert!(config_text(&app.settings).contains("SERIAL_ONLY=y\n"));
+    }
+
+    #[test]
+    fn full_image_preset_bundles_all_apps_and_keeps_the_standard_console() {
+        let mut app = App::new(".config".into(), "DHCP_BOOT=n\nE1000=n\nSERIAL_ONLY=y\n").unwrap();
         let press = |code| KeyEvent::new(code, KeyModifiers::NONE);
 
         app.key(press(KeyCode::F(3)));
@@ -1138,7 +1164,11 @@ mod tests {
         app.key(press(KeyCode::Down));
         app.key(press(KeyCode::Down));
         app.key(press(KeyCode::Enter));
-        assert!(app.settings.iter().all(|setting| setting.effective));
+        assert!(
+            app.settings
+                .iter()
+                .all(|setting| { setting.effective == (setting.key != "SERIAL_ONLY") })
+        );
 
         app.key(press(KeyCode::F(2)));
         let review = screen(&mut app, 80, 24);
@@ -1168,7 +1198,11 @@ mod tests {
         app.key(press(KeyCode::F(3)));
         app.key(press(KeyCode::Down));
         app.key(press(KeyCode::Enter));
-        assert!(config_text(&app.settings).contains("E1000=n\n"));
+        let config = config_text(&app.settings);
+        assert!(config.contains("E1000=n\n"));
+        assert!(config.contains("ATA=n\n"));
+        assert!(config.contains("VIRTIO_NET=y\n"));
+        assert!(config.contains("VIRTIO_BLK=y\n"));
         assert!(!app.key(press(KeyCode::Esc)));
         assert!(app.query.is_empty());
         assert!(!app.key(press(KeyCode::Esc)));

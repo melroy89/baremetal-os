@@ -202,7 +202,13 @@ serial_letter_keys:
     dw KEY_HISTORY_UP, KEY_HISTORY_DOWN, KEY_RIGHT, KEY_LEFT
     dw -1, KEY_END, -1, KEY_HOME
 serial_numeric_keys:
-    dw KEY_HOME, -1, KEY_DELETE, KEY_END, KEY_PAGE_UP, KEY_PAGE_DOWN, KEY_HOME, KEY_END
+    dw KEY_HOME, -1, KEY_DELETE, KEY_END
+%if CONFIG_SERIAL_ONLY
+    dw -1, -1                          ; Scrollback belongs to the serial terminal.
+%else
+    dw KEY_PAGE_UP, KEY_PAGE_DOWN
+%endif
+    dw KEY_HOME, KEY_END
 
 section .bss
 alignb 8

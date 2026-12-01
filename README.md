@@ -12,7 +12,7 @@ Bare Metal OS is a small operating system written in x86-64 assembly and designe
 - Browse multiple mounted volumes with `cd` and `ls`, read files with `cat`, and copy them between volumes with `cp`.
 - IPv4 networking with `virtio-net` and Intel `e1000` adapters, including ARP, UDP, `ping`, DHCP, DNS, and TFTP file transfers.
 - Tools to inspect CPUs, memory, and PCI devices.
-- Optional `make menuconfig` to select network drivers, set DHCP startup behaviour, and bundle apps into the bootable ISO.
+- Optional `make menuconfig` to select network and storage drivers, set DHCP startup behaviour, and bundle apps into the bootable ISO.
 
 ## Download
 
@@ -109,7 +109,9 @@ The kernel is `build/baremetal-os.elf`. With QEMU/KVM set up, use `make os-run` 
 
 With no saved configuration, `make` builds the standard ELF. And is sufficient for most people.
 
-To choose NIC drivers, DHCP startup, or which apps to include in a bootable ISO, run `make menuconfig`, save to `.config`, and run `make` again. Configuration files use one `KEY=y` or `KEY=n` per line. This `menuconfig` editor is optional and requires Rust 1.88 or newer and Cargo.
+Run `make menuconfig`, save to `.config`, and run `make` again. The **QEMU VirtIO** preset includes VirtIO network and block drivers and omits Intel e1000 and IDE/ATA. Configuration files use one `KEY=y` or `KEY=n` per line. This optional editor requires Rust 1.88 or newer and Cargo.
+
+For headless builds, enable **Boot & image → Serial-only console**. The kernel uses COM1 at 115200 baud (8N1) for input and output and disables VGA text and PS/2 keyboard input.
 
 Once you have `.config` file in place, just use `make` to build the kernel or use `make CONFIG=path/to/config` for a named configuration.
 
