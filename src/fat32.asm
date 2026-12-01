@@ -1859,3 +1859,52 @@ fat_flush:
     mov     eax, [rbp + mount_volume.device]
     mov     [rel block_selected], eax
     jmp     block_flush
+
+; rbp = mount. Return total/free/available bytes in rdx/rcx/r8, error in rax.
+section .text
+global fat_space
+fat_space:
+    push    rbx
+    push    r12
+    mov     ebx, 2
+    xor     r12d, r12d
+.sector:
+    mov     edi, ebx
+    shr     edi, 7
+    add     edi, [rbp + mount_volume.reserved_sectors]
+    call    read_fat_pair               ; Polls Ctrl+C before each sector read.
+    test    rax, rax
+    jnz     .done
+    lea     rdi, [rel fat_sector_pair]
+    mov     rsi, rdi
+    cmp     dword [rbp + mount_volume.fat_copies], 2
+    jne     .cluster
+    add     rsi, BLOCK_SIZE
+.cluster:
+    mov     ecx, ebx
+    and     ecx, 127
+    mov     eax, [rdi + rcx * 4]
+    or      eax, [rsi + rcx * 4]
+    test    eax, FAT_LINK_MASK
+    jnz     .next
+    inc     r12d
+.next:
+    inc     ebx
+    cmp     ebx, [rbp + mount_volume.last_cluster]
+    ja      .counts
+    test    bl, 127
+    jnz     .cluster
+    jmp     .sector
+.counts:
+    lea     edx, [rbx - 2]
+    mov     eax, [rbp + mount_volume.sectors_per_cluster]
+    shl     eax, 9
+    imul    rdx, rax
+    mov     rcx, r12
+    imul    rcx, rax
+    mov     r8, rcx
+    xor     eax, eax
+.done:
+    pop     r12
+    pop     rbx
+    ret

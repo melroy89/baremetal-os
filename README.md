@@ -66,6 +66,7 @@ The console starts at `/`. Run `help` for commands or `ls` to see available volu
 | `info`, `cpu`, `mem`       | Inspect the guest, CPU, and memory.                      |
 | `lspci`                    | List PCI devices.                                        |
 | `disk list`                | List disks, GPT partitions, and detected filesystems.    |
+| `df [-h] [PATH]`           | Show space on mounted FAT32 and ext2 volumes.            |
 | `net info`                 | Show the Ethernet adapter and IPv4 configuration.        |
 | `tftp get`, `tftp put`     | Transfer files to or from `/ram` and mounted disks.      |
 | `ls [PATH]`                | List a directory or show mounts at `/`.                  |

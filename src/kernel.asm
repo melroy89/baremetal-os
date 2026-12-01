@@ -54,6 +54,7 @@ extern ramfs_mount
 extern command_ls, command_cat, command_rm, command_cd, command_pwd
 extern command_touch, command_cp, command_mkdir, command_mv, command_ln, command_readlink, command_stat, command_truncate
 extern command_mount, command_umount
+extern command_df
 extern command_echo
 extern launch_program_path, split_pipeline, launch_pipeline
 extern command_jobs, command_fg, command_kill
@@ -508,6 +509,7 @@ help_text:
     help_row "ls [PATH]", "List a directory or show mounts at /"
     help_row "cd PATH", "Change the current directory"
     help_row "pwd", "Print the current directory"
+    help_row "df", "Show disk filesystem space"
     help_row "mount",    "List volumes or autodetect FAT32 and ext2 on diskNpM"
     db "           Options -o ro and -t fat32 or -t ext2", 10
     help_row "umount",   "Unmount the volume at /NAME"
@@ -566,6 +568,7 @@ mem_name:          db "mem", 0
 memmap_name:       db "memmap", 0
 lspci_name:        db "lspci", 0
 disk_name:         db "disk", 0
+df_name:           db "df", 0
 net_name:          db "net", 0
 ping_name:         db "ping", 0
 tftp_name:         db "tftp", 0
@@ -624,6 +627,7 @@ commands:
     dq memmap_name, command_memmap, COMMAND_DURING_IO
     dq lspci_name, command_lspci, 1
     dq disk_name, command_disk, 1
+    dq df_name, command_df, COMMAND_ARGS
     dq net_name, command_net, 1
     dq ping_name, command_ping, 1
     dq tftp_name, command_tftp, 1

@@ -87,6 +87,7 @@ completion_operand:
     cmp     r11, rax
     je      %2
 %endmacro
+    completion_handler command_df, .df
     completion_handler command_cd, .directory
     completion_handler command_ls, .directory
     completion_handler command_cat, .path
@@ -107,6 +108,22 @@ completion_operand:
     completion_handler command_umount, .mounts
     completion_handler command_disk, .disk
     jmp     .none
+
+.df:
+    cmp     word [rdi], '-h'
+    jne     .df_end
+    cmp     byte [rdi + 2], ' '
+    jne     .one_word
+    add     rdi, 2
+    call    completion_skip_spaces
+.df_end:
+    cmp     word [rdi], '--'
+    jne     .one_word
+    cmp     byte [rdi + 2], ' '
+    jne     .one_word
+    add     rdi, 2
+    call    completion_skip_spaces
+    jmp     .one_word
 
 .directory:
     mov     r15d, COMPLETE_DIRECTORY

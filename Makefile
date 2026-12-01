@@ -127,7 +127,7 @@ $(BUILD)/ip.o: src/udp.inc src/dhcp.inc src/dns.inc src/tftp.inc
 $(BUILD)/ext2.o: src/ext2_verify.inc src/ext2_features.inc src/ext2_tree.inc src/ext2_sparse.inc src/ext2_write.inc src/ext2_stream.inc src/ext2_remove.inc src/ext2_move.inc src/ext2_namespace.inc
 $(BUILD)/fat32.o: src/fat32_check.inc src/fat32_copy.inc src/fat32_stream.inc src/fat32_move.inc
 $(BUILD)/fat32.o $(BUILD)/vfs.o $(BUILD)/jobs.o $(BUILD)/jobs-reuse.o: src/fat32_cursor.inc
-$(BUILD)/vfs.o: src/vfs_copy.inc src/vfs_read.inc src/vfs_user_read.inc src/vfs_transfer.inc src/vfs_move.inc src/vfs_namespace.inc src/user_abi.inc
+$(BUILD)/vfs.o: src/vfs_copy.inc src/vfs_df.inc src/vfs_read.inc src/vfs_user_read.inc src/vfs_transfer.inc src/vfs_move.inc src/vfs_namespace.inc src/user_abi.inc
 $(BUILD)/disk.o $(BUILD)/ext2.o $(BUILD)/fat32.o $(BUILD)/vfs.o: src/volume.inc
 
 $(BUILD)/build_id.inc: $(BUILD_ID_INPUTS) $(KERNEL_CONFIG) | $(BUILD)
@@ -419,6 +419,8 @@ $(BUILD)/fat32-%.elf: $(BUILD)/fat32-%.elf64
 
 test-storage: $(KERNEL) $(FAT_FIXTURES)
 	bash tests/storage_boot.sh "$(BUILD)"
+	bash tests/df_boot.sh "$(BUILD)"
+	bash tests/df_boot.sh "$(BUILD)" 4096
 
 test-ata test-gpt: test-%: $(KERNEL)
 	bash tests/storage_boot.sh "$(BUILD)" "$*"
@@ -572,7 +574,7 @@ bench-ext2: $(addprefix $(BUILD)/ext2-bench-,4.elf 16.elf 64.elf)
 $(BUILD)/ext2-bench.o: tests/ext2_bench.asm | $(BUILD)
 	$(NASM) -f elf64 $< -o $@
 
-$(BUILD)/vfs-bench-%.o: src/vfs.asm src/vfs_copy.inc src/vfs_read.inc src/vfs_transfer.inc src/vfs_move.inc src/vfs_namespace.inc src/volume.inc src/os_constants.inc | $(BUILD)
+$(BUILD)/vfs-bench-%.o: src/vfs.asm src/vfs_copy.inc src/vfs_df.inc src/vfs_read.inc src/vfs_transfer.inc src/vfs_move.inc src/vfs_namespace.inc src/volume.inc src/os_constants.inc | $(BUILD)
 	$(NASM) -f elf64 -Isrc/ -DEXT_RANGE_BUFFER='($* * 1024)' $< -o $@
 
 $(BUILD)/ext2-bench-%.elf64: $(BUILD)/vfs-bench-%.o $(BUILD)/ext2-bench.o $(filter-out $(BUILD)/vfs.o,$(OBJECTS)) src/linker.ld

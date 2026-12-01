@@ -11,6 +11,7 @@ default rel
 %define PATH_REMOVE 3
 %define PATH_NOFOLLOW 4
 %define PATH_MOVE 5
+%define PATH_EXIST 6
 
 struc location
     .volume: resq 1
@@ -264,6 +265,8 @@ resolve_path:
     jbe     .operand
     cmp     byte [rax + mount_volume.type], FS_EXT2
     jne     .operand
+    cmp     r13d, PATH_EXIST
+    je      .probe_link
     cmp     r13d, 1
     jbe     .probe_link
     mov     rcx, r12
@@ -311,6 +314,34 @@ resolve_path:
     jmp     .skip
 .operand:
     call    work_location
+    cmp     r13d, PATH_EXIST
+    jne     .normal_operand
+    cmp     byte [r12], 0
+    jne     .directory
+    test    rax, rax
+    jz      .mount_point
+    lea     rdi, [rel component]
+    cmp     rax, RAM_MOUNT
+    jne     .disk_entry
+    call    ramfs_lookup
+    test    rax, rax
+    jnz     .success
+    lea     rax, [rel path_file_missing]
+    jmp     .done
+.disk_entry:
+    push    rbp
+    mov     rbp, rax
+    mov     esi, edx
+    cmp     byte [rbp + mount_volume.type], FS_EXT2
+    je      .ext_entry
+    call    fat_lookup_entry
+    jmp     .entry_done
+.ext_entry:
+    call    ext_lookup_entry
+.entry_done:
+    pop     rbp
+    jmp     .done
+.normal_operand:
     xor     r8d, r8d
     test    r13d, r13d
     jz      .directory
@@ -420,6 +451,8 @@ resolve_path:
     mov     [rax + location.length], edi
     jmp     .skip
 .end:
+    cmp     r13d, PATH_EXIST
+    je      .success
     test    r13d, r13d
     jnz     .is_directory
 .success:
@@ -1094,6 +1127,7 @@ touch_missing:
     jmp     console_write_cstr
 
 section .rodata
+path_file_missing: db "File not found.", 10, 0
 root_path:      db "/", 0
 ram_path:       db "/ram", 0
 ram_name:       db "ram", 0
@@ -1138,6 +1172,7 @@ work_path:    resb path_state_size
 component:    resb LINE_BUF_SIZE
 
 %include "vfs_copy.inc"
+%include "vfs_df.inc"
 %include "vfs_read.inc"
 %include "vfs_user_read.inc"
 %include "vfs_transfer.inc"

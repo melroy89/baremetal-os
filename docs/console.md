@@ -42,6 +42,8 @@ Long lines scroll horizontally and can be up to 1,023 bytes. In a serial session
 
 Use `disk list` to find partition names, then mount one with a command such as `mount disk1p1 /src`. The shell detects FAT32 and ext2 automatically.
 
+Use `df` to see disk space in KiB or `df -h /data` for human-readable sizes on the filesystem containing `/data`.
+
 See the [storage guide](storage.md) for mount options and disk commands.
 
 ## Ethernet

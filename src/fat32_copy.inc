@@ -49,6 +49,17 @@ fat_range_open:
     ret
 
 fat_lookup_file:
+    call    fat_lookup_entry
+    test    rax, rax
+    jnz     .done
+    test    byte [rel slot_attr], 0x10
+    jz      .done
+    lea     rax, [rel name_is_directory]
+.done:
+    ret
+
+global fat_lookup_entry
+fat_lookup_entry:
     push    rbx
     mov     ebx, esi
     call    short_name
@@ -60,8 +71,6 @@ fat_lookup_file:
     jnz     .done
     cmp     byte [rel slot_found], 0
     je      .missing
-    test    byte [rel slot_attr], 0x10
-    jnz     .directory
 .done:
     pop     rbx
     ret
@@ -70,9 +79,6 @@ fat_lookup_file:
     jmp     .done
 .missing:
     lea     rax, [rel file_missing]
-    jmp     .done
-.directory:
-    lea     rax, [rel name_is_directory]
     jmp     .done
 
 ; FAT32 sector counts fit in 32 bits. The byte position is unique per mount.

@@ -16,6 +16,7 @@ For direct QEMU boot with `-machine pc`, add one of these drives. Use `format=qc
 | Command                                | Action                                              |
 | -------------------------------------- | --------------------------------------------------- |
 | `disk list`                            | List usable disks and detect partition filesystems. |
+| `df [-h] [--] [PATH]`                  | Show used and available space on mounted disks.     |
 | `disk info [diskN]`                    | Show the disk model and capacity.                   |
 | `disk crc32 [diskN] LBA`               | Checksum one sector by its zero-based decimal LBA.  |
 | `disk gpt [diskN]`                     | List partitions and identify the GPT copy in use.   |
@@ -30,6 +31,12 @@ For direct QEMU boot with `-machine pc`, add one of these drives. Use `format=qc
 `disk list` uses the GPT partition numbers as stored, including gaps. When the primary GPT is invalid it tries the backup. Detection reads within each partition and can report `unknown`, `ambiguous`, or `unreadable`. An explicit `-t` selects the driver, which still validates the volume.
 
 Use `-o ro` for read-only mounts. Writable mounts require a device that can flush writes.
+
+### Free disk space
+
+Run `df` for a table of mounted FAT32 and ext2 filesystems in KiB, or `df -h /data` for human-readable units. A file or directory selects its containing filesystem. Read-only mounts report the same figures as writable mounts.
+
+On ext2, available space excludes reserved blocks. The percentage is used space divided by used plus available space, rounded up. On FAT32, the command scans the allocation tables and can be interrupted with Ctrl+C. The virtual root has no disk capacity. Files in `/ram` share kernel memory. Use `mem` to inspect the page pool.
 
 ## Ext2
 

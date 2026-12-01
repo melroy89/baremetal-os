@@ -516,6 +516,8 @@ ext_visit:
     ret
 
 ; rdi = optional child name (null lists names), esi = directory inode.
+global ext_lookup_entry
+ext_lookup_entry:
 scan_dir:
     push    rbx
     push    r12
@@ -886,3 +888,59 @@ ext_flush:
     mov     eax, [rbp + mount_volume.device]
     mov     [rel block_selected], eax
     jmp     block_flush
+
+; Same result registers as fat_space. Exclude fixed filesystem overhead.
+global ext_space
+; Poll periodically while summing per-group metadata on large volumes.
+ext_space:
+    push    rbx
+    push    r12
+    mov     r12d, [rbp + mount_volume.ext_first_data]
+    xor     ebx, ebx
+.group:
+    test    ebx, 255
+    jnz     .geometry
+    call    console_cancel_check
+    test    rax, rax
+    jnz     .done
+.geometry:
+    mov     edi, ebx
+    call    group_has_super
+    add     r12, rax
+    mov     eax, [rbp + mount_volume.ext_inode_blocks]
+    lea     r12, [r12 + rax + 2]        ; Block and inode bitmaps.
+    inc     ebx
+    cmp     ebx, [rbp + mount_volume.ext_groups]
+    jb      .group
+    mov     edi, 2
+    lea     rsi, [rel verify_sector]
+    call    read_sector
+    test    rax, rax
+    jnz     .done
+    mov     edx, [rbp + mount_volume.ext_blocks]
+    cmp     edx, [rel verify_sector + 4]
+    jne     .invalid
+    mov     eax, [rel verify_sector + 8]
+    cmp     eax, edx
+    ja      .invalid
+    sub     rdx, r12
+    jc      .invalid
+    mov     ecx, [rel verify_sector + 12]
+    cmp     rcx, rdx
+    ja      .invalid
+    xor     r8d, r8d
+    mov     edi, ecx
+    sub     edi, eax
+    cmovnc  r8d, edi
+    mov     rax, [rbp + mount_volume.ext_block_size]
+    imul    rdx, rax
+    imul    rcx, rax
+    imul    r8, rax
+    xor     eax, eax
+    jmp     .done
+.invalid:
+    lea     rax, [rel corrupt_text]
+.done:
+    pop     r12
+    pop     rbx
+    ret
