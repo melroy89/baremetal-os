@@ -274,6 +274,9 @@ check_completion() {
     printf 'echo revised > /ram/quo\t\r' >&"$serial_write"
     expect_serial 'baremetal> '
     console_check 'cat /ram/quoted' $'\nrevised\r?\n'
+    printf 'echo appended>>/ram/quo\t\r' >&"$serial_write"
+    expect_serial 'baremetal> '
+    console_check 'cat /ram/quoted' $'\nrevised\r?\nappended\r?\n'
     printf 'echo /ram/quo\t\r' >&"$serial_write"
     expect_serial $'\n/ram/quo\r?\n'
     expect_serial 'baremetal> '

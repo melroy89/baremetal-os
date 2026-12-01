@@ -4,13 +4,18 @@ section .text
 global ext_stream_begin, ext_stream_append, ext_stream_commit, ext_stream_abort
 global ext_stream_no_space
 
-; rbp = volume, rdi = name, esi = parent inode.
+; rbp = volume, rdi = name, esi = parent inode, edx = append mode.
 ext_stream_begin:
     cmp     byte [rbp + mount_volume.read_only], 0
     jne     .readonly
     cmp     byte [rbp + mount_volume.write_error], 0
     jne     .blocked
-    sub     rsp, 8
+    push    rbx
+    mov     ebx, EXT_PROTECTED_FLAGS
+    test    edx, edx
+    jz      .prepare
+    mov     ebx, EXT_IMMUTABLE
+.prepare:
     call    rw_prepare_target
     test    rax, rax
     jnz     .done
@@ -27,7 +32,7 @@ ext_stream_begin:
     jnz     .done
     cmp     dword [rel entry_inode + ext_inode.mode], EXT_REG
     jne     .occupied
-    test    dword [rel entry_inode + ext_inode.flags], EXT_PROTECTED_FLAGS
+    test    [rel entry_inode + ext_inode.flags], ebx
     jnz     .protected
 .ready:
     mov     dword [rel ext_stream_count], 0
@@ -37,13 +42,13 @@ ext_stream_begin:
     mov     byte [rel ext_stream_active], 1
     xor     eax, eax
 .done:
-    add     rsp, 8
+    pop     rbx
     ret
 .occupied:
     lea     rax, [rel ext_exists]
     jmp     .done
 .protected:
-    add     rsp, 8
+    pop     rbx
 .blocked:
     lea     rax, [rel ext_write_blocked]
     ret

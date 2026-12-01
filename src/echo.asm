@@ -7,7 +7,7 @@ extern console_write_cstr
 extern console_putc
 %include "os_constants.inc"
 
-extern vfs_write, copy_operand
+extern vfs_write, vfs_append, copy_operand
 
 section .text
 global command_echo
@@ -86,6 +86,11 @@ command_echo:
     sub     rdx, rsi
 .redirect:
     lea     rdi, [rcx + 1]
+    xor     r9d, r9d
+    cmp     byte [rdi], '>'
+    jne     .skip_space
+    inc     rdi
+    inc     r9d
 .skip_space:
     cmp     byte [rdi], ' '
     jne     .target
@@ -111,10 +116,10 @@ command_echo:
 .quoted_target:
     push    rsi
     push    rdx
-    sub     rsp, 8
+    push    r9
     call    copy_operand
     mov     rcx, rsi
-    lea     rsp, [rsp + 8]
+    pop     r9
     pop     rdx
     pop     rsi
     jc      .usage
@@ -132,6 +137,8 @@ command_echo:
     inc     rdx
     mov     rdi, r8
     lea     rsi, [rel output_bytes]
+    test    r9d, r9d
+    jnz     vfs_append
     jmp     vfs_write
 
 .interrupted:
@@ -143,7 +150,7 @@ command_echo:
     jmp     console_write_cstr
 
 section .rodata
-echo_usage: db "Usage: echo [TEXT] [> FILE]", 10, 0
+echo_usage: db "Usage: echo [TEXT] [> FILE | >> FILE]", 10, 0
 
 section .bss
 output_bytes: resb LINE_BUF_SIZE

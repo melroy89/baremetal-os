@@ -73,7 +73,7 @@ The console starts at `/`. Run `help` for commands or `ls` to see available volu
 | `cd PATH`, `pwd`           | Change or show the current directory.                    |
 | `cat PATH`                 | Print a file.                                            |
 | `grep PATTERN [FILE]`      | Print lines containing literal text from a file or pipe. |
-| `echo [TEXT] > PATH`       | Write text to a file.                                    |
+| `echo [TEXT] > PATH`       | Write text to a file. Use `>>` to append.                |
 | `touch PATH`               | Create an empty file.                                    |
 | `cp SOURCE DEST`           | Copy a file.                                             |
 | `mkdir PATH`               | Create a directory on writable FAT32 or ext2.            |

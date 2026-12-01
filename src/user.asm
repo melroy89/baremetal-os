@@ -48,7 +48,7 @@ section .text
 global launch_program_path, user_syscall, user_fault, user_timer_irq
 global user_cpu_prepare, user_address_space_init
 global user_stack_args, split_pipeline, launch_pipeline
-global program_size_error, redirect_target
+global program_size_error, redirect_target, redirect_append
 
 ; Split native stages and decode an optional final output operand in place.
 ; Return the right stage or zero, CF on invalid syntax.
@@ -57,6 +57,7 @@ split_pipeline:
     xor     eax, eax
     xor     r10d, r10d                 ; Output operator, if present.
     mov     [rel redirect_target], rax
+    mov     [rel redirect_append], al
     xor     edx, edx                   ; Inside quotes.
     mov     r9d, 1                     ; Start of a shell word.
 .scan:
@@ -103,6 +104,10 @@ split_pipeline:
     test    r10, r10
     jnz     .bad
     mov     r10, rsi
+    cmp     byte [rsi + 1], '>'
+    jne     .separator
+    mov     byte [rel redirect_append], 1
+    inc     rsi
 .separator:
     mov     r9d, 1
     jmp     .advance
@@ -119,7 +124,8 @@ split_pipeline:
     jnz     .bad
     test    r10, r10
     jz      .split_pipe
-    lea     rsi, [r10 + 1]
+    movzx   esi, byte [rel redirect_append]
+    lea     rsi, [r10 + rsi + 1]
     mov     rdx, r10
     call    .split
     jc      .bad
@@ -1022,3 +1028,4 @@ pipe_stage:       resb launch_stage_size
 program_argc:     resd 1
 user_path:        resb LINE_BUF_SIZE
 user_read_buffer: resb USER_READ_MAX
+redirect_append:  resb 1

@@ -66,7 +66,7 @@ The console starts at `/`. Use `ls` there to see mounted volumes, or `cd /ram` t
 | `wc [-lwc] [FILE]`               | Count lines, words, and bytes from a file or pipe.          |
 | `grep [-Fn] [--] PATTERN [FILE]` | Print lines containing literal text from a file or pipe.    |
 | `echo [TEXT]`                    | Print text and a newline.                                   |
-| `echo [TEXT] > PATH`             | Write text and a newline to a file.                         |
+| `echo [TEXT] > PATH`             | Write text and a newline to a file. Use `>>` to append.     |
 | `cp SOURCE DEST`                 | Copy a file between or within mounted volumes.              |
 | `touch PATH`                     | Create an empty file. Existing files stay unchanged.        |
 | `mkdir PATH`                     | Create one directory on a writable FAT32 or ext2 volume.    |
@@ -95,23 +95,25 @@ For `cp` and `mv`, put paths containing spaces in double quotes. Inside quotes, 
 
 ### Foreground pipelines and output redirection
 
-Use `|` to send one app’s output to another. Use `> FILE` to save a foreground app’s output on `/ram`, ext2, or FAT32. A pipeline can redirect its final app the same way.
+Use `|` to send one app’s output to another. On `/ram`, ext2, and FAT32, `> FILE` replaces the contents and `>> FILE` appends at the end. Both create a missing file. A foreground app or the final app in a pipeline can use either operator.
 
 ```sh
 /ram/hexdump /ram/sample.bin | wc -l
 grep "mount" /ram/setup.sh | wc -l > /data/count.txt
+grep "mount" /ram/setup.sh >> /data/mount.log
 wc -c /ram/sample.bin > "byte count.txt"
 ```
 
-The shell creates or empties the destination before starting the app. A file keeps the bytes written before an interruption or write failure. Program exit status and kernel diagnostics appear on the console. Quote paths containing spaces or a literal `>`.
+The shell opens the destination before starting the app. A file keeps the bytes written before an interruption or write failure. Program exit status and kernel diagnostics appear on the console. Quote paths containing spaces or a literal `>`.
 
 ### Run commands from a file
 
-Save these commands in `/ram/setup.sh`, then run `source /ram/setup.sh` to execute them in the current shell.
+Build a script one line at a time, then run it in the current shell.
 
-```text
-mount disk1p1 /data
-cd /data
+```sh
+echo "mount disk1p1 /data" > /ram/setup.sh
+echo "cd /data" >> /ram/setup.sh
+source /ram/setup.sh
 ```
 
 ### Optional boot archive

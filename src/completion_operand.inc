@@ -27,7 +27,7 @@ completion_operand:
     jne     .word_end
     jmp     .absolute_path
 .command:
-    call    completion_plain_word
+    call    shell_command_end
 .word_end:
     xor     r15d, r15d
     cmp     r10, rsi
@@ -228,6 +228,10 @@ completion_operand:
     jmp     .echo_text
 .redirect:
     inc     rdi
+    cmp     byte [rdi], '>'
+    jne     .redirect_path
+    inc     rdi
+.redirect_path:
     call    completion_skip_spaces
     mov     r15d, COMPLETE_REDIRECT
     jmp     .raw

@@ -1,48 +1,126 @@
 ; Only the foreground consumer owns this cursor. The BSP serializes writes
 ; with file reads, which have their own cursors and filesystem scratch space.
 section .text
-global vfs_output_open, vfs_output_write
+global vfs_output_open, vfs_output_write, vfs_append
 global output_key, output_size, output_tail, output_block
 extern ramfs_append, ext_output_block, fat_output_sector
+extern ext_output_resume, fat_output_resume, ext_saved, fat_saved
 
-; rdi = decoded destination. Publish an empty file before the app can run.
+; rdi = decoded destination, esi = 0 to truncate or 1 to append.
 vfs_output_open:
+    push    rbp
     push    rbx
+    push    r12
     mov     rbx, rdi
-    call    vfs_transfer_begin
+    mov     r12d, esi
+    call    vfs_transfer_begin.with_mode
     test    rax, rax
     jnz     .done
+    mov     rbp, [rel transfer_volume]
+    mov     [rel output_volume], rbp
+    mov     [rel output_key], rax
+    mov     [rel output_size], rax
+    mov     [rel output_tail], eax
+    test    r12d, r12d
+    jz      .publish
+    cmp     rbp, RAM_MOUNT
+    je      .ram
+    cmp     byte [rbp + mount_volume.type], FS_EXT2
+    je      .ext
+    call    fat_output_resume
+    jmp     .resumed
+.ext:
+    call    ext_output_resume
+.resumed:
+    test    rax, rax
+    jnz     .release
+    cmp     qword [rel output_key], 0
+    jne     .release
+    jmp     .publish
+.ram:
+    lea     rdi, [rel component]
+    call    ramfs_lookup
+    test    rax, rax
+    jz      .publish
+    test    ecx, ecx
+    jz      .archive
+    mov     [rel output_key], rax
+    xor     eax, eax
+    jmp     .release
+.archive:
+    ; Appending to the boot archive creates a writable RAM copy.
+    cmp     rdx, RAMFS_FILE_MAX
+    ja      .large
+    mov     rdi, rax
+    mov     esi, edx
+    call    vfs_transfer_append
+.publish:
     lea     rsi, [rel console_cancel_check]
     xor     edx, edx
     call    vfs_transfer_commit
-    push    rax
-    sub     rsp, 8
+.release:
+    mov     r12, rax
     call    vfs_transfer_abort
-    add     rsp, 8
-    pop     rcx
-    test    rcx, rcx
-    cmovnz  rax, rcx
+    test    r12, r12
+    cmovnz  rax, r12
     test    rax, rax
     jnz     .done
+    cmp     qword [rel output_key], 0
+    jne     .done
     mov     rdi, rbx
     xor     esi, esi
     call    user_file_open_at
     test    rax, rax
     js      .error
-    mov     [rel output_volume], rdx
     mov     [rel output_key], rcx
-    mov     qword [rel output_size], 0
-    mov     dword [rel output_tail], 0
     call    user_file_close
 .done:
+    pop     r12
     pop     rbx
+    pop     rbp
     ret
+.large:
+    lea     rax, [rel copy_large_ram]
+    jmp     .release
 .error:
     mov     rax, rdx
     test    rax, rax
     jnz     .done
     lea     rax, [rel transfer_missing]
     jmp     .done
+
+; echo >> uses the same append cursor and reports disk writes like echo >.
+; rdi = path, rsi = data, rdx = length.
+vfs_append:
+    push    rbx
+    push    r12
+    sub     rsp, 8
+    mov     rbx, rsi
+    mov     r12, rdx
+    mov     esi, 1
+    call    vfs_output_open
+    test    rax, rax
+    jnz     .report
+    mov     rdi, rbx
+    mov     rsi, r12
+    call    vfs_output_write
+    test    rax, rax
+    jnz     .report
+    mov     rdx, [rel output_volume]
+    cmp     rdx, RAM_MOUNT
+    je      .done
+    lea     rax, [rel fat_saved]
+    cmp     byte [rdx + mount_volume.type], FS_EXT2
+    jne     .report
+    lea     rax, [rel ext_saved]
+.report:
+    mov     rdi, rax
+    call    console_write_cstr
+.done:
+    add     rsp, 8
+    pop     r12
+    pop     rbx
+    ret
 
 ; rdi = kernel-owned bytes, rsi = count. Each successful disk update
 ; publishes the new length, including the last partial sector or block.

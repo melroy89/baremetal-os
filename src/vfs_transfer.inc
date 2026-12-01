@@ -56,7 +56,13 @@ vfs_transfer_read:
 
 ; rdi = path. On success rax = zero and edx = local transfer limit.
 vfs_transfer_begin:
+    xor     esi, esi                   ; Transfers replace their destination.
+; esi = 1 for a shell append. Preserve the mode across path resolution.
+.with_mode:
     push    rbp
+    push    rbx
+    sub     rsp, 8
+    mov     ebx, esi
     mov     esi, 1
     call    resolve_path
     test    rax, rax
@@ -73,6 +79,7 @@ vfs_transfer_begin:
     call    fat_stream_begin
     jmp     .disk
 .ext:
+    mov     edx, ebx
     call    ext_stream_begin
 .disk:
     mov     edx, -1
@@ -89,6 +96,8 @@ vfs_transfer_begin:
     mov     [rel transfer_volume], rbp
     mov     dword [rel transfer_ram_size], 0
 .done:
+    add     rsp, 8
+    pop     rbx
     pop     rbp
     ret
 .name:

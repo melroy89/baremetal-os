@@ -63,7 +63,7 @@ check_invalid_file_commands() {
     expect_serial 'baremetal> '
     console_check 'mount disk0p1 /disk' 'FAT32 mounted\.'
     console_check 'echo "unterminated > /disk/host.txt' 'Usage: echo'
-    console_check 'echo invalid >> /disk/host.txt' 'Usage: echo'
+    console_check 'echo invalid >>> /disk/host.txt' 'Usage: echo'
     printf -v padding '%01024d' 0
     console_check "echo ${padding}>/disk/host.txt" 'Command too long\.'
     console_check 'rm /disk' 'Expected a file path, found a directory\.'

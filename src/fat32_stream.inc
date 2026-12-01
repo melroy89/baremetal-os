@@ -29,6 +29,7 @@ fat_stream_begin:
     call    verify_file_slot
     test    rax, rax
     jnz     .done
+    mov     [rel fat_stream_old_tail], edx
     mov     eax, [rel slot_cluster]
     mov     [rel old_head], eax
 .validate:
@@ -39,6 +40,7 @@ fat_stream_begin:
     mov     [rel new_size], eax
     mov     [rel fat_stream_tail], eax
     mov     [rel fat_stream_left], eax
+    mov     [rel fat_output_check_fsinfo], al
     mov     dword [rel alloc_cursor], 2
 .done:
     pop     rbx
@@ -222,4 +224,5 @@ section .bss
 alignb 8
 fat_stream_lba:  resq 1
 fat_stream_tail: resd 1
+fat_stream_old_tail: resd 1
 fat_stream_left: resd 1

@@ -23,6 +23,7 @@ struc job
     .root:      resq 1
     .pages:     resq JOB_PAGE_COUNT      ; Image, work page, and guarded stacks.
     .file_offset: resq 1
+    .file_size: resq 1
     .file_volume: resq 1
     .file_object: resq 1
     .output_error: resq 1
@@ -54,7 +55,7 @@ extern user_cpu_prepare, user_address_space_init, user_stack_args
 extern user_file_open_at, user_file_read, user_file_close, user_file_absolute_path
 extern user_file_open_with_cursor, user_file_detach, user_fat_read, fat_range_close
 extern user_file_cwd, user_file_check_cwd
-extern redirect_target, vfs_output_open, vfs_output_write, interrupted_text
+extern redirect_target, redirect_append, vfs_output_open, vfs_output_write, interrupted_text
 extern page_alloc, page_free
 extern console_write, console_write_cstr, write_u64, console_putc
 extern console_cancel_begin, console_cancel_check, console_present_text, interrupted_line
@@ -175,7 +176,7 @@ jobs_launch_pipe:
     pop     rbx
     ret
 
-; Both executable images and all job pages are ready before truncating.
+; Both executable images and all job pages are ready before opening the output.
 prepare_output:
     mov     rax, [rel redirect_target]
     test    rax, rax
@@ -183,6 +184,7 @@ prepare_output:
     push    rbx
     mov     rbx, rdi
     mov     rdi, rax
+    movzx   esi, byte [rel redirect_append]
     call    vfs_output_open
     test    rax, rax
     jnz     .error
@@ -1032,6 +1034,12 @@ jobs_file_request:
     jne     .changed
     lea     rdi, [rel file_buffer]
     mov     esi, [r12 + SF_RDX]
+    ; Reopening the shared RAM/ext2 reader must preserve EOF from OPEN,
+    ; including when the job appends its output to this very file.
+    mov     rax, [rbx + job.file_size]
+    sub     rax, [rbx + job.file_offset]
+    cmp     rsi, rax
+    cmova   rsi, rax
     call    user_file_read
     mov     r15, rax
     call    user_file_close
@@ -1142,6 +1150,7 @@ jobs_file_request:
     jne     .done
     mov     [rbx + job.file_volume], rdx
     mov     [rbx + job.file_object], rcx
+    mov     [rbx + job.file_size], r8
     lea     rdi, [rbx + job.file_path]
     call    user_file_absolute_path
     call    user_file_detach

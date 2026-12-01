@@ -173,18 +173,9 @@ shell_dispatch_line:
     jne     .lookup
     inc     r12
 .lookup:
-    mov     r13, r12
-.scan_command:
-    mov     al, [r13]
-    test    al, al
-    jz      .find_command
-    cmp     al, ' '
-    je      .find_command
-    cmp     al, '>'
-    je      .find_command
-    inc     r13
-    jmp     .scan_command
-.find_command:
+    mov     rdi, r12
+    call    shell_command_end
+    mov     r13, rsi
     mov     r15b, al                   ; Restore this separator on a built-in miss.
     mov     byte [r13], 0
     mov     rdi, r12
@@ -195,7 +186,13 @@ shell_dispatch_line:
     test    byte [rbx + 16], COMMAND_PROGRAM
     jnz     .program_line
     cmp     r15b, '>'
-    je      .unknown
+    jne     .separator
+    lea     rax, [rel command_echo]
+    cmp     [rbx + 8], rax
+    jne     .unknown
+    mov     [r13], r15b
+    jmp     .arguments
+.separator:
     test    r15b, r15b
     jz      .arguments
 .skip_space:
@@ -275,6 +272,22 @@ shell_dispatch_line:
     jmp     .command_done
 
 %include "source.inc"
+
+; Return the first command separator in al and its address in rsi.
+shell_command_end:
+    mov     rsi, rdi
+.next:
+    mov     al, [rsi]
+    test    al, al
+    jz      .done
+    cmp     al, ' '
+    je      .done
+    cmp     al, '>'
+    je      .done
+    inc     rsi
+    jmp     .next
+.done:
+    ret
 
 ; Return the command table entry for a NUL-terminated name, or zero.
 shell_command_lookup:
@@ -483,7 +496,7 @@ power_error:
     jmp     console_write_cstr
 
 section .rodata
-bad_pipe_text: db "Usage: PROGRAM [ARGS] [| PROGRAM [ARGS]] [> FILE]", 10, 0
+bad_pipe_text: db "Usage: PROGRAM [ARGS] [| PROGRAM [ARGS]] [> FILE | >> FILE]", 10, 0
 welcome:           db "Bare Metal OS | x86-64", 10, "Type help for commands.", 10, 0
 prompt:            db CONSOLE_PROMPT, 0
 unknown:           db "Unknown command. Type help.", 10, 0
@@ -521,7 +534,7 @@ help_text:
     help_row "source",   "Run commands from a file (source PATH)"
     help_row "crc32 FILE", "Show a RAM file's CRC-32 checksum"
     help_row "crc32range", "Checksum a file byte range"
-    help_row "echo",     "Print text or write it to a file with >"
+    help_row "echo",     "Print text, overwrite (>) or append (>>) to a file"
     help_row "cp SRC DST", "Copy a file"
     help_row "mv SRC DST", "Rename or move a disk entry"
     help_row "ln", "Create an ext2 hard or symbolic link"

@@ -1,9 +1,40 @@
-; Append to the regular file that the shell has already truncated.
-; rbp = mount, rdi = new file size. output_block contains its final block.
 section .text
-global ext_output_block
+global ext_output_resume, ext_output_block
 extern output_key, output_size, output_tail, output_block
 
+; ext_stream_begin has already checked the target and loaded its inode.
+ext_output_resume:
+    mov     eax, [rel target_inode]
+    test    eax, eax
+    jz      .done
+    mov     [rel output_key], rax
+    mov     rdi, [rel entry_inode + ext_inode.size]
+    mov     [rel output_size], rdi
+    mov     ecx, [rbp + mount_volume.ext_block_size]
+    dec     ecx
+    xor     eax, eax
+    test    edi, ecx
+    jz      .done
+    ext_block_index rdi
+    lea     rsi, [rel entry_inode]
+    sub     rsp, 8
+    call    map_block
+    add     rsp, 8
+    test    rax, rax
+    jnz     .done
+    mov     [rel output_tail], edx
+    lea     rsi, [rel output_block]
+    mov     edi, edx
+    test    edi, edi
+    jnz     rw_read_block
+    mov     rdi, rsi                   ; A sparse tail reads as zeros.
+    mov     ecx, [rbp + mount_volume.ext_block_size]
+    shr     ecx, 3
+    rep     stosq
+.done:
+    ret
+
+; rbp = mount, rdi = new size. output_block contains the updated block.
 ext_output_block:
     push    rbx
     push    r12
@@ -24,17 +55,33 @@ ext_output_block:
     mov     rax, [rel output_size]
     mov     ebx, [rbp + mount_volume.ext_block_size]
     dec     ebx
-    and     ebx, eax                   ; Zero when appending a new block.
-    jnz     .tail
+    and     ebx, eax
+    jz      .map
+    cmp     dword [rel output_tail], 0
+    jne     .tail
+.map:
     mov     edi, [rel output_key]
     lea     rsi, [rel entry_inode]
     call    load_inode
     test    rax, rax
     jnz     .done
-    mov     rax, [rel output_size]
-    ext_block_index rax
-    cmp     rax, [rbp + mount_volume.ext_max_blocks]
+    mov     rbx, [rel output_size]
+    ext_block_index rbx
+    cmp     rbx, [rbp + mount_volume.ext_max_blocks]
     jae     .large
+    mov     rdi, rbx
+    lea     rsi, [rel entry_inode]
+    call    map_block
+    test    rax, rax
+    jnz     .done
+    test    edx, edx
+    jz      .allocate
+    mov     [rel output_tail], edx     ; Already allocated beyond the old EOF.
+    mov     ebx, 1
+    jmp     .tail
+.allocate:
+    mov     rax, rbx
+    xor     ebx, ebx                   ; New block to attach after writing.
     mov     [rel create_total], ebx
     mov     [rel create_owned_count], ebx
     mov     [rel growth_depth], ebx

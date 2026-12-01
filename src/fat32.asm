@@ -933,7 +933,7 @@ fat_store:
     je      .directory_saved
     cmp     dword [rsp], 0
     jne     .done
-    lea     rdi, [rel saved_text]
+    lea     rdi, [rel fat_saved]
     jmp     .print
 .directory_saved:
     lea     rdi, [rel directory_saved]
@@ -1532,6 +1532,7 @@ check_chain_with:
     cmp     edx, FAT_END
     jb      .bad
 .ok:
+    mov     edx, ebx                   ; Last cluster, or zero for an empty file.
     xor     eax, eax
     jmp     .done
 .bad:
@@ -1800,7 +1801,8 @@ root_full:          db "FAT32 directory is full.", 10, 0
 volume_full:        db "FAT32 volume is full.", 10, 0
 same_copy_file:     db "Source and destination are the same file.", 10, 0
 file_large:         db "File is too large for this FAT32 writer.", 10, 0
-saved_text:         db "Disk file saved.", 10, 0
+global fat_saved
+fat_saved:          db "Disk file saved.", 10, 0
 directory_saved:    db "Directory created.", 10, 0
 directory_exists:   db "File or directory already exists.", 10, 0
 fat_readonly: db "FAT32 is read-only.", 10, 0

@@ -2,7 +2,9 @@
 ; their backing allocations are durable.
 %define EXT_LINK_MAX 32000
 %define EXT_STAGED_WRITE 7
-%define EXT_PROTECTED_FLAGS 0x30     ; Immutable or append-only.
+%define EXT_IMMUTABLE 0x10
+%define EXT_APPEND_ONLY 0x20
+%define EXT_PROTECTED_FLAGS (EXT_IMMUTABLE | EXT_APPEND_ONLY)
 
 section .text
 global ext_write, ext_copy_write, ext_copy_stream, ext_copy_sparse, ext_touch, ext_finish, ext_mkdir
@@ -1819,6 +1821,7 @@ ext_dir_link_limit: db "Ext2 parent directory link limit reached.", 10, 0
 ext_dir_saved: db "Ext2 directory created.", 10, 0
 ext_clock_error: db "Ext2 replacement requires a valid UTC hardware clock.", 10, 0
 ext_same_file: db "Source and destination are the same file.", 10, 0
+global ext_saved
 ext_saved: db "Ext2 file saved.", 10, 0
 
 section .bss

@@ -81,7 +81,7 @@ user_file_absolute_path:
     ret
 
 ; rdi = kernel path string, rsi = offset. Return a handle or a negative error.
-; On success, rdx = volume, rcx = file identity within that volume.
+; On success, rdx = volume, rcx = file identity, r8 = size at open.
 ; On -1, rdx = diagnostic or zero for a missing RAM file.
 user_file_open_at:
     lea     rdx, [rel legacy_fat_handle]
@@ -148,6 +148,7 @@ user_file_open_with_cursor:
     mov     [rel user_read_volume], rbp
     mov     rdx, rbp
     mov     rcx, [rel user_read_object]
+    mov     r8, r12
     mov     eax, USER_FILE_HANDLE
     jmp     .done
 .past_eof:

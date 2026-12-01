@@ -78,7 +78,7 @@ check_no_archive() {
     printf 'echo "unclosed > note.txt\r' >&"$serial_write"
     expect_serial 'Usage: echo'
     expect_serial 'baremetal> '
-    printf 'echo invalid >> note.txt\r' >&"$serial_write"
+    printf 'echo invalid >>> note.txt\r' >&"$serial_write"
     expect_serial 'Usage: echo'
     expect_serial 'baremetal> '
     printf 'echo invalid > sub/note.txt\r' >&"$serial_write"
