@@ -943,6 +943,10 @@ pit_wait_ticks:
 
     ; Poll OUT2 (bit 5 of port 0x61) until high
 .wait:
+%ifdef TEST_REBOOT_NO_RESET
+    cmp     byte [rel test_reboot_attempted], 0 ; Model a stuck OUT2 after reset.
+    jne     .wait
+%endif
     in      al, PIT_PORT_B
     test    al, 0x20
     jz      .wait
@@ -1004,20 +1008,45 @@ timer_init:
     shl     rdx, 32
     or      rax, rdx
     sub     rax, r12                    ; delta_tsc
+    jbe     .fallback
 
     ; tsc_hz = (delta_tsc * 1,193,182) / 23864
     mov     rcx, PIT_FREQ_HZ
     mul     rcx                         ; rdx:rax = delta_tsc * PIT_FREQ_HZ
     mov     rcx, 23864
+    cmp     rdx, rcx
+    jae     .fallback
     div     rcx                         ; rax = tsc_hz
 
     ; Sanity floor (>= 100 MHz) to prevent division by zero in weird emulators
     cmp     rax, 100000000
-    jae     .hz_ok
+    jae     .measured
+.fallback:
     mov     rax, 2000000000             ; fallback 2.0 GHz
-.hz_ok:
     mov     [rel g_tsc_hz], rax
+    jmp     .done
+.measured:
+    mov     [rel g_tsc_hz], rax
+    mov     rcx, 16000000000
+    cmp     rax, rcx
+    ja      .done
+    mov     eax, 1
+    cpuid
+    test    edx, 1 << 4                 ; TSC
+    jz      .clock_done
+    mov     eax, 0x80000000
+    cpuid
+    cmp     eax, 0x80000007
+    jb      .clock_done
+    mov     eax, 0x80000007
+    cpuid
+    test    edx, 1 << 8                 ; Invariant TSC
+    jz      .clock_done
+    mov     rax, [rel g_tsc_hz]
+    mov     [rel reboot_tsc_hz], rax
+.clock_done:
 
+.done:
     pop     r12
     pop     rbx
     ret
@@ -1043,9 +1072,15 @@ timer_ns:
 qemu_reboot:
     mov     dx, PIIX_RESET_PORT
     mov     al, 0x06                    ; System reset
+%ifndef TEST_REBOOT_NO_RESET
     out     dx, al
-    mov     edi, 100000
-    jmp     pit_delay_us
+%else
+    mov     byte [rel test_reboot_attempted], 1
+%endif
+    mov     rdi, [rel reboot_tsc_hz]
+    jmp     reboot_wait
+
+%include "reboot_wait.inc"
 
 qemu_shutdown:
     ; QEMU PIIX4 / i440fx / q35 ACPI S5 shutdown
@@ -1117,6 +1152,10 @@ ps2_tbl_shift:
 section .bss
 alignb 8
 g_tsc_hz:       resq 1
+reboot_tsc_hz:  resq 1                  ; Zero when the measured rate is untrusted.
+%ifdef TEST_REBOOT_NO_RESET
+test_reboot_attempted: resb 1
+%endif
 %if CONFIG_SERIAL_ONLY
 serial_line_has_text: resb 1
 %else

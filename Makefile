@@ -61,7 +61,7 @@ RAM     ?= 64M
 SMP     ?= 1
 INITRAMFS ?=
 
-.PHONY: all os os-check os-run os-iso menuconfig size-report force-config hello hexdump mandelbrot wc clean test-mandelbrot test-scheduler test-jobs \
+.PHONY: all os os-check os-run os-iso menuconfig size-report force-config hello hexdump mandelbrot wc clean test-mandelbrot test-scheduler test-jobs test-reboot \
 	test-job-yield-timing test-pipe test-virtio-blk test-virtio-blk-irq \
 	test test-boot test-pages test-smp test-ramfs test-ata test-gpt test-fat32 test-storage \
 	test-network test-network-e1000 test-network-virtio test-network-dhcp-e1000 \
@@ -116,9 +116,9 @@ $(BUILD)/boot.o $(BUILD)/user.o: src/user_abi.inc
 $(BUILD)/boot.o $(BUILD)/user.o $(BUILD)/jobs.o: src/scheduler.inc
 $(BUILD)/jobs.o $(BUILD)/jobs-reuse.o: src/jobs_io.inc src/user_abi.inc
 $(BUILD)/user.o: src/user_workers.inc
-$(BUILD)/drivers.o: src/console_frame.inc
+DRIVER_INCLUDES := src/console_frame.inc src/console_edit.inc src/console_input.inc src/history.inc src/reboot_wait.inc
+$(BUILD)/drivers.o: $(DRIVER_INCLUDES)
 $(BUILD)/virtio_pci.o $(BUILD)/virtio_blk.o $(BUILD)/virtio_net.o: src/virtio_pci.inc
-$(BUILD)/drivers.o: src/history.inc src/console_edit.inc src/console_input.inc
 $(BUILD)/ip.o: src/udp.inc src/dhcp.inc src/dns.inc src/tftp.inc
 $(BUILD)/ext2.o: src/ext2_verify.inc src/ext2_features.inc src/ext2_tree.inc src/ext2_sparse.inc src/ext2_write.inc src/ext2_stream.inc src/ext2_remove.inc src/ext2_move.inc src/ext2_namespace.inc
 $(BUILD)/fat32.o: src/fat32_check.inc src/fat32_copy.inc src/fat32_stream.inc src/fat32_move.inc
@@ -143,7 +143,26 @@ os-check: $(KERNEL)
 	readelf -l $(KERNEL)
 
 # Start the longer suites first when running with parallel make.
-test: os-check test-ext2 test-storage test-network test-console-and-storage test-source test-acpi-power test-boot test-pages test-smp test-ramfs test-user test-hexdump test-tftp test-mandelbrot test-scheduler test-jobs test-pipe test-virtio-blk
+test: os-check test-ext2 test-storage test-network test-console-and-storage test-source test-acpi-power test-boot test-pages test-smp test-ramfs test-user test-hexdump test-tftp test-mandelbrot test-scheduler test-jobs test-pipe test-virtio-blk test-reboot
+$(BUILD)/reboot-wait-test.o: tests/reboot_wait.asm src/reboot_wait.inc | $(BUILD)
+	$(NASM) -f elf64 -Isrc/ $< -o $@
+
+$(BUILD)/reboot-wait-test: $(BUILD)/reboot-wait-test.o
+	$(LD) -m elf_x86_64 -z noexecstack $< -o $@
+
+$(BUILD)/no-reset-drivers.o: src/drivers.asm $(KERNEL_CONFIG) src/os_constants.inc $(DRIVER_INCLUDES) | $(BUILD)
+	$(NASM) -f elf64 -Isrc/ -I$(BUILD)/ -DTEST_REBOOT_NO_RESET $< -o $@
+
+$(BUILD)/no-reset.elf64: $(filter-out $(BUILD)/drivers.o,$(OBJECTS)) $(BUILD)/no-reset-drivers.o src/linker.ld
+	$(LD) -m elf_x86_64 -T src/linker.ld -z max-page-size=0x1000 -z noexecstack $(filter %.o,$^) -o $@
+
+$(BUILD)/no-reset.elf: $(BUILD)/no-reset.elf64
+	$(OBJCOPY) --strip-all -O elf32-i386 $< $@
+
+test-reboot: $(BUILD)/reboot-wait-test $(BUILD)/no-reset.elf
+	$(BUILD)/reboot-wait-test
+	bash tests/reboot_boot.sh "$(BUILD)/no-reset.elf"
+
 
 $(BUILD)/scheduler-boot.o: src/boot.asm src/os_constants.inc src/user_abi.inc src/scheduler.inc | $(BUILD)
 	$(NASM) -f elf64 -Isrc/ -DSCHEDULER_FIXTURE $< -o $@
