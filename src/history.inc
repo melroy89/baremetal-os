@@ -133,7 +133,12 @@ serial_key:
     cmp     bl, '['
     je      .prefix
     cmp     bl, 'O'
-    jne     .expired
+    je      .prefix
+    cmp     byte [rel terminal_active], 0
+    je      .expired
+    mov     byte [rel serial_escape], 0
+    lea     eax, [rbx + KEY_ALT]
+    jmp     .pop
 .prefix:
     mov     byte [rel serial_escape], 2
     jmp     .consume
@@ -168,6 +173,15 @@ serial_key:
     jne     .discard_csi
     mov     byte [rel serial_escape], 0
     movzx   eax, byte [rel serial_escape_digit]
+%if CONFIG_SERIAL_ONLY
+    cmp     byte [rel terminal_active], 0
+    jne     .numeric_key
+    cmp     al, '5'
+    je      .consume
+    cmp     al, '6'
+    je      .consume
+.numeric_key:
+%endif
     sub     eax, '1'
     lea     rdx, [rel serial_numeric_keys]
     movsx   eax, word [rdx + rax * 2]
@@ -199,15 +213,11 @@ serial_key:
 
 section .rodata
 serial_letter_keys:
-    dw KEY_HISTORY_UP, KEY_HISTORY_DOWN, KEY_RIGHT, KEY_LEFT
+    dw KEY_UP, KEY_DOWN, KEY_RIGHT, KEY_LEFT
     dw -1, KEY_END, -1, KEY_HOME
 serial_numeric_keys:
     dw KEY_HOME, -1, KEY_DELETE, KEY_END
-%if CONFIG_SERIAL_ONLY
-    dw -1, -1                          ; Scrollback belongs to the serial terminal.
-%else
     dw KEY_PAGE_UP, KEY_PAGE_DOWN
-%endif
     dw KEY_HOME, KEY_END
 
 section .bss

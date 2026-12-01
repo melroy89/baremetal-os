@@ -97,9 +97,9 @@ console_readline:
     je      .discard_overlong
 
     mov     edx, [rel edit_cursor]
-    cmp     eax, KEY_HISTORY_UP
+    cmp     eax, KEY_UP
     je      .history_up
-    cmp     eax, KEY_HISTORY_DOWN
+    cmp     eax, KEY_DOWN
     je      .history_down
     cmp     eax, KEY_LEFT
     je      .left

@@ -83,6 +83,8 @@ scheduler_run:
     push    r14
     push    r15
     sub     rsp, 8
+    mov     rax, cr3
+    mov     [rel host_cr3], rax
     mov     [rel host_rsp], rsp
     mov     [rel threads], rdi
     mov     [rel thread_count], esi
@@ -215,6 +217,8 @@ scheduler_runtime_step:
     push    r14
     push    r15
     sub     rsp, 8
+    mov     rax, cr3
+    mov     [rel host_cr3], rax
     mov     [rel host_rsp], rsp
     lea     rdi, [rel host_segments]
     call    save_segments
@@ -1281,7 +1285,7 @@ clear_idle:
     ret
 
 return_to_bsp:
-    lea     rax, [rel pml4_table]
+    mov     rax, [rel host_cr3]       ; Disk checkpoints can dispatch from an app syscall.
     mov     cr3, rax
     call    unlock_queue
     call    timer_arm
@@ -1882,6 +1886,8 @@ service_due:
     ret
 
 finish:
+    mov     rax, [rel host_cr3]
+    mov     cr3, rax
     mov     rax, [rel lapic_base]
     test    rax, rax
     jz      .pit
@@ -1921,6 +1927,7 @@ section .bss
 alignb 16
 dispatch_stack: resb 4096
 dispatch_stack_top:
+host_cr3:       resq 1
 host_rsp:       resq 1
 host_rsp0:      resq 1
 host_segments:  resb sched_segments_size

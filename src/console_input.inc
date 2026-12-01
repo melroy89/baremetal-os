@@ -101,8 +101,20 @@ console_cancel_pending:
     cmp     eax, -1
     je      .check_devices
 .key:
+    cmp     byte [rel terminal_active], 0
+    je      .shell_interrupt
+    cmp     eax, KEY_TERMINAL_BREAK
+    jne     .queue
+    ; Keys buffered before the break belong to the terminal app. Continue
+    ; polling after it so subsequent shell input keeps its ordering.
+    mov     ecx, [rel input_write]
+    mov     [rel input_read], ecx
+    mov     byte [rel serial_escape], 0
+    jmp     .interrupt
+.shell_interrupt:
     cmp     eax, 3
     je      .interrupt
+.queue:
     mov     ecx, [rel input_write]
     lea     edx, [rcx + 1]
     and     edx, INPUT_QUEUE_SIZE - 1

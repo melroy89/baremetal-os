@@ -1808,6 +1808,7 @@ rw_publish:
     ret
 
 section .rodata
+global ext_readonly_error
 ext_readonly_error: db "Ext2 is read-only.", 10, 0
 ext_write_blocked: db "Ext2 writes are blocked.", 10, 0
 ext_dirty_detached: db "Ext2 unmounted dirty. Run offline e2fsck.", 10, 0

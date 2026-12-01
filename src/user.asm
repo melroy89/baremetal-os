@@ -310,6 +310,12 @@ launch_program_path:
     jnz     .scheduled
     cmp     qword [rel redirect_target], 0
     jne     .scheduled
+    cmp     rsi, 9
+    jb      .normal
+    mov     rax, USER_TUI_MAGIC
+    cmp     [rdi], rax
+    je      .legacy
+.normal:
     cmp     byte [rel scheduler_runtime_active], 0
     jne     .scheduled
     cmp     rsi, 10
@@ -386,8 +392,20 @@ user_run:
     push    r15
     test    rsi, rsi
     jz      .bad_size
+    mov     byte [rel terminal_app], 0
+    cmp     rsi, 9
+    jb      .flat
+    mov     rax, USER_TUI_MAGIC
+    cmp     [rdi], rax
+    jne     .flat
+    cmp     rsi, USER_TUI_MAX
+    ja      .bad_size
+    mov     byte [rel terminal_app], 1
+    jmp     .size_ok
+.flat:
     cmp     rsi, PAGE_SIZE
     ja      .bad_size
+.size_ok:
     mov     r12, rdi
     mov     r13, rsi
     mov     [rel program_image_size], esi
@@ -413,8 +431,16 @@ user_run:
     rep     stosq
     mov     rdi, r14
     mov     rsi, r12
-    mov     rcx, r13
+    mov     ecx, PAGE_SIZE
+    cmp     r13, rcx
+    cmovb   rcx, r13
     rep     movsb
+    cmp     byte [rel terminal_app], 0
+    je      .image_ready
+    call    terminal_map_image
+    test    eax, eax
+    jnz     .image_failed
+.image_ready:
 
     xor     r13d, r13d                  ; Unless a worker still owns the image.
     mov     dword [rel program_frame_shape], 0
@@ -451,6 +477,7 @@ user_run:
     call    page_free
 
 .report_result:
+    call    terminal_release
     cmp     ebx, RESULT_POWER
     je      .done                     ; The shell consumes the pending ACPI event.
     cmp     ebx, RESULT_CANCEL
@@ -485,6 +512,18 @@ user_run:
 .free_image:
     mov     rdi, r14
     call    page_free
+    jmp     .no_memory
+.image_failed:
+    mov     ebx, eax
+    call    terminal_release
+    mov     rdi, r15
+    call    page_free
+    mov     rdi, r14
+    call    page_free
+    cmp     ebx, -2
+    jne     .no_memory
+    lea     rdi, [rel terminal_image_error]
+    jmp     .print
 .no_memory:
     lea     rdi, [rel memory_text]
 .print:
@@ -576,6 +615,8 @@ user_enter:
     or      eax, CR0_TS                 ; A program cannot use unsaved FP/SIMD state.
     mov     cr0, rax
     mov     [rel saved_kernel_rsp], rsp
+    mov     rax, [rel bsp_tss + TSS_RSP0]
+    mov     [rel saved_tss_rsp], rax
     mov     [rel bsp_tss + TSS_RSP0], rsp
 
     mov     r8, rsi
@@ -600,6 +641,10 @@ user_enter:
     push    qword 0x202                ; IF set, IOPL and DF clear.
     push    qword USER_CODE_SELECTOR
     mov     rax, USER_IMAGE_BASE
+    cmp     byte [rel terminal_app], 0
+    je      .entry
+    mov     rax, USER_TUI_BASE + 8
+.entry:
     push    rax
 
     xor     eax, eax
@@ -724,6 +769,25 @@ user_syscall:
     push    r10
     push    r11
     sub     rsp, 8
+    cmp     byte [rel terminal_app], 0
+    je      .classic
+    cmp     eax, USER_SYS_GROW
+    je      .grow
+    cmp     eax, USER_SYS_KEY
+    je      .key
+    cmp     eax, USER_SYS_CURSOR
+    je      .cursor
+    cmp     eax, USER_SYS_REPLACE
+    je      .replace
+    cmp     eax, USER_SYS_OPEN_TEXT
+    je      .open
+    cmp     eax, USER_SYS_ROW
+    je      .row
+    cmp     eax, USER_SYS_WORKERS_INIT
+    jb      .classic
+    cmp     eax, USER_SYS_PRESENT_TEXT
+    jbe     .invalid
+.classic:
     cmp     rax, USER_SYS_WORKERS_INIT
     je      .workers_init
     cmp     rax, USER_SYS_WORKERS_START
@@ -756,6 +820,36 @@ user_syscall:
     jnz     user_cancel
     mov     rax, [rsp]
     jmp     .restore
+.grow:
+    call    terminal_grow
+    jmp     .restore
+.key:
+    call    terminal_key
+    cmp     eax, -1
+    jne     .got_key
+    call    terminal_idle
+    call    user_wait_tick
+    jmp     .key
+.got_key:
+    cmp     eax, KEY_TERMINAL_BREAK
+    je      user_cancel
+    cdqe
+    jmp     .restore
+.row:
+    call    terminal_row
+    jmp     .restore
+.cursor:
+    call    terminal_cursor
+    jmp     .restore
+.replace:
+    call    terminal_replace
+    mov     [rsp], rax
+    ; A completed publication no longer needs to defer interruption.
+    call    console_cancel_begin
+    test    rax, rax
+    jnz     user_cancel
+    mov     rax, [rsp]
+    jmp     .restore
 .stdin_unconnected:
     test    rsi, rsi
     jz      .return_zero
@@ -773,6 +867,7 @@ user_syscall:
     call    user_present_text
     jmp     .restore
 .open:
+    mov     [rsp], rax
     test    rsi, rsi
     jz      .invalid
     cmp     rsi, LINE_BUF_SIZE - 1
@@ -795,6 +890,11 @@ user_syscall:
     lea     rdi, [rel user_path]
     mov     rsi, rdx
     call    user_file_open_at
+    cmp     qword [rsp], USER_SYS_OPEN_TEXT
+    jne     .file_result
+    cmp     rax, -1
+    jne     .file_result
+    mov     rax, r8
     jmp     .file_result
 .read:
     cmp     rdi, USER_FILE_HANDLE
@@ -855,6 +955,9 @@ user_syscall:
 ; Translate a buffer contained in one mapped user page. r8d is nonzero
 ; when the caller needs a writable buffer. Preserve the syscall arguments.
 user_buffer:
+    cmp     byte [rel terminal_app], 0
+    jne     terminal_buffer
+user_legacy_buffer:
     mov     rax, USER_WORK_PAGE
     cmp     rdi, rax
     jb      .stack
@@ -894,6 +997,8 @@ user_resume:
     mov     qword [rel user_pt], 0
     mov     qword [rel user_pt + 2 * 8], 0
     mov     qword [rel user_pt + 4 * 8], 0
+    mov     rcx, [rel saved_tss_rsp]
+    mov     [rel bsp_tss + TSS_RSP0], rcx
     mov     rsp, [rel saved_kernel_rsp]
     mov     ecx, 0x10
     mov     ds, cx
@@ -1018,6 +1123,7 @@ user_pml4:        resb PAGE_SIZE
 user_pdpt:        resb PAGE_SIZE
 user_pd:          resb PAGE_SIZE
 user_pt:          resb PAGE_SIZE
+saved_tss_rsp: resq 1
 saved_kernel_rsp: resq 1
 redirect_target:  resq 1
 program_image_size: resd 1
@@ -1029,3 +1135,5 @@ program_argc:     resd 1
 user_path:        resb LINE_BUF_SIZE
 user_read_buffer: resb USER_READ_MAX
 redirect_append:  resb 1
+
+%include "user_terminal.inc"

@@ -620,7 +620,7 @@ ramfs_reserve_write:
     lea     rax, [rel invalid_name]
     jmp     .error
 .out_of_memory:
-    lea     rax, [rel no_free_pages]
+    lea     rax, [rel ramfs_no_free_pages]
 .error:
     stc
 .done:
@@ -760,7 +760,8 @@ rm_usage:     db "Usage: rm FILE", 10, 0
 read_only:    db "Archive file is read-only.", 10, 0
 invalid_name: db "Invalid RAM filename.", 10, 0
 file_too_long: db "Text is too long for a RAM file.", 10, 0
-no_free_pages: db "No free pages for a RAM file.", 10, 0
+global ramfs_no_free_pages
+ramfs_no_free_pages: db "No free pages for a RAM file.", 10, 0
 
 section .bss
 alignb 8

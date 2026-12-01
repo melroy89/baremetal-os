@@ -19,15 +19,7 @@ default rel
 %define VGA_ROW_BYTES   (VGA_COLS * 2)
 %define VGA_HISTORY_ROWS 256
 %define VGA_RING_BYTES  ((VGA_HISTORY_ROWS + VGA_ROWS) * VGA_ROW_BYTES)
-%define KEY_PAGE_UP     0x100
-%define KEY_PAGE_DOWN   0x101
-%define KEY_HISTORY_UP  0x102
-%define KEY_HISTORY_DOWN 0x103
-%define KEY_LEFT        0x104
-%define KEY_RIGHT       0x105
-%define KEY_HOME        0x106
-%define KEY_END         0x107
-%define KEY_DELETE      0x108
+%include "user_abi.inc"
 
 section .text
 
@@ -790,6 +782,10 @@ ps2_try_getc:
     cmp     al, 0x9D
     je      .ctrl_left_off
 
+    cmp     al, 0x38
+    je      .alt_on
+    cmp     al, 0xb8
+    je      .alt_off
     ; Ignore other key releases (bit 7 set)
     test    al, 0x80
     jnz     .none
@@ -808,13 +804,32 @@ ps2_try_getc:
     jz      .none
     cmp     byte [rel ps2_ctrl], 0
     je      .key
+    cmp     al, 0x5c                    ; Ctrl+backslash
+    jne     .ctrl_letter
+    cmp     byte [rel terminal_active], 0
+    je      .none
+    mov     eax, KEY_TERMINAL_BREAK
+    ret
+.ctrl_letter:
     or      al, 0x20
     sub     eax, 'a'
     cmp     eax, 'z' - 'a'
     ja      .none
     inc     eax
 .key:
+    cmp     byte [rel terminal_active], 0
+    je      .return
+    cmp     byte [rel ps2_alt], 0
+    je      .return
+    or      eax, KEY_ALT
+.return:
     ret
+.alt_on:
+    mov     byte [rel ps2_alt], 1
+    jmp     .none
+.alt_off:
+    mov     byte [rel ps2_alt], 0
+    jmp     .none
 
 .ctrl_left_on:
     or      byte [rel ps2_ctrl], 1
@@ -1162,8 +1177,8 @@ cyr_ascii_tbl:
 
 ; PS/2 Scancode Set 1 -> ASCII (unshifted, 128 bytes)
 ps2_extended_keys:
-    dw KEY_HOME, KEY_HISTORY_UP, KEY_PAGE_UP, -1, KEY_LEFT, -1, KEY_RIGHT
-    dw -1, KEY_END, KEY_HISTORY_DOWN, KEY_PAGE_DOWN, -1, KEY_DELETE
+    dw KEY_HOME, KEY_UP, KEY_PAGE_UP, -1, KEY_LEFT, -1, KEY_RIGHT
+    dw -1, KEY_END, KEY_DOWN, KEY_PAGE_DOWN, -1, KEY_DELETE
 
 ps2_tbl_norm:
     db 0,   27,  '1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '-', '=', 8,   9
@@ -1221,3 +1236,5 @@ extern g_mb_magic, g_mb_info, framebuffer_map_uc
 %include "framebuffer.inc"
 %endif
 %include "console_input.inc"
+
+%include "terminal_console.inc"

@@ -129,6 +129,9 @@ ext_stream_abort:
     jmp     rw_free_plans
 
 ext_stream_no_space:
+    lea     rcx, [rel ext_write_large]
+    cmp     rax, rcx
+    je      .yes
     lea     rcx, [rel ext_no_space]
     cmp     rax, rcx
     je      .yes

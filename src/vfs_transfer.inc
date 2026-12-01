@@ -1,6 +1,6 @@
 ; A synchronous, foreground file transfer. The resolved component and volume
 ; stay valid until the shell regains control.
-extern ramfs_filename_length, ramfs_reserve_write, ramfs_publish_write
+extern ramfs_no_free_pages, ramfs_filename_length, ramfs_reserve_write, ramfs_publish_write
 extern console_cancel_commit, interrupted_text
 extern fat_stream_begin, fat_stream_append, fat_stream_commit, fat_stream_abort, fat_stream_no_space
 extern ext_stream_begin, ext_stream_append, ext_stream_commit, ext_stream_abort, ext_stream_no_space
@@ -185,17 +185,18 @@ vfs_transfer_abort:
 
 ; rax = write error. Return true for capacity and allocation errors.
 vfs_transfer_no_space:
-    mov     rcx, [rel transfer_volume]
-    cmp     rcx, RAM_MOUNT
-    je      .ram
-    cmp     byte [rcx + mount_volume.type], FS_EXT2
-    je      ext_stream_no_space
-    jmp     fat_stream_no_space
-.ram:
-    lea     rcx, [rel interrupted_text]
+    ; Setup failures precede transfer_volume ownership. Identify the
+    ; backend diagnostic directly, also after a failed final publication.
+    lea     rcx, [rel ramfs_no_free_pages]
     cmp     rax, rcx
-    setne   al
-    movzx   eax, al
+    je      .yes
+    push    rax
+    call    fat_stream_no_space
+    test    eax, eax
+    pop     rax
+    jz      ext_stream_no_space
+.yes:
+    mov     eax, 1
     ret
 
 section .rodata

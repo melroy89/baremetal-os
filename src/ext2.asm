@@ -857,6 +857,7 @@ corrupt_text: db "Invalid ext2 metadata or block pointer.", 10, 0
 indexed_directory: db "Invalid or unsupported ext2 directory index.", 10, 0
 not_dir: db "Expected an ext2 directory.", 10, 0
 not_regular: db "Expected a regular ext2 file.", 10, 0
+global missing_entry
 missing_entry: db "Ext2 entry not found.", 10, 0
 
 section .bss

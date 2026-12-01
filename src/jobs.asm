@@ -230,6 +230,12 @@ prepare_job:
     sub     rsp, 32
     test    rsi, rsi
     jz      .size
+    cmp     rsi, 8
+    jb      .flat_size
+    mov     rax, USER_TUI_MAGIC
+    cmp     [rdi], rax
+    je      .terminal
+.flat_size:
     cmp     rsi, PAGE_SIZE
     ja      .size
     mov     r12, rdi
@@ -409,6 +415,9 @@ jmp     .done
     mov     rdi, rbx
     call    release_job_pages
     lea     rdi, [rel oom_text]
+    jmp     .error
+.terminal:
+    lea     rdi, [rel terminal_text]
     jmp     .error
 .size:
     lea     rdi, [rel size_text]
@@ -1389,6 +1398,7 @@ exit_text:    db "Program exited with status ", 0
 fault_text:   db "Program fault (CPU exception vector) ", 0
 stack_text:   db "Program fault: invalid stack pointer.", 10, 0
 oom_text:     db "Not enough memory to start a job.", 10, 0
+terminal_text: db "This app requires the foreground terminal.", 10, 0
 size_text:    db "Program must be between 1 and 4096 bytes.", 10, 0
 nx_text:      db "Running jobs requires NX support.", 10, 0
 busy_text:    db "All job slots are in use.", 10, 0

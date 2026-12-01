@@ -51,3 +51,30 @@
 %define USER_FILE_HANDLE     1
 %define USER_READ_MAX        512
 %define USER_OFFSET_ERROR    -2
+
+; Version 1 foreground terminal applications use a position-independent image
+; beginning with "BMTEXT01". Execution starts immediately after the marker.
+%define USER_TUI_MAGIC 'BMTEXT01'
+%define USER_TUI_BASE (USER_IMAGE_BASE + 0x10000)
+%define USER_TUI_MAX 65536
+%define USER_HEAP_BASE (USER_IMAGE_BASE + 0x40000000)
+%define USER_SYS_GROW 19          ; Map one zeroed page, return address or -1.
+%define USER_SYS_KEY 20           ; Wait for one decoded key.
+%define USER_SYS_CURSOR 21        ; edi = column 0..79, esi = row 0..23.
+%define USER_SYS_REPLACE 22       ; rdi/rsi = path/bytes, rdx/rcx = heap payload/bytes.
+                                 ; 0 saved, -2 read-only, -3 capacity, -1 other error.
+%define USER_SYS_OPEN_TEXT 23     ; Like OPEN_READ, returns -3 for missing file.
+%define USER_SYS_ROW 24           ; UTF-8 pointer/bytes, 78 ASCII cells in rdx, row in ecx.
+
+; Decoded terminal input: ordinary bytes, navigation keys, or KEY_ALT + ASCII.
+%define KEY_PAGE_UP     0x100
+%define KEY_PAGE_DOWN   0x101
+%define KEY_UP          0x102
+%define KEY_DOWN        0x103
+%define KEY_LEFT        0x104
+%define KEY_RIGHT       0x105
+%define KEY_HOME        0x106
+%define KEY_END         0x107
+%define KEY_DELETE      0x108
+%define KEY_ALT         0x200
+%define KEY_TERMINAL_BREAK 28     ; Ctrl+backslash is handled by the kernel.

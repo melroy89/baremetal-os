@@ -1,12 +1,31 @@
 # Optional applications
 
-Run native apps by path from `/ram` or a mounted ext2 or FAT32 volume. Apps use flat x86-64 binaries from 1 to 4,096 bytes.
+Run native apps by path from `/ram` or a mounted ext2 or FAT32 volume. Ordinary apps use flat x86-64 binaries up to 4 KiB. Foreground terminal apps use the versioned image format in `src/user_abi.inc` and can use up to 64 KiB of code plus dynamically allocated memory.
 
 | Binary       | Description                                |
 | ------------ | ------------------------------------------ |
+| `edit`       | Edits a UTF-8 text file.                   |
 | `hello`      | Prints `Hello, world!`.                    |
 | `hexdump`    | Shows file bytes as hexadecimal and ASCII. |
 | `mandelbrot` | Draws an ASCII Mandelbrot fractal.         |
+
+## Edit a text file
+
+Build with `make edit`, then boot with `make os-run INITRAMFS=build/edit.tar`. For an ISO, select **Bundle edit** under **Boot & image** in menuconfig. Run `/ram/edit PATH` to open a file or start a new one. To install on a mounted disk, use `cp /ram/edit /apps/edit`.
+
+| Keys | Action |
+| --- | --- |
+| Arrows, Home, End, PgUp, PgDn | Move through the file. |
+| Ctrl+O, Enter | Save. Change the filename for Save As. |
+| Ctrl+X | Exit. A modified buffer offers save, discard, or cancel. |
+| Ctrl+F or Ctrl+W | Find literal text. Accept the previous query to find the next occurrence. |
+| Ctrl+K, Ctrl+U | Cut a line and paste. Consecutive cuts collect lines in order. |
+| Alt+U, Alt+E | Undo and redo. |
+| Ctrl+G | Show additional keys. |
+| Ctrl+C | Cancel the current editor prompt. |
+| Ctrl+backslash | Force a foreground terminal app to exit, discarding unsaved edits. |
+
+Use an 80×24 or larger UTF-8 serial terminal for Unicode glyphs. Movement is by Unicode code point. Joined emoji may render at a different width depending on the terminal. The local display substitutes unsupported glyphs. Saving preserves tabs, line endings, and an unterminated final line. Disk documents grow with available guest memory. Writable `/ram` files hold up to 3,980 bytes. Undo stores up to 64 KiB of edit history.
 
 ## Run the Hello World program
 

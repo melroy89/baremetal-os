@@ -5,7 +5,7 @@ global user_file_open_at, user_file_read, user_file_close
 global user_file_absolute_path, user_file_cwd, user_file_check_cwd
 global user_file_open_with_cursor, user_file_detach, user_fat_read
 global vfs_program_image
-extern program_size_error
+extern program_size_error, missing_entry, file_missing
 
 ; rdi = LINE_BUF_SIZE bytes of job storage.
 user_file_cwd:
@@ -111,7 +111,7 @@ user_file_open_with_cursor:
     jne     .disk
     call    ramfs_lookup
     test    rax, rax
-    jz      .error
+    jz      .missing_file
     mov     [rel user_read_ram], rax
     mov     rcx, rax
     jmp     .bounds
@@ -119,7 +119,7 @@ user_file_open_with_cursor:
     mov     rdx, r13
     call    disk_range_open
     test    rax, rax
-    jnz     .error
+    jnz     .lookup_error
 .bounds:
     cmp     rbx, rdx
     ja      .past_eof
@@ -161,7 +161,19 @@ user_file_open_with_cursor:
     mov     rdi, r13
     call    fat_range_close
     mov     rax, r12
+.lookup_error:
+    lea     rdx, [rel file_missing]
+    cmp     rax, rdx
+    je      .missing_file
+    lea     rdx, [rel missing_entry]
+    cmp     rax, rdx
+    jne     .error
+.missing_file:
+    mov     r8, -3
+    jmp     .diagnostic
 .error:
+    mov     r8, -1
+.diagnostic:
     mov     rdx, rax
     mov     rax, -1
 .done:
@@ -172,6 +184,7 @@ user_file_open_with_cursor:
     pop     rbp
     ret
 .busy:
+    mov     r8, -1
     lea     rdx, [rel reader_busy]
     mov     rax, -1
     ret
@@ -185,19 +198,35 @@ vfs_program_image:
     mov     rbx, rdi
     mov     r12, [rel user_read_size]
     lea     rax, [r12 - 1]
-    cmp     rax, PAGE_SIZE - 1
+    cmp     rax, USER_TUI_MAX - 1
     ja      .bad_size
     cmp     qword [rel user_read_volume], RAM_MOUNT
     je      .ram
-    mov     esi, r12d
+    ; Only stage the first page. The foreground loader streams the rest
+    ; directly into its allocated image pages after dispatch is resolved.
+    mov     esi, PAGE_SIZE
+    cmp     r12, rsi
+    cmovb   rsi, r12
+    mov     [rsp], rsi
     call    user_file_read
-    cmp     rax, r12
-    je      .close
+    cmp     rax, [rsp]
+    je      .validate
     lea     r12, [rel program_read_error]
     jmp     .error
 .ram:
     mov     rbx, [rel user_read_ram]
-    jmp     .close
+.validate:
+    cmp     r12, 8
+    jne     .size
+    mov     rax, USER_TUI_MAGIC
+    cmp     [rbx], rax
+    je      .bad_size
+.size:
+    cmp     r12, PAGE_SIZE
+    jbe     .close
+    mov     rax, USER_TUI_MAGIC
+    cmp     [rbx], rax
+    je      .close
 .bad_size:
     lea     r12, [rel program_size_error]
 .error:
@@ -372,6 +401,7 @@ program_read_error: db "Could not read the program.", 10, 0
 
 section .bss
 alignb 8
+global user_read_volume
 user_read_volume:     resq 1
 user_read_object:     resq 1
 user_read_offset:     resq 1

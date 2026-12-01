@@ -47,7 +47,7 @@ KERNEL_OPTIONS := $(foreach key,DHCP_BOOT VIRTIO_NET E1000 ATA VIRTIO_BLK SERIAL
 IMAGE_CONFIG := $(BUILD)/image_config
 ISO_APPS := $(if $(filter y,$(call setting,APP_HELLO)),hello) \
             $(if $(filter y,$(call setting,APP_HEXDUMP)),hexdump) \
-            $(if $(filter y,$(call setting,APP_MANDELBROT)),mandelbrot)
+            $(if $(filter y,$(call setting,APP_MANDELBROT)),mandelbrot) $(if $(filter y,$(call setting,APP_EDIT)),edit)
 OBJECTS := $(addprefix $(BUILD)/,acpi.o block.o boot.o cpu.o crc32.o disk.o drivers.o echo.o ext2.o fat32.o gpt.o ip.o jobs.o kernel.o net.o pages.o pci.o ramfs.o rtc.o runtime.o scheduler.o smp.o user.o vfs.o \
            $(if $(filter y,$(call setting,ATA)),ata.o) \
            $(if $(filter y,$(call setting,VIRTIO_BLK)),virtio_blk.o) \
@@ -61,7 +61,7 @@ RAM     ?= 64M
 SMP     ?= 1
 INITRAMFS ?=
 
-.PHONY: all os os-check os-run os-iso menuconfig size-report force-config hello hexdump mandelbrot wc grep clean test-mandelbrot test-scheduler test-jobs test-reboot test-framebuffer \
+.PHONY: all os os-check os-run os-iso menuconfig size-report force-config test-edit edit hello hexdump mandelbrot wc grep clean test-mandelbrot test-scheduler test-jobs test-reboot test-framebuffer \
 	test-job-yield-timing test-pipe test-redirect test-virtio-blk test-virtio-blk-irq \
 	test test-boot test-pages test-smp test-ramfs test-ata test-gpt test-fat32 test-storage \
 	test-network test-network-e1000 test-network-virtio test-network-dhcp-e1000 \
@@ -115,8 +115,8 @@ $(BUILD)/block.o $(BUILD)/boot.o $(BUILD)/drivers.o $(BUILD)/kernel.o $(BUILD)/n
 $(BUILD)/boot.o $(BUILD)/user.o: src/user_abi.inc
 $(BUILD)/boot.o $(BUILD)/user.o $(BUILD)/jobs.o: src/scheduler.inc
 $(BUILD)/jobs.o $(BUILD)/jobs-reuse.o: src/jobs_io.inc src/user_abi.inc
-$(BUILD)/user.o: src/user_workers.inc
-DRIVER_INCLUDES := src/console_frame.inc src/console_edit.inc src/console_input.inc src/history.inc src/reboot_wait.inc
+$(BUILD)/user.o: src/user_workers.inc src/user_terminal.inc
+DRIVER_INCLUDES := src/user_abi.inc src/terminal_console.inc src/console_frame.inc src/console_edit.inc src/console_input.inc src/history.inc src/reboot_wait.inc
 ifeq ($(call setting,FRAMEBUFFER_CONSOLE),y)
 DRIVER_INCLUDES += src/framebuffer.inc src/font8x8.inc
 $(BUILD)/boot.o $(BUILD)/scheduler-boot.o: src/framebuffer_mapping.inc
@@ -147,7 +147,7 @@ os-check: $(KERNEL)
 	readelf -l $(KERNEL)
 
 # Start the longer suites first when running with parallel make.
-test: os-check test-ext2 test-storage test-network test-console-and-storage test-source test-acpi-power test-boot test-pages test-smp test-ramfs test-user test-hexdump test-tftp test-mandelbrot test-scheduler test-jobs test-pipe test-redirect test-virtio-blk test-reboot test-framebuffer
+test: test-edit os-check test-ext2 test-storage test-network test-console-and-storage test-source test-acpi-power test-boot test-pages test-smp test-ramfs test-user test-hexdump test-tftp test-mandelbrot test-scheduler test-jobs test-pipe test-redirect test-virtio-blk test-reboot test-framebuffer
 
 $(BUILD)/reboot-wait-test.o: tests/reboot_wait.asm src/reboot_wait.inc | $(BUILD)
 	$(NASM) -f elf64 -Isrc/ $< -o $@
@@ -176,6 +176,9 @@ $(BUILD)/framebuffer-test: tests/framebuffer.c $(BUILD)/framebuffer-fixture.o
 
 $(BUILD)/framebuffer-cursor: tests/framebuffer_cursor.c | $(BUILD)
 	$(HOSTCC) -std=c11 -O2 -Wall -Wextra -Werror $< -o $@
+
+test-edit: $(KERNEL) $(BUILD)/edit.tar
+	bash tests/edit_boot.sh "$(BUILD)"
 
 test-framebuffer: $(BUILD)/framebuffer-test $(BUILD)/framebuffer-cursor $(BUILD)/framebuffer-test.iso
 	$(BUILD)/framebuffer-test
@@ -283,6 +286,14 @@ $(BUILD)/hello: apps/hello.asm src/user_abi.inc | $(BUILD)
 
 $(BUILD)/hello.tar: $(BUILD)/hello
 	tar --format=ustar -cf $@ -C $(BUILD) hello
+
+edit: $(BUILD)/edit.tar
+
+$(BUILD)/edit: apps/edit.asm $(wildcard apps/edit/*.inc) src/user_abi.inc | $(BUILD)
+	$(NASM) -f bin -Isrc/ $< -o $@
+
+$(BUILD)/edit.tar: $(BUILD)/edit
+	tar --format=ustar -cf $@ -C $(BUILD) edit
 
 hexdump: $(BUILD)/hexdump.tar
 

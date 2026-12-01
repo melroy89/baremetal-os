@@ -1787,6 +1787,7 @@ already_mounted:    db "Unmount the current FAT32 volume first.", 10, 0
 no_mount:           db "No FAT32 volume mounted.", 10, 0
 unsupported_volume: db "Unsupported or invalid FAT32 volume.", 10, 0
 invalid_name:       db "Use a short FAT name (8.3).", 10, 0
+global file_missing
 file_missing:       db "Disk file not found.", 10, 0
 invalid_chain:      db "Invalid or unsupported FAT32 cluster chain.", 10, 0
 file_read_only:     db "Disk file is read-only.", 10, 0
@@ -1805,6 +1806,7 @@ global fat_saved
 fat_saved:          db "Disk file saved.", 10, 0
 directory_saved:    db "Directory created.", 10, 0
 directory_exists:   db "File or directory already exists.", 10, 0
+global fat_readonly
 fat_readonly: db "FAT32 is read-only.", 10, 0
 blocked_text:       db "FAT32 writes stopped after an I/O error.", 10, 0
 

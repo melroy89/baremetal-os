@@ -21,7 +21,7 @@ const PRESETS: [(&str, &str); 3] = [
     ("QEMU VirtIO", "E1000=n\nATA=n\n"),
     (
         "Full image",
-        "BUILD_ISO=y\nAPP_HELLO=y\nAPP_HEXDUMP=y\nAPP_MANDELBROT=y\n",
+        "BUILD_ISO=y\nAPP_HELLO=y\nAPP_HEXDUMP=y\nAPP_MANDELBROT=y\nAPP_EDIT=y\n",
     ),
 ];
 
@@ -705,6 +705,7 @@ fn render(frame: &mut Frame, app: &mut App, targets: &mut ClickTargets) {
                 ("APP_HELLO", "hello"),
                 ("APP_HEXDUMP", "hexdump"),
                 ("APP_MANDELBROT", "mandelbrot"),
+                ("APP_EDIT", "edit"),
             ]
             .into_iter()
             .filter_map(|(key, name)| enabled(key).then_some(name))
@@ -1208,7 +1209,7 @@ mod tests {
         app.key(press(KeyCode::F(2)));
         let review = screen(&mut app, 80, 24);
         assert!(review.contains("make produces: ELF + ISO"));
-        assert!(review.contains("ISO applications: hello, hexdump, mandelbrot"));
+        assert!(review.contains("ISO applications: hello, hexdump, mandelbrot, edit"));
     }
 
     #[test]
