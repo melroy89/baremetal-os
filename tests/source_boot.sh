@@ -48,7 +48,7 @@ mount_disks() {
 }
 
 check_source() {
-    ready
+    check_no_startup
     mount_disks
     console_check 'source' 'Usage: source PATH'
     console_check 'source /ram/recover.sh extra' 'Usage: source PATH'
@@ -99,6 +99,33 @@ check_source() {
     ready
     assert_skipped "$start"
     recover
+}
+
+check_no_startup() {
+    expect_serial $'Type help for commands\.\r?\nbaremetal> '
+}
+
+check_startup() {
+    ready
+    [[ $transcript == *'Ext2 mounted'* ]]
+    console_check pwd '/data'
+    console_check 'wc -l marker' '1 marker'
+}
+
+check_invalid_startup() {
+    ready
+    [[ $transcript == *'source: line 2: bare CR.'* ]]
+    assert_skipped 0
+    console_check 'echo INTERACTIVE-OK' 'INTERACTIVE-OK'
+}
+
+check_interrupted_startup() {
+    output_line 'Test source awaiting Ctrl\+C\.'
+    printf '\003' >&"$serial_write"
+    output_line 'source: interrupted\.'
+    ready
+    assert_skipped 0
+    console_check 'echo INTERACTIVE-OK' 'INTERACTIVE-OK'
 }
 
 check_faults() {
@@ -202,10 +229,28 @@ truncate -s 60M "$files/disk"
 sgdisk -n 1:2048:+40M -n 2:86016:+16M "$files/disk" >/dev/null
 dd if="$files/fat" of="$files/disk" bs=1M seek=1 conv=sparse,notrunc status=none
 dd if="$files/ext" of="$files/disk" bs=1M seek=42 conv=sparse,notrunc status=none
-devices=(-initrd "$files/ram.tar" -drive "file=$files/disk,if=ide,format=raw,snapshot=on")
+disk=(-drive "file=$files/disk,if=ide,format=raw,snapshot=on")
+devices=(-initrd "$files/ram.tar" "${disk[@]}")
 run_guest 'source files and shell execution' 1 64M check_source \
     -kernel "$build_dir/baremetal-os.elf" "${devices[@]}"
 run_guest 'source services background jobs on one CPU' 1 64M check_background_jobs \
     -kernel "$build_dir/baremetal-os.elf" -initrd "$files/ram.tar"
 run_guest 'source read failure and cancellation boundaries' 1 64M check_faults \
     -kernel "$build_dir/source-fixture.elf" "${devices[@]}"
+
+run_guest 'No startup archive' 1 64M check_no_startup -kernel "$build_dir/baremetal-os.elf"
+startup_archive() {
+    tar --format=ustar -cf "$files/startup.tar" -C "$files" startup.sh
+}
+printf '%s\n' 'mount disk0p2 /data' 'cd /data' 'echo boot >> marker' > "$files/startup.sh"
+startup_archive
+run_guest 'Mount and change directory at startup' 1 64M check_startup \
+    -kernel "$build_dir/baremetal-os.elf" -initrd "$files/startup.tar" "${disk[@]}"
+printf 'echo UNEXPECTED\necho bare\rCR' > "$files/startup.sh"
+startup_archive
+run_guest 'Invalid startup script' 1 64M check_invalid_startup \
+    -kernel "$build_dir/baremetal-os.elf" -initrd "$files/startup.tar"
+cp "$files/ram/nested.sh" "$files/startup.sh"
+startup_archive
+run_guest 'Interrupt startup script' 1 64M check_interrupted_startup \
+    -kernel "$build_dir/source-fixture.elf" -initrd "$files/startup.tar"

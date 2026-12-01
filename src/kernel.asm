@@ -50,7 +50,7 @@ extern vfs_shutdown, net_shutdown
 %if CONFIG_VIRTIO_BLK
 extern virtio_blk_shutdown
 %endif
-extern ramfs_mount
+extern ramfs_mount, ramfs_lookup
 extern command_ls, command_cat, command_rm, command_cd, command_pwd
 extern command_touch, command_cp, command_mkdir, command_mv, command_ln, command_readlink, command_stat, command_truncate
 extern command_mount, command_umount
@@ -105,6 +105,12 @@ kernel_main:
 %endif
     lea     rdi, [rel welcome]
     call    console_write_cstr
+    lea     rdi, [rel startup_name]
+    call    ramfs_lookup
+    test    rax, rax
+    jz      .prompt
+    lea     rdi, [rel startup_path]
+    call    command_source
 
 .prompt:
     call    acpi_power_take
@@ -498,6 +504,8 @@ power_error:
 section .rodata
 bad_pipe_text: db "Usage: PROGRAM [ARGS] [| PROGRAM [ARGS]] [> FILE | >> FILE]", 10, 0
 welcome:           db "Bare Metal OS | x86-64", 10, "Type help for commands.", 10, 0
+startup_path:      db "/ram/"
+startup_name:      db "startup.sh", 0
 prompt:            db CONSOLE_PROMPT, 0
 unknown:           db "Unknown command. Type help.", 10, 0
 command_too_long:  db "Command too long.", 10, 0

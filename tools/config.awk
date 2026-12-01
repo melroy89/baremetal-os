@@ -29,6 +29,8 @@ BEGIN {
            "Include the virtio-blk driver for modern virtual disks. The first VirtIO disk is disk1.")
     option("BUILD_ISO", "Boot & image", "Build an ISO alongside the ELF", "n",
            "Create a bootable ISO you can attach to a VM as a virtual CD.")
+    option("BUNDLE_STARTUP_SH", "Boot & image", "Include startup script in ISO", "n",
+           "Include boot/startup.sh in the ISO and run its shell commands before the first prompt.")
     option("APP_EDIT", "Boot & image", "Bundle edit", "n",
            "Include the optional /ram/edit text editor in the ISO.")
     option("APP_HELLO", "Boot & image", "Bundle hello", "n",

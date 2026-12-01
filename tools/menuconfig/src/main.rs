@@ -716,11 +716,16 @@ fn render(frame: &mut Frame, app: &mut App, targets: &mut ClickTargets) {
                 "ELF"
             };
             let mut summary = format!(
-                "make produces: {artifacts}\nISO applications: {}\n\nChanges from defaults\n",
+                "make produces: {artifacts}\nISO applications: {}\nISO startup script: {}\n\nChanges from defaults\n",
                 if names.is_empty() {
                     "None".into()
                 } else {
                     names.join(", ")
+                },
+                if enabled("BUNDLE_STARTUP_SH") {
+                    "boot/startup.sh"
+                } else {
+                    "None"
                 }
             );
             let mut changed = false;
@@ -1200,16 +1205,14 @@ mod tests {
         app.key(press(KeyCode::Down));
         app.key(press(KeyCode::Down));
         app.key(press(KeyCode::Enter));
-        assert!(
-            app.settings
-                .iter()
-                .all(|setting| { setting.effective == (setting.key != "SERIAL_ONLY") })
-        );
+        assert!(app.settings.iter().all(|setting| setting.effective
+            == !matches!(setting.key.as_str(), "SERIAL_ONLY" | "BUNDLE_STARTUP_SH")));
 
         app.key(press(KeyCode::F(2)));
         let review = screen(&mut app, 80, 24);
         assert!(review.contains("make produces: ELF + ISO"));
         assert!(review.contains("ISO applications: hello, hexdump, mandelbrot, edit"));
+        assert!(review.contains("ISO startup script: None"));
     }
 
     #[test]

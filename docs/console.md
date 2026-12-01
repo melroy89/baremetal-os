@@ -118,6 +118,13 @@ source /ram/setup.sh
 
 ### Optional boot archive
 
+To run commands before the first prompt, create `boot/startup.sh` on the host,
+enable **Boot & image → Include startup script in ISO** in `make menuconfig`, and rebuild with
+`make os-iso`. For example, put `mount disk0p2 /data` on a line to mount your
+data volume. The option is off by default. A custom boot archive can also
+include a root-level `startup.sh`. The shell runs it once using `source`.
+Edit the host copy and rebuild for persistent changes.
+
 Create a USTAR archive with root-level files and printable ASCII names up to 99 characters.
 
 ```sh

@@ -45,6 +45,7 @@ setting = $(patsubst $(1)=%,%,$(filter $(1)=%,$(resolved_config)))
 KERNEL_CONFIG := $(BUILD)/kernel_config.inc
 KERNEL_OPTIONS := $(foreach key,DHCP_BOOT VIRTIO_NET E1000 ATA VIRTIO_BLK SERIAL_ONLY FRAMEBUFFER_CONSOLE,CONFIG_$(key)=$(if $(filter y,$(call setting,$(key))),1,0))
 IMAGE_CONFIG := $(BUILD)/image_config
+ISO_STARTUP := $(if $(filter y,$(call setting,BUNDLE_STARTUP_SH)),boot/startup.sh)
 ISO_APPS := $(if $(filter y,$(call setting,APP_HELLO)),hello) \
             $(if $(filter y,$(call setting,APP_HEXDUMP)),hexdump) \
             $(if $(filter y,$(call setting,APP_MANDELBROT)),mandelbrot) $(if $(filter y,$(call setting,APP_EDIT)),edit)
@@ -99,12 +100,26 @@ $(KERNEL_CONFIG): | $(BUILD)
 	@{ $(foreach option,$(KERNEL_OPTIONS),printf '%%define %s\n' '$(subst =, ,$(option))';) } > "$@.tmp"
 	@mv "$@.tmp" "$@"
 
-ifneq ($(strip $(file <$(IMAGE_CONFIG))),$(strip $(ISO_APPS)))
+# Make follows symlinks for timestamps. Track the bytes to be archived even
+# when a replacement target is older than the ISO. Never read a FIFO here.
+ifneq ($(ISO_STARTUP),)
+STARTUP_HASH := $(firstword $(shell test -f "$(ISO_STARTUP)" && sha256sum < "$(ISO_STARTUP)"))
+ifeq ($(STARTUP_HASH),)
+.PHONY: invalid-startup-script
+$(BUILD)/baremetal-os.iso: invalid-startup-script
+invalid-startup-script:
+	@echo "The ISO startup script must be a readable regular file at boot/startup.sh." >&2; exit 1
+else
+$(BUILD)/baremetal-os.iso: $(ISO_STARTUP)
+endif
+endif
+IMAGE_CONTENTS := $(strip $(ISO_APPS) $(ISO_STARTUP) $(STARTUP_HASH))
+ifneq ($(strip $(file <$(IMAGE_CONFIG))),$(IMAGE_CONTENTS))
 $(IMAGE_CONFIG): force-config
 endif
 
 $(IMAGE_CONFIG): | $(BUILD)
-	@printf '%s\n' '$(strip $(ISO_APPS))' > "$@.tmp"
+	@printf '%s\n' '$(IMAGE_CONTENTS)' > "$@.tmp"
 	@mv "$@.tmp" "$@"
 
 $(BUILD)/%.o: src/%.asm src/os_constants.inc | $(BUILD)
@@ -524,6 +539,7 @@ os-run: $(KERNEL)
 os-iso: $(BUILD)/baremetal-os.iso
 
 $(BUILD)/baremetal-os.iso: $(addprefix $(BUILD)/,$(ISO_APPS))
+$(BUILD)/framebuffer-test.iso: private ISO_STARTUP :=
 $(BUILD)/framebuffer-test.iso: private ISO_APPS := mandelbrot
 $(BUILD)/framebuffer-test.iso: $(BUILD)/mandelbrot
 $(BUILD)/baremetal-os.iso $(BUILD)/framebuffer-test.iso: $(KERNEL) boot/grub.cfg $(IMAGE_CONFIG)
@@ -532,8 +548,8 @@ $(BUILD)/baremetal-os.iso $(BUILD)/framebuffer-test.iso: $(KERNEL) boot/grub.cfg
 	trap 'rm -rf "$$stage"; rm -f "$@.tmp"' EXIT; \
 	mkdir -p "$$stage/boot/grub"; \
 	cp "$(KERNEL)" "$$stage/boot/"; \
-	if test -n '$(strip $(ISO_APPS))'; then \
-		tar --format=ustar -cf "$$stage/boot/ramfs.tar" -C "$(BUILD)" $(ISO_APPS); \
+	if test -n '$(strip $(ISO_APPS) $(ISO_STARTUP))'; then \
+		tar --format=ustar --dereference -cf "$$stage/boot/ramfs.tar" -C "$(BUILD)" $(ISO_APPS) $(if $(ISO_STARTUP),-C "$(abspath boot)" startup.sh); \
 		sed '/^[[:space:]]*multiboot /a\    module /boot/ramfs.tar' boot/grub.cfg > "$$stage/boot/grub/grub.cfg"; \
 	else \
 		cp boot/grub.cfg "$$stage/boot/grub/"; \
