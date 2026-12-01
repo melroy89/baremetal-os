@@ -72,7 +72,6 @@ The console starts at `/`. Run `help` for commands or `ls` to see available volu
 | `ls [PATH]`                | List a directory or show mounts at `/`.                  |
 | `cd PATH`, `pwd`           | Change or show the current directory.                    |
 | `cat PATH`                 | Print a file.                                            |
-| `/ram/edit PATH`           | Edit a text file when the optional app is installed.     |
 | `grep PATTERN [FILE]`      | Print lines containing literal text from a file or pipe. |
 | `echo [TEXT] > PATH`       | Write text to a file. Use `>>` to append.                |
 | `touch PATH`               | Create an empty file.                                    |
