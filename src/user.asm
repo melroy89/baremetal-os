@@ -24,9 +24,15 @@ default rel
 %define RESULT_POWER    4
 %define USER_ARG_MAX    64
 
+; Both stages must keep their executable bytes until the pipeline is prepared.
+struc launch_stage
+    .argv:       resq USER_ARG_MAX + 1
+    .disk_image: resb PAGE_SIZE
+endstruc
+
 extern pml4_table, bsp_tss
 extern page_alloc, page_free
-extern shell_word, vfs_program_lookup, ramfs_not_found
+extern shell_word, vfs_program_image, ramfs_not_found
 extern shell_program_lookup
 extern user_file_open_at, user_file_read, user_file_close
 extern console_write_interruptible, console_write_cstr, console_putc, write_u64
@@ -42,6 +48,7 @@ section .text
 global launch_program_path, user_syscall, user_fault, user_timer_irq
 global user_cpu_prepare, user_address_space_init
 global user_stack_args, split_pipeline, launch_pipeline
+global program_size_error
 
 ; rdi = trimmed command. Return right stage or zero, CF on invalid pipeline.
 ; Leave lines without a pipe untouched for standalone path lookup.
@@ -124,7 +131,7 @@ split_pipeline:
     stc
     ret
 
-; rdi = input, rsi = argv storage, edx = allow standalone background syntax.
+; rdi = input, rsi = launch_stage, edx = allow standalone background syntax.
 ; Return image/size in rax/rdx, argc in ecx, background in r8d.
 ; A failed resolution returns zero in rax and an optional diagnostic in rdx.
 resolve_program:
@@ -137,9 +144,13 @@ resolve_program:
     mov     r13, rsi
     mov     r15d, edx
     xor     r14d, r14d
+    call    console_cancel_begin
+    mov     rdx, rax
+    test    rax, rax
+    jnz     .file_error
     cmp     byte [r12], '"'
     je      .parse
-    ; A registered command owns its name even if a RAM file has that name.
+    ; A registered command owns its name even if a file has that name.
     mov     rbx, r12
 .command_name:
     mov     r14b, [rbx]
@@ -157,12 +168,13 @@ resolve_program:
     test    rax, rax
     jnz     .parse
     mov     rdi, r12
-    call    vfs_program_lookup
+    xor     esi, esi
+    call    user_file_open_at
     test    rax, rax
-    jz      .parse
-    mov     [r13], r12
+    js      .parse
+    mov     [r13 + launch_stage.argv], r12
     mov     ebx, 1
-    jmp     .ready
+    jmp     .file_image
 .parse:
     xor     ebx, ebx
     mov     rdi, r12
@@ -180,17 +192,17 @@ resolve_program:
     je      .bad_args
     call    shell_word
     jc      .bad_args
-    mov     [r13 + rbx * 8], rdi
+    mov     [r13 + launch_stage.argv + rbx * 8], rdi
     inc     ebx
     mov     rdi, rsi
     cmp     byte [rdi], 0
     jne     .next_arg
 .path:
-    mov     rdi, [r13]
+    mov     rdi, [r13 + launch_stage.argv]
     call    shell_program_lookup
     test    rax, rax
     jnz     .ready
-    mov     rdi, [r13]
+    mov     rdi, [r13 + launch_stage.argv]
     cmp     byte [rdi], '/'
     je      .lookup
     cmp     word [rdi], './'
@@ -200,17 +212,24 @@ resolve_program:
     cmp     byte [rdi + 2], '/'
     jne     .bad_args
 .lookup:
-    call    vfs_program_lookup
+    xor     esi, esi
+    call    user_file_open_at
+    test    rax, rax
+    js      .file_error
+.file_image:
+    lea     rdi, [r13 + launch_stage.disk_image]
+    call    vfs_program_image
     test    rax, rax
     jz      .done
 .ready:
-    mov     qword [r13 + rbx * 8], 0
+    mov     qword [r13 + launch_stage.argv + rbx * 8], 0
     mov     ecx, ebx
     mov     r8d, r14d
     jmp     .done
 .bad_args:
-    xor     eax, eax
     lea     rdx, [rel args_text]
+.file_error:
+    xor     eax, eax
 .done:
     pop     r15
     pop     r14
@@ -221,7 +240,7 @@ resolve_program:
 
 launch_program_path:
     sub     rsp, 8
-    lea     rsi, [rel program_argv]
+    lea     rsi, [rel main_stage]
     mov     edx, 1
     call    resolve_program
     test    rax, rax
@@ -245,7 +264,7 @@ launch_program_path:
     jmp     .done
 .scheduled:
     mov     edx, ecx
-    lea     r9, [rel program_argv]
+    lea     r9, [rel main_stage + launch_stage.argv]
     mov     rcx, [r9]
     call    jobs_launch
     jmp     .done
@@ -260,7 +279,7 @@ launch_pipeline:
     push    rbx
     sub     rsp, 64
     mov     rbx, rsi
-    lea     rsi, [rel program_argv]
+    lea     rsi, [rel main_stage]
     xor     edx, edx
     call    resolve_program
     test    rax, rax
@@ -268,10 +287,10 @@ launch_pipeline:
     mov     [rsp], rax
     mov     [rsp + 8], rdx
     mov     [rsp + 16], rcx
-    lea     rax, [rel program_argv]
+    lea     rax, [rel main_stage + launch_stage.argv]
     mov     [rsp + 24], rax
     mov     rdi, rbx
-    lea     rsi, [rel pipe_argv]
+    lea     rsi, [rel pipe_stage]
     xor     edx, edx
     call    resolve_program
     test    rax, rax
@@ -279,7 +298,7 @@ launch_pipeline:
     mov     [rsp + 32], rax
     mov     [rsp + 40], rdx
     mov     [rsp + 48], rcx
-    lea     rax, [rel pipe_argv]
+    lea     rax, [rel pipe_stage + launch_stage.argv]
     mov     [rsp + 56], rax
     mov     rdi, rsp
     lea     rsi, [rsp + 32]
@@ -347,7 +366,7 @@ user_run:
     mov     edi, 1
     call    ip_user_timer
     mov     rdi, r15
-    lea     rsi, [rel program_argv]
+    lea     rsi, [rel main_stage + launch_stage.argv]
     mov     edx, [rel program_argc]
     call    user_stack_args
     mov     rcx, rax
@@ -398,7 +417,7 @@ user_run:
     cmovne  rdi, rax                    ; A frame already ended at a fresh row.
     jmp     .print
 .bad_size:
-    lea     rdi, [rel size_text]
+    lea     rdi, [rel program_size_error]
     jmp     .print
 .no_nx:
     lea     rdi, [rel nx_text]
@@ -928,7 +947,7 @@ section .rodata
 exit_text:   db "Program exited with status ", 0
 fault_text:  db "Program fault (CPU exception vector) ", 0
 stack_text:  db "Program fault: invalid stack pointer.", 10, 0
-size_text:   db "Program must be between 1 and 4096 bytes.", 10, 0
+program_size_error: db "Program must be between 1 and 4096 bytes.", 10, 0
 nx_text:     db "Running programs requires CPU support for NX.", 10, 0
 memory_text: db "Not enough memory to run program.", 10, 0
 args_text:   db "Invalid program path or arguments (maximum 64 words).", 10, 0
@@ -943,8 +962,8 @@ saved_kernel_rsp: resq 1
 program_image_size: resd 1
 program_frame_shape: resd 1
 program_frame_deadline: resq 1
-program_argv:     resq USER_ARG_MAX + 1
-pipe_argv:        resq USER_ARG_MAX + 1
+main_stage:       resb launch_stage_size
+pipe_stage:       resb launch_stage_size
 program_argc:     resd 1
 user_path:        resb LINE_BUF_SIZE
 user_read_buffer: resb USER_READ_MAX

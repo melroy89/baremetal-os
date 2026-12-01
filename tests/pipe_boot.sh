@@ -17,8 +17,11 @@ printf 'literal ampersand\n' > "$files/a&b"
 printf '%0600d\tword\r\nnon\000ascii\377 final' 0 > "$files/sample"
 truncate -s 4096 "$files/dump"
 touch "$files/empty"
+printf 'mount one\n\nmount mount\nmounting\nax b\na. b\n-dash' > "$files/setup.sh"
+printf '%0511dXY%0509dYZ\nXY\n' 0 0 > "$files/boundary"
+printf 'first\n%01025d' 0 > "$files/long"
 tar --format=ustar -cf "$files/apps.tar" -C "$files" \
-    hello hexdump pipe-fixture 'pipe|name' 'a|b' 'a&b' sample dump empty
+    hello hexdump pipe-fixture 'pipe|name' 'a|b' 'a&b' sample dump empty setup.sh boundary long
 cp "$build/hello" "$files/wc"
 tar --format=ustar -cf "$files/shadow.tar" -C "$files" wc
 printf 'invalid archive' > "$files/invalid.tar"
@@ -52,6 +55,8 @@ check_bundled() {
     check_result 'echo "one two" > /ram/data' $'echo "one two" > /ram/data\r?\n'
     check_result '/ram/wc' 'File not found'
     check_count 'wc /ram/data' '1 2 8 /ram/data'
+    check_result help 'grep +Print lines containing literal text'
+    check_count 'grep two /ram/data' 'one two'
     printf 'w\t /ram/data\r' >&"$serial_write"
     expect_serial $'\r?\n1 2 8 /ram/data\r?\n'
     expect_serial 'Program exited with status 0'
@@ -74,6 +79,41 @@ check_archive_wc() {
     check_result './wc' 'Hello, world!'
 }
 
+# Compare the entire guest output, including blank lines and the final LF.
+check_grep() {
+    local cmd=$1 expected=$2 status=$3 output start
+    command "$cmd"
+    expect_serial $'\r?\n' # Consume the echoed command.
+    start=${#transcript}
+    expect_serial 'baremetal> '
+    output=${transcript:start}
+    output=${output//$'\r'/}
+    [[ $output == "$expected""Program exited with status $status"$'\nbaremetal> ' ]]
+}
+
+check_grep_streams() {
+    local pattern expected
+    for pattern in 'mount' 'a. b' '-dash' ''; do
+        expected=$(grep -Fn -- "$pattern" "$files/setup.sh")
+        check_grep "grep -Fn -- \"$pattern\" /ram/setup.sh" "$expected"$'\n' 0
+    done
+    for pattern in XY YZ; do
+        expected=$(grep -F "$pattern" "$files/boundary")
+        check_grep "grep $pattern /ram/boundary" "$expected"$'\n' 0
+    done
+    check_grep 'grep XY /ram/empty' '' 1
+    check_grep 'grep absent /ram/setup.sh' '' 1
+    check_grep 'grep -n mount /ram/setup.sh' "$(grep -Fn mount "$files/setup.sh")"$'\n' 0
+    check_count 'grep "mount" /ram/setup.sh | wc -l' '3'
+    check_count '/ram/hello | grep Hello -' 'Hello, world!'
+    check_grep 'grep X /ram/long' $'grep: 1024-byte limit exceeded on line 2\n' 2
+    check_result 'grep -n XY /ram/boundary | grep X' 'grep: 1024-byte limit exceeded on line 1'
+    check_grep 'grep mount' $'grep: input error\n' 2
+    check_grep 'grep x ""' $'grep: input error\n' 2
+    check_grep 'grep x /ram/missing' $'grep: input error\n' 2
+    check_result 'grep -x bad' 'Program exited with status 2'
+}
+
 check_streams() {
     local before flags expected pair bad wait_field observed_value
     local -a fields
@@ -81,6 +121,7 @@ check_streams() {
     free_pages
     before=${BASH_REMATCH[1]}
     expect_serial 'baremetal> '
+    check_grep_streams
     check_count '/ram/hello | wc' '1 2 14'
     check_count '"/ram/pipe|name"|wc -c -' '14 -'
     check_count '/ram/hexdump -n 4096 /ram/dump | wc -l' '256'

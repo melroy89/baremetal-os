@@ -42,7 +42,7 @@ extern console_write_cstr, console_putc, str_eq
 section .text
 global copy_operand, shell_word
 global command_ls, command_cat, command_rm, command_touch, command_cd, command_pwd
-global command_mkdir, vfs_program_lookup
+global command_mkdir
 global vfs_shutdown, vfs_dir_busy, path_not_directory
 global vfs_write, command_mount, command_umount
 global disk_check_volume, disk_repair_volume
@@ -104,32 +104,6 @@ command_cat:
     je      cat_missing
     lea     rsi, [rel cat_handlers]
     jmp     file_command
-
-; Return the RAM program data and length, or zero and an error message.
-; A missing RAM file returns zero in both registers.
-vfs_program_lookup:
-    sub     rsp, 8
-    mov     esi, 1
-    call    resolve_path
-    test    rax, rax
-    jnz     .error
-    call    work_location
-    cmp     rax, RAM_MOUNT
-    jne     .disk
-    lea     rdi, [rel component]
-    call    ramfs_lookup
-    test    rax, rax
-    jnz     .done
-    xor     edx, edx
-    jmp     .done
-.disk:
-    lea     rax, [rel program_volume]
-.error:
-    mov     rdx, rax
-    xor     eax, eax
-.done:
-    add     rsp, 8
-    ret
 
 command_rm:
     cmp     byte [rdi], 0
@@ -1149,7 +1123,6 @@ ext_mounted_rw: db "Ext2 mounted read-write.", 10, 0
 ext_unmounted: db "Ext2 unmounted.", 10, 0
 ext_readonly_text: db "Ext2 is read-only.", 10, 0
 ext_check: db "disk check requires a FAT32 volume.", 10, 0
-program_volume:  db "Programs must be loaded from /ram.", 10, 0
 
 align 8
 cat_handlers: dq ramfs_cat, fat_cat, ext_cat

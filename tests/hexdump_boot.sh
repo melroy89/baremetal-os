@@ -131,6 +131,35 @@ check_fat_ranges() {
     check_command 'cp /fat/tail.bin /ram/tail.bin' 'FAT32 check failed: FAT copies disagree\.'
 }
 
+check_disk_programs() {
+    local first_byte memory job
+    first_byte=$(row 0 '00' '.')
+    expect_serial 'baremetal> '
+    check_command 'mount -o ro disk0p1 /fat' 'FAT32 mounted read-only'
+    check_command 'mount -o ro disk0p2 /ext' 'Ext2 mounted read-only'
+    printf 'mem\r' >&"$serial_write"
+    expect_serial '4 KiB pages: [0-9]+ managed, [0-9]+ used, [0-9]+ free'
+    memory=${BASH_REMATCH[0]}
+    expect_serial 'baremetal> '
+
+    check_app '/fat/hexdump -n 1 /fat/range.bin' 0 "$first_byte"
+    check_command 'cd /ext' 'cd /ext'
+    check_app '"./hex dump" -n 1 ../fat/range.bin' 0 "$first_byte"
+    check_app '/fat/hexdump -n 17 /fat/range.bin | ./count -l' 0 '2'
+    check_command '/fat/empty' 'Program must be between 1 and 4096 bytes'
+    check_command '"/ext/sparse file.img"' 'Program must be between 1 and 4096 bytes'
+    check_command '/fat/cycle.bin' 'Could not read the program'
+    check_command 'cd /' 'cd /'
+
+    printf '/ext/count -c /fat/range.bin &\r' >&"$serial_write"
+    expect_serial 'Started job ([0-9]+) /ext/count'
+    job=${BASH_REMATCH[1]}
+    expect_serial 'baremetal> '
+    check_command 'umount /ext' 'Ext2 unmounted'
+    check_app "fg $job" 0 '2048 /fat/range.bin'
+    check_command 'mem' "$memory"
+}
+
 check_fat_one_page() {
     expect_serial 'baremetal> '
     check_command 'mount -o ro disk0p1 /fat' 'FAT32 mounted read-only\.'
@@ -288,10 +317,15 @@ mcopy -i "$files/fat.img" "$files/range.bin" ::TAIL.BIN
 mcopy -i "$files/fat.img" "$files/range.bin" ::CYCLE.BIN
 truncate -s 19M "$files/deep.bin"
 mcopy -i "$files/fat.img" "$files/deep.bin" ::DEEP.BIN
+mcopy -i "$files/fat.img" "$files/hexdump" "$files/empty" ::
 truncate -s 16M "$files/ext.img"
 mke2fs -q -F -t ext2 -b 4096 -O none,filetype,sparse_super,large_file "$files/ext.img"
 printf 'Z' | dd of="$files/sparse" bs=1 seek=4294967312 status=none
 debugfs -w -R "write $files/sparse \"/sparse file.img\"" "$files/ext.img" >/dev/null 2>&1
+cp "$build/wc" "$files/count"
+truncate -s 4096 "$files/count"
+debugfs -w -R "write $files/count /count" "$files/ext.img" >/dev/null 2>&1
+debugfs -w -R "write $files/hexdump \"/hex dump\"" "$files/ext.img" >/dev/null 2>&1
 
 truncate -s 84M "$files/disk.img"
 sgdisk -n 1:2048:+64M -n 2:0:+16M "$files/disk.img" >/dev/null
@@ -306,6 +340,8 @@ damage_fat_suffix "$files/fat.img"
 dd if="$files/fat.img" of="$files/disk.img" bs=1M seek=1 conv=sparse,notrunc status=none
 disk_hash=$(sha256sum "$files/disk.img")
 
+run_guest 'Native programs on FAT32 and ext2 without initramfs' 2 64M check_disk_programs \
+    -kernel "$build/baremetal-os.elf" -drive "file=$files/disk.img,if=ide,format=raw"
 run_guest 'User-mode hexdump' 1 64M check_hexdump -machine pc -kernel "$build/baremetal-os.elf" \
     -initrd "$files/programs.tar" -drive "file=$files/disk.img,if=ide,format=raw"
 run_guest 'FAT32 range with one allocatable page' 1 64M check_fat_one_page -machine pc \

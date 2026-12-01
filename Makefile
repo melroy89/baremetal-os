@@ -53,7 +53,7 @@ OBJECTS := $(addprefix $(BUILD)/,acpi.o block.o boot.o cpu.o crc32.o disk.o driv
            $(if $(filter y,$(call setting,VIRTIO_BLK)),virtio_blk.o) \
            $(if $(filter y,$(call setting,VIRTIO_NET)),virtio_net.o) \
            $(if $(filter y,$(call setting,VIRTIO_BLK) $(call setting,VIRTIO_NET)),virtio_pci.o))
-BUILD_ID_INPUTS := Makefile $(sort $(wildcard apps/wc.asm src/*.asm src/*.inc src/*.ld))
+BUILD_ID_INPUTS := Makefile $(sort $(wildcard apps/grep.asm apps/wc.asm src/*.asm src/*.inc src/*.ld))
 SMP_FIXTURES := $(addprefix $(BUILD)/smp-fixture-,missing_map.elf one_page.elf delayed_ap.elf lost_ping.elf crc32_work.elf)
 FAT_FIXTURES := $(addprefix $(BUILD)/fat32-,interrupt.elf mkdir-linked.elf fault.elf overlap.elf)
 EXT2_FAULTS := $(addprefix $(BUILD)/ext2-fixture-,ALLOC.elf PUBLISH.elf READ.elf FINAL.elf BEFORE.elf AFTER.elf CUT4.elf CUT5.elf CUT6.elf)
@@ -61,7 +61,7 @@ RAM     ?= 64M
 SMP     ?= 1
 INITRAMFS ?=
 
-.PHONY: all os os-check os-run os-iso menuconfig size-report force-config hello hexdump mandelbrot wc clean test-mandelbrot test-scheduler test-jobs test-reboot test-framebuffer \
+.PHONY: all os os-check os-run os-iso menuconfig size-report force-config hello hexdump mandelbrot wc grep clean test-mandelbrot test-scheduler test-jobs test-reboot test-framebuffer \
 	test-job-yield-timing test-pipe test-virtio-blk test-virtio-blk-irq \
 	test test-boot test-pages test-smp test-ramfs test-ata test-gpt test-fat32 test-storage \
 	test-network test-network-e1000 test-network-virtio test-network-dhcp-e1000 \
@@ -110,7 +110,7 @@ $(IMAGE_CONFIG): | $(BUILD)
 $(BUILD)/%.o: src/%.asm src/os_constants.inc | $(BUILD)
 	$(NASM) -f elf64 -Isrc/ -I$(BUILD)/ $< -o $@
 
-$(BUILD)/kernel.o: $(BUILD)/build_id.inc $(BUILD)/wc src/completion.inc src/completion_operand.inc src/source.inc src/user_abi.inc
+$(BUILD)/kernel.o: $(BUILD)/build_id.inc $(BUILD)/wc $(BUILD)/grep src/completion.inc src/completion_operand.inc src/source.inc src/user_abi.inc
 $(BUILD)/block.o $(BUILD)/boot.o $(BUILD)/drivers.o $(BUILD)/kernel.o $(BUILD)/net.o: $(KERNEL_CONFIG)
 $(BUILD)/boot.o $(BUILD)/user.o: src/user_abi.inc
 $(BUILD)/boot.o $(BUILD)/user.o $(BUILD)/jobs.o: src/scheduler.inc
@@ -291,6 +291,11 @@ $(BUILD)/hexdump: apps/hexdump.asm src/user_abi.inc | $(BUILD)
 
 $(BUILD)/hexdump.tar: $(BUILD)/hexdump
 	tar --format=ustar -cf $@ -C $(BUILD) hexdump
+
+grep: $(BUILD)/grep
+
+$(BUILD)/grep: apps/grep.asm src/user_abi.inc | $(BUILD)
+	$(NASM) -f bin -Isrc/ $< -o $@
 
 wc: $(BUILD)/wc
 

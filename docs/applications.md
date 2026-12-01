@@ -1,6 +1,6 @@
 # Optional applications
 
-You can preload applications at boot or download them into `/ram` from a TFTP server.
+Run native apps by path from `/ram` or a mounted ext2 or FAT32 volume. Apps use flat x86-64 binaries from 1 to 4,096 bytes.
 
 | Binary       | Description                                |
 | ------------ | ------------------------------------------ |
@@ -25,6 +25,8 @@ make os-run INITRAMFS=build/hello.tar
 ```
 
 At the Bare Metal OS prompt, run `/ram/hello` or use `./hello` from `/ram`. It prints `Hello, world!`. This option works without networking.
+
+Hint: To keep `hello` across reboots, mount a writable volume at `/apps` and run `cp /ram/hello /apps/hello`.
 
 ### Download over TFTP
 

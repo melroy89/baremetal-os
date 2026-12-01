@@ -526,6 +526,7 @@ help_text:
     help_row "mkdir PATH", "Create a FAT32 or ext2 directory"
     help_row "rm PATH",  "Remove a file or an empty directory"
     help_row "wc",       "Count lines, words and bytes in a file or pipe"
+    help_row "grep",     "Print lines containing literal text"
     help_row "uptime",   "Show time since boot"
     help_row "log",      "Show boot milestones"
     help_row "history",  "Show recent console commands"
@@ -579,6 +580,7 @@ crc32_name:        db "crc32", 0
 crc32range_name:   db "crc32range", 0
 echo_name:         db "echo", 0
 wc_name:           db "wc", 0
+grep_name:         db "grep", 0
 rm_name:           db "rm", 0
 cp_name:           db "cp", 0
 mv_name:           db "mv", 0
@@ -604,9 +606,13 @@ exit_name:         db "exit", 0
 wc_image:
     incbin "wc"
 wc_image_end:
+grep_image:
+    incbin "grep"
+grep_image_end:
 
 align 8
 wc_program: dq wc_image, wc_image_end - wc_image
+grep_program: dq grep_image, grep_image_end - grep_image
 
 commands:
     ; Name, handler or program descriptor, flags. Only handlers independent
@@ -633,6 +639,7 @@ commands:
     dq crc32range_name, command_crc32range, 1
     dq echo_name, command_echo, 1
     dq wc_name, wc_program, COMMAND_PROGRAM
+    dq grep_name, grep_program, COMMAND_PROGRAM
     dq cp_name, command_cp, 1
     dq mv_name, command_mv, 1
     dq ln_name, command_ln, 1

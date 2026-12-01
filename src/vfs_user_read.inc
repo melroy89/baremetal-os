@@ -4,6 +4,8 @@ section .text
 global user_file_open_at, user_file_read, user_file_close
 global user_file_absolute_path, user_file_cwd, user_file_check_cwd
 global user_file_open_with_cursor, user_file_detach, user_fat_read
+global vfs_program_image
+extern program_size_error
 
 ; rdi = LINE_BUF_SIZE bytes of job storage.
 user_file_cwd:
@@ -80,6 +82,7 @@ user_file_absolute_path:
 
 ; rdi = kernel path string, rsi = offset. Return a handle or a negative error.
 ; On success, rdx = volume, rcx = file identity within that volume.
+; On -1, rdx = diagnostic or zero for a missing RAM file.
 user_file_open_at:
     lea     rdx, [rel legacy_fat_handle]
 ; rdx = empty user_fat_handle, used only if the file is on FAT32.
@@ -153,9 +156,12 @@ user_file_open_with_cursor:
     mov     rax, USER_OFFSET_ERROR
     jmp     .done
 .close_error:
+    mov     r12, rax
     mov     rdi, r13
     call    fat_range_close
+    mov     rax, r12
 .error:
+    mov     rdx, rax
     mov     rax, -1
 .done:
     add     rsp, 8
@@ -165,10 +171,53 @@ user_file_open_with_cursor:
     pop     rbp
     ret
 .busy:
+    lea     rdx, [rel reader_busy]
     mov     rax, -1
     ret
 
-; rdi = kernel output buffer, esi = count (at most USER_READ_MAX).
+; Consume the open file at offset zero. rdi = this stage's PAGE_SIZE buffer.
+; Return image/length in rax/rdx, or zero/diagnostic. RAM images are in place.
+vfs_program_image:
+    push    rbx
+    push    r12
+    sub     rsp, 8
+    mov     rbx, rdi
+    mov     r12, [rel user_read_size]
+    lea     rax, [r12 - 1]
+    cmp     rax, PAGE_SIZE - 1
+    ja      .bad_size
+    cmp     qword [rel user_read_volume], RAM_MOUNT
+    je      .ram
+    mov     esi, r12d
+    call    user_file_read
+    cmp     rax, r12
+    je      .close
+    lea     r12, [rel program_read_error]
+    jmp     .error
+.ram:
+    mov     rbx, [rel user_read_ram]
+    jmp     .close
+.bad_size:
+    lea     r12, [rel program_size_error]
+.error:
+    xor     ebx, ebx
+.close:
+    call    user_file_close
+    ; Ctrl+C may have arrived while the last disk request was in flight.
+    call    console_cancel_check
+    test    rax, rax
+    jz      .return
+    mov     r12, rax
+    xor     ebx, ebx
+.return:
+    mov     rax, rbx
+    mov     rdx, r12
+    add     rsp, 8
+    pop     r12
+    pop     rbx
+    ret
+
+; rdi = kernel output buffer, esi = count. User syscalls cap this at USER_READ_MAX.
 ; Return bytes read or a negative error. An I/O error discards the cursor.
 user_file_read:
     mov     rax, [rel user_read_volume]
@@ -315,6 +364,10 @@ user_file_close:
     jmp     fat_range_close
 .done:
     ret
+
+section .rodata
+reader_busy:        db "File reader is busy.", 10, 0
+program_read_error: db "Could not read the program.", 10, 0
 
 section .bss
 alignb 8

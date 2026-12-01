@@ -62,6 +62,7 @@ The console starts at `/`. Use `ls` there to see mounted volumes, or `cd /ram` t
 | `cat PATH`                      | Print a file.                                               |
 | `source PATH`                   | Run commands from a file in the current shell.             |
 | `wc [-lwc] [FILE]`              | Count lines, words, and bytes from a file or pipe.          |
+| `grep [-Fn] [--] PATTERN [FILE]` | Print lines containing literal text from a file or pipe.    |
 | `echo [TEXT]`                   | Print text and a newline.                                   |
 | `echo [TEXT] > PATH`            | Write text and a newline to a file.                         |
 | `cp SOURCE DEST`                | Copy a file between or within mounted volumes.              |
@@ -88,12 +89,15 @@ Double quotes let you include a literal `>` in the text. Files in `/ram` disappe
 
 For `cp` and `mv`, put paths containing spaces in double quotes. Inside quotes, use `\"` for a literal double quote and `\\` for a literal backslash.
 
+`grep -n "mount" /ram/setup.sh` prints matching lines with their line numbers. Matching is case-sensitive and literal by default (`-F`). Use `--` before a pattern beginning with a dash. An empty pattern matches every line. An omitted file or `-` reads from a connected pipe. Lines may contain up to 1,024 bytes before the newline. The exit status is 0 for a match, 1 for no match, or 2 for an error.
+
 ### Foreground pipelines
 
 Use `|` to send the output of one app to another as input.
 
 ```sh
 /ram/hexdump /ram/sample.bin | wc -l
+grep "mount" /ram/setup.sh | wc -l
 ```
 
 ### Run commands from a file

@@ -60,27 +60,28 @@ For UEFI, install `ovmf` (`ovmf-generic` on Ubuntu 26.04). Replace `-m 64M` with
 
 The console starts at `/`. Run `help` for commands or `ls` to see available volumes.
 
-| Command                    | Action                                                |
-| -------------------------- | ----------------------------------------------------- |
-| `help`                     | List console commands.                                |
-| `info`, `cpu`, `mem`       | Inspect the guest, CPU, and memory.                   |
-| `lspci`                    | List PCI devices.                                     |
-| `disk list`                | List disks, GPT partitions, and detected filesystems. |
-| `net info`                 | Show the Ethernet adapter and IPv4 configuration.     |
-| `tftp get`, `tftp put`     | Transfer files to or from `/ram` and mounted disks.   |
-| `ls [PATH]`                | List a directory or show mounts at `/`.               |
-| `cd PATH`, `pwd`           | Change or show the current directory.                 |
-| `cat PATH`                 | Print a file.                                         |
-| `echo [TEXT] > PATH`       | Write text to a file.                                 |
-| `touch PATH`               | Create an empty file.                                 |
-| `cp SOURCE DEST`           | Copy a file.                                          |
-| `mkdir PATH`               | Create a directory on writable FAT32 or ext2.         |
-| `mv SOURCE DEST`           | Rename or move an entry within one volume.            |
-| `rm PATH`                  | Remove a file or an empty directory.                  |
-| `mount [diskNpM /NAME]`    | List mounts or autodetect and mount FAT32 or ext2.    |
-| `umount /NAME`             | Unmount a named volume.                               |
-| `uptime`, `log`, `version` | Check runtime, boot milestones, and build details.    |
-| `reboot`, `halt`           | Restart or power off the guest.                       |
+| Command                    | Action                                                   |
+| -------------------------- | -------------------------------------------------------- |
+| `help`                     | List console commands.                                   |
+| `info`, `cpu`, `mem`       | Inspect the guest, CPU, and memory.                      |
+| `lspci`                    | List PCI devices.                                        |
+| `disk list`                | List disks, GPT partitions, and detected filesystems.    |
+| `net info`                 | Show the Ethernet adapter and IPv4 configuration.        |
+| `tftp get`, `tftp put`     | Transfer files to or from `/ram` and mounted disks.      |
+| `ls [PATH]`                | List a directory or show mounts at `/`.                  |
+| `cd PATH`, `pwd`           | Change or show the current directory.                    |
+| `cat PATH`                 | Print a file.                                            |
+| `grep PATTERN [FILE]`      | Print lines containing literal text from a file or pipe. |
+| `echo [TEXT] > PATH`       | Write text to a file.                                    |
+| `touch PATH`               | Create an empty file.                                    |
+| `cp SOURCE DEST`           | Copy a file.                                             |
+| `mkdir PATH`               | Create a directory on writable FAT32 or ext2.            |
+| `mv SOURCE DEST`           | Rename or move an entry within one volume.               |
+| `rm PATH`                  | Remove a file or an empty directory.                     |
+| `mount [diskNpM /NAME]`    | List mounts or autodetect and mount FAT32 or ext2.       |
+| `umount /NAME`             | Unmount a named volume.                                  |
+| `uptime`, `log`, `version` | Check runtime, boot milestones, and build details.       |
+| `reboot`, `halt`           | Restart or power off the guest.                          |
 
 **↑/↓** history · **Tab** complete · **Ctrl+L** clear · **Ctrl+C** cancel
 
