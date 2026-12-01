@@ -36,7 +36,9 @@ BEGIN {
     option("APP_MANDELBROT", "Boot & image", "Bundle Mandelbrot", "n",
            "Include /ram/mandelbrot in the ISO. Also applies when running make os-iso directly.")
     option("SERIAL_ONLY", "Boot & image", "Serial-only console", "n",
-           "Use COM1 for all kernel console input and output. Disables VGA text and PS/2 keyboard input. Connect a serial terminal at 115200 baud, 8N1.")
+           "Use COM1 for all kernel console input and output. Disables the display and PS/2 keyboard. Connect at 115200 baud, 8N1.")
+    option("FRAMEBUFFER_CONSOLE", "Boot & image", "UEFI framebuffer console", "y",
+           "Display the text console on supported framebuffers supplied by GRUB. COM1 remains available.")
 }
 
 /^[[:space:]]*(#|$)/ { next }
@@ -58,6 +60,8 @@ END {
         exit 1
     if (values["VIRTIO_NET"] == "n" && values["E1000"] == "n")
         unavailable["DHCP_BOOT"] = "Requires a network driver"
+    if (values["SERIAL_ONLY"] == "y")
+        unavailable["FRAMEBUFFER_CONSOLE"] = "Disabled by serial-only console"
     for (i = 1; i <= count; i++) {
         key = keys[i]
         effective = unavailable[key] ? "n" : values[key]

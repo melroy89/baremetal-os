@@ -20,6 +20,9 @@ extern serial_init
 %if !CONFIG_SERIAL_ONLY
 extern vga_clear
 %endif
+%if CONFIG_FRAMEBUFFER_CONSOLE
+extern framebuffer_init
+%endif
 extern console_putc
 extern console_clear
 extern console_write_cstr
@@ -64,6 +67,9 @@ global shell_program_lookup
 kernel_main:
     sub     rsp, 8
     call    serial_init
+%if CONFIG_FRAMEBUFFER_CONSOLE
+    call    framebuffer_init
+%endif
 %if !CONFIG_SERIAL_ONLY
     mov     edi, VGA_ATTR_GREY
     call    vga_clear

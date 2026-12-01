@@ -43,7 +43,7 @@ endif
 else
 setting = $(patsubst $(1)=%,%,$(filter $(1)=%,$(resolved_config)))
 KERNEL_CONFIG := $(BUILD)/kernel_config.inc
-KERNEL_OPTIONS := $(foreach key,DHCP_BOOT VIRTIO_NET E1000 ATA VIRTIO_BLK SERIAL_ONLY,CONFIG_$(key)=$(if $(filter y,$(call setting,$(key))),1,0))
+KERNEL_OPTIONS := $(foreach key,DHCP_BOOT VIRTIO_NET E1000 ATA VIRTIO_BLK SERIAL_ONLY FRAMEBUFFER_CONSOLE,CONFIG_$(key)=$(if $(filter y,$(call setting,$(key))),1,0))
 IMAGE_CONFIG := $(BUILD)/image_config
 ISO_APPS := $(if $(filter y,$(call setting,APP_HELLO)),hello) \
             $(if $(filter y,$(call setting,APP_HEXDUMP)),hexdump) \
@@ -61,7 +61,7 @@ RAM     ?= 64M
 SMP     ?= 1
 INITRAMFS ?=
 
-.PHONY: all os os-check os-run os-iso menuconfig size-report force-config hello hexdump mandelbrot wc clean test-mandelbrot test-scheduler test-jobs test-reboot \
+.PHONY: all os os-check os-run os-iso menuconfig size-report force-config hello hexdump mandelbrot wc clean test-mandelbrot test-scheduler test-jobs test-reboot test-framebuffer \
 	test-job-yield-timing test-pipe test-virtio-blk test-virtio-blk-irq \
 	test test-boot test-pages test-smp test-ramfs test-ata test-gpt test-fat32 test-storage \
 	test-network test-network-e1000 test-network-virtio test-network-dhcp-e1000 \
@@ -111,12 +111,16 @@ $(BUILD)/%.o: src/%.asm src/os_constants.inc | $(BUILD)
 	$(NASM) -f elf64 -Isrc/ -I$(BUILD)/ $< -o $@
 
 $(BUILD)/kernel.o: $(BUILD)/build_id.inc $(BUILD)/wc src/completion.inc src/completion_operand.inc src/source.inc src/user_abi.inc
-$(BUILD)/block.o $(BUILD)/drivers.o $(BUILD)/kernel.o $(BUILD)/net.o: $(KERNEL_CONFIG)
+$(BUILD)/block.o $(BUILD)/boot.o $(BUILD)/drivers.o $(BUILD)/kernel.o $(BUILD)/net.o: $(KERNEL_CONFIG)
 $(BUILD)/boot.o $(BUILD)/user.o: src/user_abi.inc
 $(BUILD)/boot.o $(BUILD)/user.o $(BUILD)/jobs.o: src/scheduler.inc
 $(BUILD)/jobs.o $(BUILD)/jobs-reuse.o: src/jobs_io.inc src/user_abi.inc
 $(BUILD)/user.o: src/user_workers.inc
 DRIVER_INCLUDES := src/console_frame.inc src/console_edit.inc src/console_input.inc src/history.inc src/reboot_wait.inc
+ifeq ($(call setting,FRAMEBUFFER_CONSOLE),y)
+DRIVER_INCLUDES += src/framebuffer.inc src/font8x8.inc
+$(BUILD)/boot.o $(BUILD)/scheduler-boot.o: src/framebuffer_mapping.inc
+endif
 $(BUILD)/drivers.o: $(DRIVER_INCLUDES)
 $(BUILD)/virtio_pci.o $(BUILD)/virtio_blk.o $(BUILD)/virtio_net.o: src/virtio_pci.inc
 $(BUILD)/ip.o: src/udp.inc src/dhcp.inc src/dns.inc src/tftp.inc
@@ -143,7 +147,8 @@ os-check: $(KERNEL)
 	readelf -l $(KERNEL)
 
 # Start the longer suites first when running with parallel make.
-test: os-check test-ext2 test-storage test-network test-console-and-storage test-source test-acpi-power test-boot test-pages test-smp test-ramfs test-user test-hexdump test-tftp test-mandelbrot test-scheduler test-jobs test-pipe test-virtio-blk test-reboot
+test: os-check test-ext2 test-storage test-network test-console-and-storage test-source test-acpi-power test-boot test-pages test-smp test-ramfs test-user test-hexdump test-tftp test-mandelbrot test-scheduler test-jobs test-pipe test-virtio-blk test-reboot test-framebuffer
+
 $(BUILD)/reboot-wait-test.o: tests/reboot_wait.asm src/reboot_wait.inc | $(BUILD)
 	$(NASM) -f elf64 -Isrc/ $< -o $@
 
@@ -163,9 +168,21 @@ test-reboot: $(BUILD)/reboot-wait-test $(BUILD)/no-reset.elf
 	$(BUILD)/reboot-wait-test
 	bash tests/reboot_boot.sh "$(BUILD)/no-reset.elf"
 
+$(BUILD)/framebuffer-fixture.o: tests/framebuffer_fixture.asm src/os_constants.inc src/framebuffer.inc src/font8x8.inc | $(BUILD)
+	$(NASM) -f elf64 -Isrc/ $< -o $@
 
-$(BUILD)/scheduler-boot.o: src/boot.asm src/os_constants.inc src/user_abi.inc src/scheduler.inc | $(BUILD)
-	$(NASM) -f elf64 -Isrc/ -DSCHEDULER_FIXTURE $< -o $@
+$(BUILD)/framebuffer-test: tests/framebuffer.c $(BUILD)/framebuffer-fixture.o
+	$(HOSTCC) -std=c11 -O2 -Wall -Wextra -Werror -Wl,-z,noexecstack $^ -o $@
+
+$(BUILD)/framebuffer-cursor: tests/framebuffer_cursor.c | $(BUILD)
+	$(HOSTCC) -std=c11 -O2 -Wall -Wextra -Werror $< -o $@
+
+test-framebuffer: $(BUILD)/framebuffer-test $(BUILD)/framebuffer-cursor $(BUILD)/framebuffer-test.iso
+	$(BUILD)/framebuffer-test
+	bash tests/framebuffer_boot.sh "$(BUILD)"
+
+$(BUILD)/scheduler-boot.o: src/boot.asm src/os_constants.inc src/user_abi.inc src/scheduler.inc $(KERNEL_CONFIG) | $(BUILD)
+	$(NASM) -f elf64 -Isrc/ -I$(BUILD)/ -DSCHEDULER_FIXTURE $< -o $@
 
 $(BUILD)/scheduler-smp.o: src/smp.asm src/os_constants.inc | $(BUILD)
 	$(NASM) -f elf64 -Isrc/ -DSCHEDULER_FIXTURE $< -o $@
@@ -488,7 +505,10 @@ os-run: $(KERNEL)
 
 os-iso: $(BUILD)/baremetal-os.iso
 
-$(BUILD)/baremetal-os.iso: $(KERNEL) boot/grub.cfg $(IMAGE_CONFIG) $(addprefix $(BUILD)/,$(ISO_APPS))
+$(BUILD)/baremetal-os.iso: $(addprefix $(BUILD)/,$(ISO_APPS))
+$(BUILD)/framebuffer-test.iso: private ISO_APPS := mandelbrot
+$(BUILD)/framebuffer-test.iso: $(BUILD)/mandelbrot
+$(BUILD)/baremetal-os.iso $(BUILD)/framebuffer-test.iso: $(KERNEL) boot/grub.cfg $(IMAGE_CONFIG)
 	@set -eu; \
 	stage=$$(mktemp -d "$(BUILD)/iso.XXXXXX"); \
 	trap 'rm -rf "$$stage"; rm -f "$@.tmp"' EXIT; \
@@ -500,6 +520,7 @@ $(BUILD)/baremetal-os.iso: $(KERNEL) boot/grub.cfg $(IMAGE_CONFIG) $(addprefix $
 	else \
 		cp boot/grub.cfg "$$stage/boot/grub/"; \
 	fi; \
+	sed -i 's/@FRAMEBUFFER_CONSOLE@/$(call setting,FRAMEBUFFER_CONSOLE)/g' "$$stage/boot/grub/grub.cfg"; \
 	grub-mkrescue -o "$@.tmp" "$$stage"; \
 	mv "$@.tmp" "$@"
 

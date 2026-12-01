@@ -203,6 +203,14 @@ serial_try_getc:
 ; ============================================================================
 
 %if !CONFIG_SERIAL_ONLY
+
+%macro skip_vga 1
+%if CONFIG_FRAMEBUFFER_CONSOLE
+    cmp     byte [rel display_backend], 0
+    jne     %1
+%endif
+%endmacro
+
 ; void vga_clear(uint8 attr in dil)
 vga_clear:
     push    rdi
@@ -225,9 +233,11 @@ vga_clear:
     mov     edx, eax
     shl     eax, 16
     or      eax, edx                    ; 2 cells in eax
+    skip_vga .clear_ring
     mov     rdi, VGA_MEM
     mov     ecx, (VGA_COLS * VGA_ROWS) / 2
     rep     stosd
+.clear_ring:
     lea     rdi, [rel vga_ring]
     mov     ecx, (VGA_COLS * VGA_ROWS) / 2
     rep     stosd
@@ -243,6 +253,11 @@ vga_set_color:
 
 ; Internal: update hardware VGA cursor via CRTC 0x3D4/0x3D5
 vga_update_cursor:
+%if CONFIG_FRAMEBUFFER_CONSOLE
+    cmp     byte [rel display_backend], 1
+    je      framebuffer_present
+    ja      .done
+%endif
     mov     eax, [rel vga_row]
     imul    eax, eax, VGA_COLS
     add     eax, [rel vga_col]
@@ -262,12 +277,14 @@ vga_update_cursor:
     mov     dx, VGA_CRTC_DATA
     mov     al, ch
     out     dx, al
+.done:
     ret
 
 ; Internal: set the CRTC start address in text cells.
 vga_update_start:
     mov     ecx, [rel vga_start_cell]
 vga_set_start:
+    skip_vga .done
     mov     dx, VGA_CRTC_IDX
     mov     al, 0x0D
     out     dx, al
@@ -280,6 +297,7 @@ vga_set_start:
     mov     dx, VGA_CRTC_DATA
     mov     al, ch
     out     dx, al
+.done:
     ret
 
 ; Internal: scroll VGA screen up by 1 line
@@ -287,6 +305,7 @@ vga_scroll:
     push    rdi
     push    rsi
     push    rcx
+    skip_vga .history
     mov     rdi, VGA_MEM
     mov     eax, [rel vga_start_cell]
     add     eax, VGA_COLS
@@ -306,6 +325,7 @@ vga_scroll:
     mov     [rel vga_start_cell], eax
     add     eax, (VGA_ROWS - 1) * VGA_COLS
     mov     [rel vga_write_cell], eax
+.history:
     cmp     dword [rel vga_history_count], VGA_HISTORY_ROWS
     jae     .fill
     inc     dword [rel vga_history_count]
@@ -317,8 +337,10 @@ vga_scroll:
     mov     edx, eax
     shl     eax, 16
     or      eax, edx
+    skip_vga .fill_ring
     mov     ecx, VGA_COLS / 2
     rep     stosd
+.fill_ring:
     mov     rdi, [rel vga_ram_row]
     mov     ecx, VGA_COLS / 2
     rep     stosd
@@ -348,10 +370,12 @@ vga_emit_ascii:
 
     mov     edi, [rel vga_col]
     mov     ah, [rel vga_attr]
+    skip_vga .write_ring
     mov     ecx, [rel vga_write_cell]
     add     ecx, edi
     mov     edx, VGA_MEM
     mov     [rdx + rcx*2], ax
+.write_ring:
     mov     rdx, [rel vga_ram_row]
     mov     [rdx + rdi*2], ax
 
@@ -377,9 +401,11 @@ vga_emit_ascii:
     mov     [rel vga_col], ecx
     mov     ah, [rel vga_attr]
     mov     al, ' '
+    skip_vga .erase_ring
     mov     edx, [rel vga_write_cell]
     add     edx, ecx
     mov     [VGA_MEM + rdx*2], ax
+.erase_ring:
     mov     rdx, [rel vga_ram_row]
     mov     [rdx + rcx*2], ax
     ret
@@ -427,6 +453,7 @@ vga_page:
     test    edi, edi
     jz      vga_resume
     mov     [rel vga_view_offset], edi
+    skip_vga vga_update_cursor
     sub     rsp, 8
     test    eax, eax
     jnz     .render
@@ -451,6 +478,7 @@ vga_resume:
     cmp     dword [rel vga_view_offset], 0
     je      .done
     mov     dword [rel vga_view_offset], 0
+    skip_vga vga_update_cursor
     xor     edi, edi
     mov     ecx, [rel vga_start_cell]
     sub     rsp, 8
@@ -469,6 +497,22 @@ vga_resume:
 
 ; edi = history offset in rows, ecx = start cell in video memory.
 vga_render:
+    sub     rsp, 8
+    call    viewport_first_row
+    add     rsp, 8
+    lea     rdi, [VGA_MEM + rcx*2]
+    mov     edx, VGA_ROWS
+.row:
+    mov     ecx, VGA_ROW_BYTES / 4
+    rep     movsd
+    cmp     rsi, r9
+    cmove   rsi, r8
+    dec     edx
+    jnz     .row
+    ret
+
+; edi = history offset. Return first visible row and ring bounds.
+viewport_first_row:
     add     edi, [rel vga_row]
     imul    edi, edi, VGA_ROW_BYTES
     mov     rsi, [rel vga_ram_row]
@@ -479,15 +523,6 @@ vga_render:
     jae     .start
     add     rsi, VGA_RING_BYTES
 .start:
-    lea     rdi, [VGA_MEM + rcx*2]
-    mov     edx, VGA_ROWS
-.row:
-    mov     ecx, VGA_ROW_BYTES / 4
-    rep     movsd
-    cmp     rsi, r9
-    cmove   rsi, r8
-    dec     edx
-    jnz     .row
     ret
 
 ; void vga_putc_utf8(uint8 byte in dil)
@@ -1180,4 +1215,9 @@ vga_ring:       resb VGA_RING_BYTES
 last_was_cr:    resb 1
 
 %include "history.inc"
+
+%if CONFIG_FRAMEBUFFER_CONSOLE
+extern g_mb_magic, g_mb_info, framebuffer_map_uc
+%include "framebuffer.inc"
+%endif
 %include "console_input.inc"

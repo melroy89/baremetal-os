@@ -480,11 +480,13 @@ edit_redraw:
     sub     ecx, edi
     mov     ah, [rel vga_attr]
     mov     al, ' '
+    skip_vga .erase_ring
     lea     rdi, [VGA_MEM + rdx * 2]
     mov     edx, ecx
     rep     stosw
-    mov     rdi, r8
     mov     ecx, edx
+.erase_ring:
+    mov     rdi, r8
     rep     stosw
 %endif
     test    r15d, r15d

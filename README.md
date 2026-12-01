@@ -44,8 +44,8 @@ This starts one vCPU with 64 MiB of RAM. Use `-smp 4` for four virtual CPUs.
 
 Alternatively, attach `baremetal-os.iso` as a CD/DVD image and boot from it.
 
-- **SeaBIOS** is the choice for a graphical first boot. With 64 MiB of RAM, the prompt appears on both VGA and serial.
-- **UEFI (OVMF)** requires the serial console. Select x86-64 UEFI firmware with Secure Boot disabled, allocate 128 MiB of RAM, and open the VM's serial console. OVMF can report `no suitable video mode found` on the graphical display while the kernel runs on serial.
+- **SeaBIOS** shows the prompt on VGA and serial. Allocate 64 MiB of RAM.
+- **UEFI (OVMF)** shows the prompt on a supported framebuffer supplied by GRUB. Select x86-64 UEFI firmware with Secure Boot disabled and allocate 128 MiB of RAM. Use the VM's serial console if the display or PS/2 keyboard is unavailable.
 
 This QEMU command boots the ISO with SeaBIOS and opens the serial console in your terminal.
 
@@ -111,7 +111,7 @@ With no saved configuration, `make` builds the standard ELF. And is sufficient f
 
 Run `make menuconfig`, save to `.config`, and run `make` again. The **QEMU VirtIO** preset includes VirtIO network and block drivers and omits Intel e1000 and IDE/ATA. Configuration files use one `KEY=y` or `KEY=n` per line. This optional editor requires Rust 1.88 or newer and Cargo.
 
-For headless builds, enable **Boot & image → Serial-only console**. The kernel uses COM1 at 115200 baud (8N1) for input and output and disables VGA text and PS/2 keyboard input.
+Under **Boot & image**, **UEFI framebuffer console** is on by default. Turn it off to omit the framebuffer renderer. For headless builds, enable **Serial-only console** to omit display and PS/2 keyboard support and use COM1 at 115200 baud (8N1).
 
 Once you have `.config` file in place, just use `make` to build the kernel or use `make CONFIG=path/to/config` for a named configuration.
 

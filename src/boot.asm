@@ -1,6 +1,7 @@
 ; Multiboot 1 bootstrap, x86-64 long-mode transition, and CPU exception handlers.
 
 %include "os_constants.inc"
+%include "kernel_config.inc"
 %include "user_abi.inc"
 %include "scheduler.inc"
 
@@ -39,8 +40,15 @@ global pci_irq_return, device_irq_return
 ; ============================================================================
 section .multiboot align=4
     dd MB_HEADER_MAGIC
+%if CONFIG_FRAMEBUFFER_CONSOLE
+    dd MB_HEADER_FLAGS | 4
+    dd MB_HEADER_CHECKSUM - 4
+    times 5 dd 0                        ; ELF provides the load addresses.
+    dd 1, 0, 0, 0                      ; Prefer EGA text. EFI can supply GOP.
+%else
     dd MB_HEADER_FLAGS
     dd MB_HEADER_CHECKSUM
+%endif
 
 ; ============================================================================
 ; 32-bit Protected Mode Bootstrap
@@ -467,3 +475,7 @@ alignb 8
 g_boot_tsc:     resq 1
 g_mb_magic:     resd 1
 g_mb_info:      resd 1
+
+%if CONFIG_FRAMEBUFFER_CONSOLE
+%include "framebuffer_mapping.inc"
+%endif

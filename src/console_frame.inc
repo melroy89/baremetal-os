@@ -77,7 +77,9 @@ console_present_text:
     mov     al, [r12 + rbx]
 %if !CONFIG_SERIAL_ONLY
     mov     ah, [rel vga_attr]
+    skip_vga .store_ring
     mov     [r14 + rbx * 2], ax
+.store_ring:
     mov     [r15 + rbx * 2], ax
 %endif
     call    serial_putc
@@ -101,6 +103,11 @@ console_present_text:
 %endif
     dec     ebp
     jnz     .row
+%if CONFIG_FRAMEBUFFER_CONSOLE
+    cmp     byte [rel display_backend], 1
+    jne     .return
+    call    framebuffer_present
+%endif
 .return:
     add     rsp, 8
 %if !CONFIG_SERIAL_ONLY

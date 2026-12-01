@@ -1155,6 +1155,41 @@ mod tests {
     }
 
     #[test]
+    fn framebuffer_preference_survives_serial_only_mode() {
+        let mut app = App::new(".config".into(), "SERIAL_ONLY=y\n").unwrap();
+        app.category = app
+            .categories
+            .iter()
+            .position(|category| category == "Boot & image")
+            .unwrap();
+        let row = app
+            .visible()
+            .iter()
+            .position(|&index| app.settings[index].key == "FRAMEBUFFER_CONSOLE")
+            .unwrap();
+        app.list.select(Some(row));
+        let framebuffer = |settings: &[Setting]| {
+            let setting = settings
+                .iter()
+                .find(|setting| setting.key == "FRAMEBUFFER_CONSOLE")
+                .unwrap();
+            (setting.requested, setting.effective)
+        };
+        assert_eq!(framebuffer(&app.settings), (true, false));
+        assert!(screen(&mut app, 80, 24).contains("Disabled by serial-only console"));
+        app.toggle();
+        assert_eq!(framebuffer(&app.settings), (true, false));
+        let saved = config_text(&app.settings);
+        assert_eq!(framebuffer(&resolve(&saved).unwrap()), (true, false));
+        let restored = saved.replace("SERIAL_ONLY=y", "SERIAL_ONLY=n");
+        assert!(app.set_config(&restored));
+        assert_eq!(framebuffer(&app.settings), (true, true));
+        app.toggle();
+        let disabled = config_text(&app.settings);
+        assert_eq!(framebuffer(&resolve(&disabled).unwrap()), (false, false));
+    }
+
+    #[test]
     fn full_image_preset_bundles_all_apps_and_keeps_the_standard_console() {
         let mut app = App::new(".config".into(), "DHCP_BOOT=n\nE1000=n\nSERIAL_ONLY=y\n").unwrap();
         let press = |code| KeyEvent::new(code, KeyModifiers::NONE);

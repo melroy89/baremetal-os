@@ -2,7 +2,7 @@
 
 Type `help` at the `baremetal>` prompt for the full list of default commands.
 
-These shortcuts work in the on-screen console and over a serial connection. For serial access, use an ANSI-compatible terminal at least 80 columns wide.
+The on-screen console uses VGA on BIOS and a supported GRUB framebuffer on UEFI. It accepts input from a PS/2 keyboard, including the emulated keyboard in QEMU. If the screen or keyboard is unavailable, use an ANSI-compatible serial terminal at least 80 columns wide.
 
 | Keys                                   | Action                                                                                |
 | -------------------------------------- | ------------------------------------------------------------------------------------- |
@@ -14,7 +14,7 @@ These shortcuts work in the on-screen console and over a serial connection. For 
 | **Ctrl+D**                             | Delete forward in a draft. At an empty prompt, halt cleanly.                          |
 | **Ctrl+C**                             | Discard the draft, stop a program, or interrupt `cat`, `echo`, `cp`, `mv`, or `tftp`. |
 | **Tab**                                | Complete a command, path, or mount partition using the text before the cursor.        |
-| **Page Up**, **Page Down**             | Browse up to 256 rows of VGA scrollback.                                              |
+| **Page Up**, **Page Down**             | Browse up to 256 rows of on-screen scrollback.                                        |
 
 Long lines scroll horizontally and can be up to 1,023 bytes. In a serial session, use your terminal’s scrollback. File updates continue once they can no longer be cancelled safely.
 
@@ -34,7 +34,7 @@ Long lines scroll horizontally and can be up to 1,023 bytes. In a serial session
 | `log`                  | Show boot milestones.                                                   |
 | `history`              | Show up to 16 recent commands, oldest first, including this invocation. |
 | `version`              | Show the kernel version and build ID.                                   |
-| `clear`                | Clear the console and VGA scrollback.                                   |
+| `clear`                | Clear the console and on-screen scrollback.                              |
 | `reboot`               | Restart the guest.                                                      |
 | `halt`, `quit`, `exit` | Power off the guest.                                                    |
 
