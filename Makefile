@@ -611,13 +611,17 @@ os-run: $(KERNEL)
 		-kernel $(KERNEL) $(if $(INITRAMFS),-initrd "$(INITRAMFS)") \
 		-display none -serial stdio -monitor none
 
-.PHONY: test-uefi
+.PHONY: test-uefi test-uefi-highmem
 $(BUILD)/framebuffer-native.img: $(BUILD)/BOOTX64.EFI $(BUILD)/baremetal-os.elf64 $(BUILD)/mandelbrot.tar tools/mkuefi.sh
 	bash tools/mkuefi.sh "$@" "$(BUILD)/baremetal-os.elf64" "$(BUILD)/BOOTX64.EFI" "$(BUILD)/mandelbrot.tar"
 
 test-uefi: $(BUILD)/baremetal-os-uefi.img $(BUILD)/hello $(BUILD)/framebuffer-native.img $(BUILD)/framebuffer-cursor
 	bash tests/uefi_boot.sh "$(BUILD)"
 	bash tests/framebuffer_boot.sh "$(BUILD)" "$(BUILD)/framebuffer-native.img"
+
+# Opt-in native UEFI coverage with large guest memory maps.
+test-uefi-highmem: $(BUILD)/baremetal-os-uefi.img $(BUILD)/hello
+	bash tests/uefi_boot.sh "$(BUILD)" highmem
 
 .PHONY: os-uefi
 os-uefi: $(BUILD)/baremetal-os-uefi.img

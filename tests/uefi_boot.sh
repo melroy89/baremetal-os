@@ -30,7 +30,11 @@ check_rejected() {
     expect_serial 'UEFI loader error: '
     expect_serial "$reject_reason"
 }
-for test_ram in 128M 4G 16G; do
+ram_sizes=(128M)
+if [[ ${2:-} == highmem ]]; then
+    ram_sizes=(4G 16G)
+fi
+for test_ram in "${ram_sizes[@]}"; do
     run_guest "Native UEFI ($test_ram)" 4 "$test_ram" check_native \
         -bios "$firmware" -snapshot -drive "format=raw,file=$build/baremetal-os-uefi.img"
 done
