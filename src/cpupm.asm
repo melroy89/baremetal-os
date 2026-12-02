@@ -1,212 +1,193 @@
-; CPU frequency diagnostics and Intel performance policy. Architectural feature
-; checks precede fault-contained MSR accesses. Unsupported machines keep firmware
-; policy. No AVX, model runtime, or busy worker pool is required.
+; Effective-frequency diagnostics and boost permission only. Firmware settings
+; are preserved at boot; no EPP, HWP, P-state or power-limit writes.
 bits 64
 default rel
+%include "kernel_config.inc"
 %include "os_constants.inc"
+%include "cpupm.inc"
 extern msr_read_safe, msr_write_safe, g_tsc_hz, timer_ns
-extern console_write_cstr, console_putc, write_u64, str_eq
+extern console_write_cstr, write_u64, str_eq
 extern g_smp_apic_base, ap_started, bsp_apic_id, apic_send_ipi
 extern device_irq_return
 
-global cpu_pm_boot, cpu_pm_init, cpu_pm_init_core, cpu_pm_irq, command_clock, command_turbo
-%define PM_INTEL 1
-%define PM_APERF 2
-%define PM_TURBO 4
-%define PM_EIST 8
-%define PM_HWP 16
-%define PM_EPP 32
+global cpu_pm_init, cpu_pm_init_core, cpu_pm_irq
+%if CONFIG_CPU_FREQUENCY
+ global command_clock
+%endif
+%if CONFIG_CPU_BOOST
+ global command_turbo
+%endif
+%macro PM_CPUID 0
+%ifdef TEST_CPU_PM_CPUID
+    call    cpu_pm_test_cpuid
+%else
+    cpuid
+%endif
+%endmacro
+%ifdef TEST_CPU_PM_CPUID
+extern cpu_pm_test_cpuid
+%endif
 section .text
 cpu_pm_init:
     push    rbx
+    push    r12
+    sub     rsp, 8
     xor     eax, eax
-    cpuid
-    mov     r8d, eax
-    mov     r9d, ebx
-    mov     r10d, edx
-    mov     r11d, ecx
-    ; CPUID.6:ECX.0 is shared by Intel and AMD. Reading frequency counters
-    ; does not require opting other vendors into Intel-specific policy MSRs.
-    cmp     r8d, 6
-    jb      .vendor
-    mov     eax, 6
-    xor     ecx, ecx
-    cpuid
-    test    ecx, 1
-    jz      .vendor
-    or      dword [rel pm_features], PM_APERF
-.vendor:
-    cmp     r9d, 'Genu'
-    jne     .done
-    cmp     r10d, 'ineI'
-    jne     .done
-    cmp     r11d, 'ntel'
-    jne     .done
+    PM_CPUID
+    mov     r12d, eax
+    mov     dword [rel pm_features], 0
+    cmp     ebx, 'Genu'
+    jne     .amd
+    cmp     edx, 'ineI'
+    jne     .features
+    cmp     ecx, 'ntel'
+    jne     .features
     or      dword [rel pm_features], PM_INTEL
+    jmp     .features
+.amd:
+    cmp     ebx, 'Auth'
+    jne     .features
+    cmp     edx, 'enti'
+    jne     .features
+    cmp     ecx, 'cAMD'
+    jne     .features
+    or      dword [rel pm_features], PM_AMD
+.features:
+    cmp     r12d, 1
+    jb      .hypervisor
     mov     eax, 1
-    cpuid
-    test    ecx, 1 << 7
+    PM_CPUID
+    test    ecx, 1 << 31
+    jz      .hypervisor
+    or      dword [rel pm_features], PM_VIRTUAL
+.hypervisor:
+    ; Also recognise an advertised hypervisor leaf when ECX.31 is masked.
+    mov     eax, 0x40000000
+    PM_CPUID
+    cmp     eax, 0x40000000
+    jb      .leaf6
+    cmp     eax, 0x4000ffff
+    ja      .leaf6
+    or      ebx, ecx
+    or      ebx, edx
     jz      .leaf6
-    or      dword [rel pm_features], PM_EIST
+    or      dword [rel pm_features], PM_VIRTUAL
 .leaf6:
-    cmp     r8d, 6
-    jb      .done
+    cmp     r12d, 6
+    jb      .extended
     mov     eax, 6
     xor     ecx, ecx
-    cpuid
+    PM_CPUID
+%if CONFIG_CPU_FREQUENCY
     test    ecx, 1
-    jz      .turbo
+    jz      .boost
     or      dword [rel pm_features], PM_APERF
-.turbo:
+%endif
+.boost:
+%if CONFIG_CPU_BOOST
+    test    dword [rel pm_features], PM_INTEL
+    jz      .extended
     test    eax, 1 << 1
-    jz      .hwp
+    jz      .intel_disabled
     or      dword [rel pm_features], PM_TURBO
-.hwp:
-    test    eax, 1 << 7
+    jmp     .extended
+.intel_disabled:
+    ; Intel hides CPUID.6 turbo when firmware sets MISC_ENABLE[38]. A set
+    ; disable bit identifies that case; a reserved zero bit is never written.
+    test    dword [rel pm_features], PM_VIRTUAL
+    jnz     .extended
+    mov     ecx, MSR_MISC_ENABLE
+    call    msr_read_safe
+    jc      .extended
+    bt      rax, INTEL_BOOST_DISABLE
+    jnc     .extended
+    or      dword [rel pm_features], PM_TURBO
+%endif
+.extended:
+%if CONFIG_CPU_BOOST
+    test    dword [rel pm_features], PM_AMD
     jz      .done
-    or      dword [rel pm_features], PM_HWP
-    test    eax, 1 << 10
+    mov     eax, 0x80000000
+    PM_CPUID
+    cmp     eax, 0x80000007
+    jb      .done
+    mov     eax, 0x80000007
+    PM_CPUID
+    test    edx, 1 << 9               ; AMD Core Performance Boost
     jz      .done
-    or      dword [rel pm_features], PM_EPP
+    or      dword [rel pm_features], PM_TURBO
+%endif
 .done:
+    add     rsp, 8
+    pop     r12
     pop     rbx
     ret
 
-; Default to the performance policy where the CPU advertises support.
-cpu_pm_boot:
-    test    dword [rel pm_features], PM_EIST | PM_TURBO | PM_HWP
-    jz      .done
-    lea     rdi, [rel on_name]
-    jmp     command_turbo
-.done:
-    ret
-
-; Apply the current policy on the calling CPU. Return eax=1 on full success.
-; IRQs remain in their caller's state; no global probe lock or shared scratch.
+; Apply an explicit request to this core. No request means no register access.
 cpu_pm_init_core:
+%if CONFIG_CPU_BOOST
     push    rbx
     push    r12
     push    r13
     xor     r12d, r12d
-    mov     ebx, [rel pm_features]
-    test    ebx, PM_INTEL
-    jz      .done
     cmp     dword [rel pm_policy], 0
     je      .done
-    test    ebx, PM_EIST | PM_TURBO
-    jz      .hwp
-    mov     ecx, 0x1a0                ; IA32_MISC_ENABLE
+    call    boost_register
+    jc      .done
+    mov     ebx, edx
+    mov     r13d, ecx
     call    msr_read_safe
+    mov     ecx, r13d
     jc      .done
     mov     rdi, rax
-    test    ebx, PM_EIST
-    jz      .turbo
-    bts     rdi, 16
-.turbo:
-    test    ebx, PM_TURBO
-    jz      .write_misc
-    btr     rdi, 38
+    btr     rdi, rbx
     cmp     dword [rel pm_policy], 1
-    je      .write_misc
-    bts     rdi, 38
-.write_misc:
-    mov     ecx, 0x1a0
+    je      .write
+    bts     rdi, rbx
+.write:
     call    msr_write_safe
+    mov     ecx, r13d
     jc      .done
-    mov     r12d, 1
-.hwp:
-    test    ebx, PM_HWP
-    jz      .legacy
-    mov     ecx, 0x771                ; HWP capabilities: highest, guaranteed, lowest
+    ; Read back the permission bit; a successful WRMSR alone is insufficient.
     call    msr_read_safe
-    jc      .failed
-    mov     r13d, eax
-    mov     ecx, 0x770
-    call    msr_read_safe
-    jc      .failed
-    mov     rdi, rax
-    or      rdi, 1
-    mov     ecx, 0x770
-    call    msr_write_safe
-    jc      .failed
-    mov     ecx, 0x774
-    call    msr_read_safe
-    jc      .failed
-    mov     rdi, rax
-    ; Preserve activity-window, package-control and reserved fields.
-    mov     rax, ~0xffffff
-    test    ebx, PM_EPP
-    jz      .keep_epp
-    mov     rax, ~0xffffffff
-.keep_epp:
-    and     rdi, rax
-    test    ebx, PM_EPP
-    jz      .request_limits
+    jc      .done
+    bt      rax, rbx
+    setnc   al
     cmp     dword [rel pm_policy], 1
-    je      .request_limits
-    bts     rdi, 31                   ; EPP=0x80 for the balanced non-turbo policy.
-.request_limits:
-    mov     eax, r13d
-    shr     eax, 24                   ; lowest performance
-    or      rdi, rax
-    mov     eax, r13d
-    cmp     dword [rel pm_policy], 1
-    je      .highest
-    shr     eax, 8                    ; guaranteed performance when turbo is off
-.highest:
-    movzx   eax, al
-    shl     eax, 8
-    or      rdi, rax                  ; maximum; desired=0 lets HWP select
-    mov     ecx, 0x774
-    call    msr_write_safe
-    jc      .failed
-    mov     r12d, 1
-    jmp     .done
-.legacy:
-    test    ebx, PM_EIST
-    jz      .done
-    mov     ecx, 0xce                 ; PLATFORM_INFO: maximum non-turbo ratio
-    call    msr_read_safe
-    jc      .failed
-    mov     r13d, eax
-    and     r13d, 0xff00
-    jz      .failed
-    cmp     dword [rel pm_policy], 1
-    jne     .read_ctl
-    test    ebx, PM_TURBO
-    jz      .read_ctl
-    mov     ecx, 0x1ad                ; Request a turbo ratio when exposed.
-    call    msr_read_safe
-    jc      .read_ctl                 ; Some hypervisors expose only the base ratio.
-    movzx   eax, al
-    shl     eax, 8
-    cmp     eax, r13d
-    cmova   r13d, eax
-.read_ctl:
-    mov     ecx, 0x199
-    call    msr_read_safe
-    jc      .failed
-    mov     rdi, rax
-    and     rdi, ~0xffff
-    or      rdi, r13
-    test    ebx, PM_TURBO
-    jz      .write_ctl
-    cmp     dword [rel pm_policy], 1
-    jne     .write_ctl
-    btr     rdi, 32                   ; Do not retain a firmware turbo-disable request.
-.write_ctl:
-    mov     ecx, 0x199
-    call    msr_write_safe
-    jc      .failed
-    mov     r12d, 1
-    jmp     .done
-.failed:
-    xor     r12d, r12d
+    je      .enabled
+    xor     al, 1
+.enabled:
+    movzx   r12d, al
 .done:
     mov     eax, r12d
     pop     r13
     pop     r12
     pop     rbx
+%else
+    xor     eax, eax
+%endif
+    ret
+
+%if CONFIG_CPU_BOOST
+; Return ecx=register, edx=disable bit, CF=0, or CF=1 if not usable here.
+boost_register:
+    test    dword [rel pm_features], PM_VIRTUAL
+    jnz     .unavailable
+    test    dword [rel pm_features], PM_TURBO
+    jz      .unavailable
+    mov     ecx, MSR_MISC_ENABLE
+    mov     edx, INTEL_BOOST_DISABLE
+    test    dword [rel pm_features], PM_INTEL
+    jnz     .ok
+    mov     ecx, MSR_AMD_HWCR
+    mov     edx, AMD_BOOST_DISABLE
+    test    dword [rel pm_features], PM_AMD
+    jz      .unavailable
+.ok:
+    clc
+    ret
+.unavailable:
+    stc
     ret
 
 ; IPI handler: apply bounded per-core work and acknowledge only after completion.
@@ -228,7 +209,9 @@ cpu_pm_irq:
     cmp     byte [rdx + rax], 0
     je      .eoi
     push    rax
+    sub     rsp, 8
     call    cpu_pm_init_core
+    add     rsp, 8
     lea     rdx, [rel pm_result]
     pop     rcx
     mov     [rdx + rcx], al
@@ -251,7 +234,7 @@ cpu_pm_irq:
 ; rdi empty, "on", or "off". All changes run on the BSP and every online AP.
 command_turbo:
     cmp     byte [rdi], 0
-    je      command_clock
+    je      boost_status
     push    rbx
     push    r12
     push    r13
@@ -272,7 +255,9 @@ command_turbo:
 .on:
     mov     r13d, 1
 .request:
-    test    dword [rel pm_features], PM_EIST | PM_TURBO | PM_HWP
+    test    dword [rel pm_features], PM_VIRTUAL
+    jnz     .virtual
+    test    dword [rel pm_features], PM_TURBO
     jz      .unavailable
     ; A timed-out IPI retains its slot. Do not change the desired policy until
     ; all previous requests have finished; delayed handlers cannot apply a new
@@ -285,6 +270,7 @@ command_turbo:
     inc     ebx
     cmp     ebx, 256
     jb      .check_pending
+    mov     byte [rel pm_confirmed], 0
     mov     [rel pm_policy], r13d
     call    cpu_pm_init_core
     mov     r14d, eax
@@ -304,12 +290,15 @@ command_turbo:
     je      .not_sent
     call    timer_ns
     lea     r13, [rax + 100000000]
+    mov     dword [rel pm_wait_budget], 2000000
 .wait:
     cmp     byte [r12 + rbx], 0
     je      .result
     call    timer_ns
     cmp     rax, r13
     jae     .partial
+    dec     dword [rel pm_wait_budget]
+    jz      .partial
     pause
     jmp     .wait
 .not_sent:
@@ -327,6 +316,7 @@ command_turbo:
     lea     rdi, [rel policy_partial]
     test    r14d, r14d
     jz      .print
+    mov     byte [rel pm_confirmed], 1
     lea     rdi, [rel policy_on]
     cmp     dword [rel pm_policy], 1
     je      .print
@@ -334,6 +324,9 @@ command_turbo:
     jmp     .print
 .usage:
     lea     rdi, [rel turbo_usage]
+    jmp     .print
+.virtual:
+    lea     rdi, [rel policy_virtual]
     jmp     .print
 .unavailable:
     lea     rdi, [rel policy_unavailable]
@@ -349,12 +342,62 @@ command_turbo:
     pop     rbx
     ret
 
+; Status reads the local permission bit; requested/global confirmation is separate.
+boost_status:
+    push    rbx
+    test    dword [rel pm_features], PM_VIRTUAL
+    jnz     .virtual
+    call    boost_register
+    jc      .unavailable
+    mov     ebx, edx
+    call    msr_read_safe
+    jc      .unavailable
+    lea     rdi, [rel boost_on]
+    bt      rax, rbx
+    jnc     .state
+    lea     rdi, [rel boost_off]
+.state:
+    call    console_write_cstr
+    lea     rdi, [rel firmware_text]
+    cmp     dword [rel pm_policy], 0
+    je      .print
+    lea     rdi, [rel requested_on]
+    cmp     dword [rel pm_policy], 1
+    je      .requested
+    lea     rdi, [rel requested_off]
+.requested:
+    call    console_write_cstr
+    lea     rdi, [rel unconfirmed_text]
+    cmp     byte [rel pm_confirmed], 0
+    je      .print
+    lea     rdi, [rel confirmed_text]
+    jmp     .print
+.virtual:
+    lea     rdi, [rel policy_virtual]
+    jmp     .print
+.unavailable:
+    lea     rdi, [rel policy_unavailable]
+.print:
+    call    console_write_cstr
+    pop     rbx
+    ret
+%else
+; No boost requests are issued in this build. Still acknowledge a stray PM IPI.
+cpu_pm_irq:
+    push    rax
+    mov     rax, [rel g_smp_apic_base]
+    mov     dword [rax + APIC_REG_EOI], 0
+    pop     rax
+    jmp     device_irq_return
+%endif
+
+%if CONFIG_CPU_FREQUENCY
 command_clock:
     push    rbx
     push    r12
     push    r13
     push    r14
-    sub     rsp, 8
+    push    r15
     lea     rdi, [rel tsc_text]
     call    console_write_cstr
     mov     rax, [rel g_tsc_hz]
@@ -365,8 +408,13 @@ command_clock:
     call    write_u64
     lea     rdi, [rel effective_text]
     call    console_write_cstr
+    ; Guest counters have no guaranteed physical-core semantics.
+    test    dword [rel pm_features], PM_VIRTUAL
+    jnz     .unavailable
     test    dword [rel pm_features], PM_APERF
     jz      .unavailable
+    call    timer_ns
+    mov     r15, rax
     mov     ecx, 0xe7
     call    msr_read_safe
     jc      .unavailable
@@ -375,9 +423,8 @@ command_clock:
     call    msr_read_safe
     jc      .unavailable
     mov     r13, rax
-    call    timer_ns
-    lea     r14, [rax + 20000000]
-    mov     ebx, 2000000             ; Finite even with a stalled time source.
+    lea     r14, [r15 + 20000000]
+    mov     ebx, 2000000
 .busy:
     pause
     call    timer_ns
@@ -385,28 +432,37 @@ command_clock:
     jae     .sample
     dec     ebx
     jnz     .busy
+    jmp     .unavailable             ; Stalled timer: do not report a measurement.
 .sample:
     mov     ecx, 0xe7
     call    msr_read_safe
     jc      .unavailable
     sub     rax, r12
+    jc      .unavailable
     jz      .unavailable
-    mov     r12, rax
     mov     ecx, 0xe8
     call    msr_read_safe
     jc      .unavailable
     sub     rax, r13
+    jc      .unavailable
     jz      .unavailable
-    ; Convert TSC to MHz first to keep the 128-bit ratio division bounded.
     mov     r13, rax
-    mov     rax, [rel g_tsc_hz]
-    xor     edx, edx
-    mov     ecx, 1000000
-    div     rcx
-    mul     r13
+    call    timer_ns
+    sub     rax, r15
+    jc      .unavailable
+    jz      .unavailable
+    mov     r12, rax
+    ; Sample stays busy (no HLT). APERF cycles / elapsed nanoseconds * 1000
+    ; gives average MHz without assuming MPERF's reference equals the TSC.
+    ; MPERF above must advance too. Interrupt time is included in this average.
+    mov     rax, r13
+    mov     ecx, 1000
+    mul     rcx
     cmp     rdx, r12
     jae     .unavailable
     div     r12
+    test    rax, rax
+    jz      .unavailable
     mov     rdi, rax
     call    write_u64
     lea     rdi, [rel mhz_text]
@@ -415,43 +471,48 @@ command_clock:
     lea     rdi, [rel unavailable_text]
 .print:
     call    console_write_cstr
-    lea     rdi, [rel firmware_text]
-    cmp     dword [rel pm_policy], 0
-    je      .tail
-    lea     rdi, [rel requested_on]
-    cmp     dword [rel pm_policy], 1
-    je      .tail
-    lea     rdi, [rel requested_off]
-.tail:
-    call    console_write_cstr
-    add     rsp, 8
+    pop     r15
     pop     r14
     pop     r13
     pop     r12
     pop     rbx
     ret
+%endif
 section .rodata
+%if CONFIG_CPU_BOOST
 on_name: db "on", 0
 off_name: db "off", 0
 turbo_usage: db "Usage: turbo [on|off]", 10, 0
-policy_unavailable: db "CPU performance control unavailable; firmware policy retained.", 10, 0
-policy_busy: db "CPU performance request still pending; retry later.", 10, 0
-policy_partial: db "Performance policy requested; unavailable or unconfirmed on some cores.", 10, 0
-policy_on: db "Performance policy enabled on all online cores (turbo permitted).", 10, 0
-policy_off: db "Turbo disabled on all online cores; balanced HWP limits requested.", 10, 0
+policy_virtual: db "CPU boost control unavailable in a virtual machine; physical boost is host controlled.", 10, 0
+policy_unavailable: db "CPU boost control unavailable.", 10, 0
+policy_busy: db "CPU boost request still pending; retry later.", 10, 0
+policy_partial: db "Boost permission requested; unavailable or unconfirmed on some cores.", 10, 0
+policy_on: db "Boost permitted on all online cores.", 10, 0
+policy_off: db "Boost disabled on all online cores.", 10, 0
+boost_on: db "Boost permission on this core: enabled", 0
+boost_off: db "Boost permission on this core: disabled", 0
+firmware_text: db "; policy: firmware", 10, 0
+requested_on: db "; requested: on", 0
+requested_off: db "; requested: off", 0
+confirmed_text: db "; confirmed on all online cores at last request", 10, 0
+unconfirmed_text: db "; unavailable or unconfirmed on some cores", 10, 0
+%endif
+%if CONFIG_CPU_FREQUENCY
 tsc_text: db "TSC: ", 0
 effective_text: db " MHz; effective: ", 0
-mhz_text: db " MHz", 0
-unavailable_text: db "n/a", 0
-firmware_text: db "; policy: firmware", 10, 0
-requested_on: db "; policy: performance requested", 10, 0
-requested_off: db "; policy: turbo off requested", 10, 0
+mhz_text: db " MHz (sample average)", 10, 0
+unavailable_text: db "n/a", 10, 0
+%endif
 %ifdef TEST_CPU_PM
-global pm_features, pm_policy
+global pm_features, pm_policy, pm_pending, pm_result, pm_confirmed
 %endif
 section .bss
 alignb 4
 pm_features: resd 1
+%if CONFIG_CPU_BOOST
 pm_policy: resd 1
+pm_wait_budget: resd 1
+pm_confirmed: resb 1
 pm_pending: resb 256
 pm_result: resb 256
+%endif

@@ -43,7 +43,7 @@ endif
 else
 setting = $(patsubst $(1)=%,%,$(filter $(1)=%,$(resolved_config)))
 KERNEL_CONFIG := $(BUILD)/kernel_config.inc
-KERNEL_OPTIONS := $(foreach key,DHCP_BOOT VIRTIO_NET E1000 ATA VIRTIO_BLK SERIAL_ONLY FRAMEBUFFER_CONSOLE,CONFIG_$(key)=$(if $(filter y,$(call setting,$(key))),1,0))
+KERNEL_OPTIONS := $(foreach key,DHCP_BOOT VIRTIO_NET E1000 ATA VIRTIO_BLK SERIAL_ONLY FRAMEBUFFER_CONSOLE CPU_FREQUENCY CPU_BOOST,CONFIG_$(key)=$(if $(filter y,$(call setting,$(key))),1,0))
 IMAGE_CONFIG := $(BUILD)/image_config
 ISO_STARTUP := $(if $(filter y,$(call setting,BUNDLE_STARTUP_SH)),boot/startup.sh)
 ISO_APPS := $(if $(filter y,$(call setting,APP_HELLO)),hello) \
@@ -126,7 +126,7 @@ $(BUILD)/%.o: src/%.asm src/os_constants.inc | $(BUILD)
 	$(NASM) -f elf64 -Isrc/ -I$(BUILD)/ $< -o $@
 
 $(BUILD)/kernel.o: $(BUILD)/build_id.inc $(BUILD)/wc $(BUILD)/grep src/completion.inc src/completion_operand.inc src/source.inc src/user_abi.inc
-$(BUILD)/block.o $(BUILD)/boot.o $(BUILD)/drivers.o $(BUILD)/kernel.o $(BUILD)/net.o: $(KERNEL_CONFIG)
+$(BUILD)/cpupm.o $(BUILD)/block.o $(BUILD)/boot.o $(BUILD)/drivers.o $(BUILD)/kernel.o $(BUILD)/net.o: $(KERNEL_CONFIG)
 $(BUILD)/boot.o $(BUILD)/scheduler-boot.o: src/uefi_handoff.inc
 $(BUILD)/boot.o $(BUILD)/user.o: src/user_abi.inc
 $(BUILD)/boot.o $(BUILD)/user.o $(BUILD)/jobs.o: src/scheduler.inc
@@ -163,30 +163,47 @@ os-check: $(KERNEL)
 	readelf -l $(KERNEL)
 
 # Start the longer suites first when running with parallel make.
-test: test-wrap test-uefi test-cpupm test-highmem test-edit os-check test-ext2 test-storage test-network test-console-and-storage test-source test-acpi-power test-boot test-pages test-smp test-ramfs test-user test-hexdump test-tftp test-mandelbrot test-scheduler test-jobs test-pipe test-redirect test-virtio-blk test-reboot test-framebuffer
+test: test-cpupm-config test-wrap test-uefi test-cpupm test-highmem test-edit os-check test-ext2 test-storage test-network test-console-and-storage test-source test-acpi-power test-boot test-pages test-smp test-ramfs test-user test-hexdump test-tftp test-mandelbrot test-scheduler test-jobs test-pipe test-redirect test-virtio-blk test-reboot test-framebuffer
 
-$(BUILD)/cpupm-test-core.o: src/cpupm.asm src/os_constants.inc | $(BUILD)
-	$(NASM) -f elf64 -Isrc/ -DTEST_CPU_PM $< -o $@
+$(BUILD)/cpupm.o: src/cpupm.inc
 
-$(BUILD)/cpupm-test.o: tests/cpupm.asm | $(BUILD)
-	$(NASM) -f elf64 $< -o $@
+$(BUILD)/cpupm-test-core.o: src/cpupm.asm src/cpupm.inc src/os_constants.inc $(KERNEL_CONFIG) | $(BUILD)
+	$(NASM) -f elf64 -Isrc/ -I$(BUILD)/ -DTEST_CPU_PM $< -o $@
 
-$(BUILD)/cpupm-test: $(BUILD)/cpupm-test.o $(BUILD)/cpupm-test-core.o
+$(BUILD)/cpupm-test-native.o: src/cpupm.asm src/cpupm.inc src/os_constants.inc $(KERNEL_CONFIG) | $(BUILD)
+	$(NASM) -f elf64 -Isrc/ -I$(BUILD)/ -DTEST_CPU_PM -DTEST_CPU_PM_CPUID $< -o $@
+
+$(BUILD)/cpupm-test.o: tests/cpupm.asm src/cpupm.inc | $(BUILD)
+	$(NASM) -f elf64 -Isrc/ $< -o $@
+
+$(BUILD)/cpupm-test: $(BUILD)/cpupm-test.o $(BUILD)/cpupm-test-native.o
 	$(LD) -m elf_x86_64 -z noexecstack $^ -o $@
 
-$(BUILD)/cpupm-guest.o: tests/cpupm_guest.asm | $(BUILD)
-	$(NASM) -f elf64 $< -o $@
+$(BUILD)/cpupm-guest.o: tests/cpupm_guest.asm src/cpupm.inc | $(BUILD)
+	$(NASM) -f elf64 -Isrc/ $< -o $@
+
+$(BUILD)/cpupm-amd-guest.o: tests/cpupm_guest.asm src/cpupm.inc | $(BUILD)
+	$(NASM) -f elf64 -Isrc/ -DTEST_CPU_PM_AMD $< -o $@
+
+$(BUILD)/cpupm-amd-guest.elf64: $(filter-out $(BUILD)/cpupm.o,$(OBJECTS)) $(BUILD)/cpupm-test-core.o $(BUILD)/cpupm-amd-guest.o src/linker.ld
+	$(LD) -m elf_x86_64 -T src/linker.ld -z max-page-size=0x1000 -z noexecstack --wrap=cpu_pm_init --wrap=cpu_pm_init_core --wrap=console_readline --wrap=msr_read_safe --wrap=msr_write_safe $(filter %.o,$^) -o $@
+
+$(BUILD)/cpupm-amd-guest.elf: $(BUILD)/cpupm-amd-guest.elf64
+	$(OBJCOPY) --strip-all -O elf32-i386 $< $@
 
 $(BUILD)/cpupm-guest.elf64: $(filter-out $(BUILD)/cpupm.o,$(OBJECTS)) $(BUILD)/cpupm-test-core.o $(BUILD)/cpupm-guest.o src/linker.ld
-	$(LD) -m elf_x86_64 -T src/linker.ld -z max-page-size=0x1000 -z noexecstack --wrap=cpu_pm_init --wrap=msr_read_safe --wrap=msr_write_safe $(filter %.o,$^) -o $@
+	$(LD) -m elf_x86_64 -T src/linker.ld -z max-page-size=0x1000 -z noexecstack --wrap=cpu_pm_init --wrap=cpu_pm_init_core --wrap=console_readline --wrap=msr_read_safe --wrap=msr_write_safe $(filter %.o,$^) -o $@
 
 $(BUILD)/cpupm-guest.elf: $(BUILD)/cpupm-guest.elf64
 	$(OBJCOPY) --strip-all -O elf32-i386 $< $@
 
-.PHONY: test-cpupm
-test-cpupm: $(BUILD)/cpupm-test $(KERNEL) $(BUILD)/cpupm-guest.elf
+.PHONY: test-cpupm test-cpupm-config
+test-cpupm-config:
+	bash tests/cpupm_config.sh "$(BUILD)/cpupm-config"
+
+test-cpupm: $(BUILD)/cpupm-test $(KERNEL) $(BUILD)/cpupm-guest.elf $(BUILD)/cpupm-amd-guest.elf
 	$(BUILD)/cpupm-test
-	bash tests/cpupm_boot.sh "$(KERNEL)" "$(BUILD)/cpupm-guest.elf"
+	bash tests/cpupm_boot.sh "$(KERNEL)" "$(BUILD)/cpupm-guest.elf" "$(BUILD)/cpupm-amd-guest.elf"
 
 $(BUILD)/highmem-fixture.o: tests/highmem_fixture.asm src/os_constants.inc | $(BUILD)
 	$(NASM) -f elf64 -Isrc/ $< -o $@

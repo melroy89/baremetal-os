@@ -697,8 +697,6 @@ ap_entry64:
     push    0
     popfq
 
-    call    cpu_pm_init_core
-
     ; INIT reset leaves local sources masked. Enable the APIC for IPIs
     ; before announcing that this CPU can receive them.
     mov     rax, [rel g_smp_apic_base]
@@ -713,6 +711,10 @@ ap_entry64:
     lock inc dword [rel g_smp_total_cpus]
 .online:
     lock inc dword [rel g_smp_online_cpus]
+    ; Publish online before reading the boost request. The locked increment
+    ; fences publication: a concurrent request either sees this AP and sends
+    ; an IPI, or this hook observes that request. IF stays clear until ready.
+    call    cpu_pm_init_core
 
 %ifdef SCHEDULER_FIXTURE
     jmp     scheduler_ap_entry

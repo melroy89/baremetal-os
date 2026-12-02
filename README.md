@@ -111,7 +111,9 @@ The kernel is `build/baremetal-os.elf`. With QEMU/KVM set up, use `make os-run` 
 
 With no saved configuration, `make` builds the standard ELF. And is sufficient for most people.
 
-Run `make menuconfig`, save to `.config`, and run `make` again. The **QEMU VirtIO** preset includes VirtIO network and block drivers and omits Intel e1000 and IDE/ATA. Configuration files use one `KEY=y` or `KEY=n` per line. This optional editor requires Rust 1.88 or newer and Cargo.
+Run `make menuconfig`, save to `.config`, and run `make` again. The **QEMU** preset includes VirtIO network and block drivers, omits Intel e1000 and IDE/ATA, and disables physical CPU boost control. Configuration files use one `KEY=y` or `KEY=n` per line. This optional editor requires Rust 1.88 or newer and Cargo.
+
+**CPU & power** offers optional frequency reporting and Intel/AMD boost control, both enabled by default. Boot preserves firmware settings.
 
 Under **Boot & image**, **UEFI framebuffer console** is on by default. Turn it off to omit the framebuffer renderer. For headless builds, enable **Serial-only console** to omit display and PS/2 keyboard support and use COM1 at 115200 baud (8N1).
 

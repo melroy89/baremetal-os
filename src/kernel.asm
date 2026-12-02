@@ -39,7 +39,13 @@ extern str_eq
 extern write_u64
 extern qemu_shutdown
 extern qemu_reboot, reboot_requested
-extern cpu_pm_init, cpu_pm_boot, command_clock, command_turbo
+extern cpu_pm_init
+%if CONFIG_CPU_FREQUENCY
+extern command_clock
+%endif
+%if CONFIG_CPU_BOOST
+extern command_turbo
+%endif
 extern command_cpu
 extern command_crc32, command_crc32range
 extern command_lspci
@@ -91,7 +97,6 @@ kernel_main:
     call    cpu_pm_init
     mov     edi, [rel g_mb_info]
     call    smp_init
-    call    cpu_pm_boot
     mov     edi, [rel g_mb_info]
     call    ramfs_mount
     mov     eax, [rel g_smp_online_cpus]
@@ -537,8 +542,12 @@ help_text:
     help_row "help",     "Show console commands"
     help_row "info",     "Show CPU and usable memory information"
     help_row "cpu",      "Show boot CPU capabilities and processors started"
-    help_row "clock",    "Show TSC and effective CPU frequency"
-    help_row "turbo",    "Show policy; turbo on|off changes all online cores"
+%if CONFIG_CPU_FREQUENCY
+    help_row "clock",    "Show TSC and sampled effective CPU frequency"
+%endif
+%if CONFIG_CPU_BOOST
+    help_row "turbo",    "Show boost permission; turbo on|off changes all online cores"
+%endif
     help_row "cpu ping", "Check which secondary CPUs respond"
     help_row "mem",      "Show pages managed, used and free by the kernel"
     help_row "memmap",   "Show the Multiboot memory map"
@@ -597,7 +606,7 @@ milliseconds_text: db " ms", 10, 0
 poweroff_text:     db "Powering off...", 10, 0
 reboot_text:       db "Rebooting...", 10, 0
 reboot_failed:     db "Reboot failed. Devices have already been shut down.", 10, 0
-version_text:      db "Bare Metal OS 2.4.0 (x86-64)", 10, "Build: ", BUILD_ID, 10, 0
+version_text:      db "Bare Metal OS 2.5.0 (x86-64)", 10, "Build: ", BUILD_ID, 10, 0
 log_text:          db "Boot log", 10, 0
 event_native_uefi: db "Native UEFI handoff accepted.", 10, 0
 event_multiboot:   db "Multiboot handoff accepted.", 10, 0
@@ -607,8 +616,12 @@ event_console:     db "Console input ready.", 10, 0
 
 help_name:         db "help", 0
 info_name:         db "info", 0
+%if CONFIG_CPU_FREQUENCY
 clock_name:        db "clock", 0
+%endif
+%if CONFIG_CPU_BOOST
 turbo_name:        db "turbo", 0
+%endif
 cpu_name:          db "cpu", 0
 mem_name:          db "mem", 0
 memmap_name:       db "memmap", 0
@@ -670,8 +683,12 @@ commands:
     dq help_name, command_help, COMMAND_DURING_IO
     dq info_name, command_info, COMMAND_DURING_IO
     dq cpu_name, command_cpu, 1
+%if CONFIG_CPU_FREQUENCY
     dq clock_name, command_clock, 0
+%endif
+%if CONFIG_CPU_BOOST
     dq turbo_name, command_turbo, COMMAND_ARGS
+%endif
     dq mem_name, command_mem, COMMAND_DURING_IO
     dq memmap_name, command_memmap, COMMAND_DURING_IO
     dq lspci_name, command_lspci, 1

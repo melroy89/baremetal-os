@@ -26,8 +26,8 @@ Long lines scroll horizontally and can be up to 1,023 bytes. In a serial session
 | `help`                 | Show console commands.                                                  |
 | `info`                 | Show started CPUs and usable RAM.                                       |
 | `cpu`                  | Show the boot CPU model and capabilities.                               |
-| `clock`                | Show TSC MHz and effective core MHz when APERF/MPERF is available.      |
-| `turbo [on\|off]`      | Show policy or request performance/turbo limits on all online cores.    |
+| `clock`                | Show TSC MHz and sampled effective core MHz when supported.              |
+| `turbo [on\|off]`      | Show boost permission or permit/disable boost on all online cores.       |
 | `wrap [on\|off]`       | Use word or column wrapping for display output; show the current mode.  |
 | `cpu ping`             | Check which secondary CPUs respond.                                     |
 | `mem`                  | Show used and free 4 KiB pages.                                         |
@@ -44,7 +44,9 @@ Long lines scroll horizontally and can be up to 1,023 bytes. In a serial session
 
 Display output wraps by word by default; overlong words wrap by column. Editing, terminal apps, frames, and serial output are unaffected.
 
-`clock` shows TSC and effective MHz (`n/a` without working counters). Supported Intel CPUs default to `turbo on`; `turbo off` disables turbo and caps HWP at guaranteed performance. Firmware, thermals, and hypervisors may limit either policy. Unsupported CPUs retain firmware policy; partial updates are reported.
+`clock` samples the active core for about 20 ms and reports its average effective MHz, including interrupt time. TSC MHz is a separate timing rate. Effective MHz is `n/a` without usable counters or inside a recognised VM.
+
+`turbo` shows the local boost permission and any requested setting. `turbo on|off` changes only Intel/AMD boost permission; it leaves power preferences and performance limits unchanged. Firmware settings are preserved at boot. Partial or unconfirmed updates are reported. Physical boost control is unavailable in recognised VMs; under KVM the host controls it. These optional commands are selected under **CPU & power** in `menuconfig`.
 
 ## Disk storage
 

@@ -43,6 +43,10 @@ BEGIN {
            "Use COM1 for all kernel console input and output. Disables the display and PS/2 keyboard. Connect at 115200 baud, 8N1.")
     option("FRAMEBUFFER_CONSOLE", "Boot & image", "UEFI framebuffer console", "y",
            "Display the text console on supported framebuffers supplied by GRUB. COM1 remains available.")
+    option("CPU_FREQUENCY", "CPU & power", "CPU frequency reporting", "y",
+           "Include clock to report TSC timing and sampled effective frequency when supported.")
+    option("CPU_BOOST", "CPU & power", "CPU boost control - Intel/AMD", "y",
+           "Include turbo to permit or disable boost. Keep firmware settings at boot; unavailable in virtual machines.")
 }
 
 /^[[:space:]]*(#|$)/ { next }

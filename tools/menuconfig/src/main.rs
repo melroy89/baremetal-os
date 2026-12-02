@@ -18,7 +18,7 @@ use ratatui::widgets::{Block, List, ListItem, ListState, Paragraph, Wrap};
 const RESOLVER: &str = include_str!("../../config.awk");
 const PRESETS: [(&str, &str); 3] = [
     ("Default", ""),
-    ("QEMU VirtIO", "E1000=n\nATA=n\n"),
+    ("QEMU", "E1000=n\nATA=n\nCPU_BOOST=n\n"),
     (
         "Full image",
         "BUILD_ISO=y\nAPP_HELLO=y\nAPP_HEXDUMP=y\nAPP_MANDELBROT=y\nAPP_EDIT=y\n",
@@ -1242,12 +1242,45 @@ mod tests {
         assert!(config.contains("ATA=n\n"));
         assert!(config.contains("VIRTIO_NET=y\n"));
         assert!(config.contains("VIRTIO_BLK=y\n"));
+        assert!(config.contains("CPU_FREQUENCY=y\n"));
+        assert!(config.contains("CPU_BOOST=n\n"));
         assert!(!app.key(press(KeyCode::Esc)));
         assert!(app.query.is_empty());
         assert!(!app.key(press(KeyCode::Esc)));
         assert!(app.screen == Screen::Discard);
         assert!(app.key(press(KeyCode::Enter)));
         assert!(app.original.contains("E1000=y\n"));
+    }
+
+    #[test]
+    fn cpu_features_are_independent_and_qemu_keeps_frequency_reporting() {
+        let settings = resolve("CPU_FREQUENCY=n\nCPU_BOOST=y\n").unwrap();
+        let frequency = settings
+            .iter()
+            .find(|setting| setting.key == "CPU_FREQUENCY")
+            .unwrap();
+        let boost = settings
+            .iter()
+            .find(|setting| setting.key == "CPU_BOOST")
+            .unwrap();
+        assert_eq!(frequency.category, "CPU & power");
+        assert!(!frequency.effective);
+        assert!(boost.effective);
+        assert_eq!(PRESETS[1].0, "QEMU");
+        let qemu = resolve(PRESETS[1].1).unwrap();
+        assert!(
+            qemu.iter()
+                .find(|setting| setting.key == "CPU_FREQUENCY")
+                .unwrap()
+                .effective
+        );
+        assert!(
+            !qemu
+                .iter()
+                .find(|setting| setting.key == "CPU_BOOST")
+                .unwrap()
+                .effective
+        );
     }
 
     #[test]
