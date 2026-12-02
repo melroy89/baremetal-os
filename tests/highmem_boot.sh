@@ -13,5 +13,9 @@ check_highmem() {
     expect_serial 'baremetal> '
 }
 for test_ram in 5G 16G 18G; do
-    run_guest "High physical RAM and MSR faults ($test_ram)" 4 "$test_ram" check_highmem -kernel "$1"
+    # Touch only the pages under test; do not reserve the entire guest's RAM
+    # against host commit limits on smaller CI runners.
+    run_guest "High physical RAM and MSR faults ($test_ram)" 4 "$test_ram" check_highmem \
+        -object "memory-backend-ram,id=highram,size=$test_ram,reserve=off" \
+        -machine memory-backend=highram -kernel "$1"
 done
