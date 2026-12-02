@@ -60,7 +60,7 @@ for test_case in missing truncated machine phoff extent handoff; do
             phoff=$(od -An -j32 -N8 -tu8 "$files/kernel")
             printf '\377\377\377\377\377\377\377\377' | dd of="$files/kernel" bs=1 seek=$((phoff + 32)) conv=notrunc status=none ;;
         handoff)
-            offset=$(LC_ALL=C rg -oba 'BOSUEFI1' "$files/kernel" | cut -d: -f1)
+            offset=$(LC_ALL=C grep -oba 'BOSUEFI1' "$files/kernel" | cut -d: -f1)
             printf '\002\000\000\000' | dd of="$files/kernel" bs=1 seek=$((offset + 16)) conv=notrunc status=none
             reject_reason='kernel has no valid native UEFI entry' ;;
     esac

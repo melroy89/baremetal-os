@@ -14,7 +14,7 @@ check_reset() {
             printf '%s\n' '{"execute":"qmp_capabilities"}' \
                 '{"execute":"chardev-send-break","arguments":{"id":"serial0"}}' | \
                 socat -t 0.2 - "UNIX-CONNECT:$files/qmp" > "$files/qmp-result"
-            if rg -q '"error"' "$files/qmp-result"; then cat "$files/qmp-result" >&2; return 1; fi ;;
+            if grep -q '"error"' "$files/qmp-result"; then cat "$files/qmp-result" >&2; return 1; fi ;;
     esac
     expect_serial 'Rebooting\.\.\.'
 }
