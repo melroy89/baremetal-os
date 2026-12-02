@@ -163,7 +163,7 @@ os-check: $(KERNEL)
 	readelf -l $(KERNEL)
 
 # Start the longer suites first when running with parallel make.
-test: test-cpupm-config test-wrap test-uefi test-cpupm test-highmem test-edit os-check test-ext2 test-storage test-network test-console-and-storage test-source test-acpi-power test-boot test-pages test-smp test-ramfs test-user test-hexdump test-tftp test-mandelbrot test-scheduler test-jobs test-pipe test-redirect test-virtio-blk test-reboot test-framebuffer
+test: test-cpupm-config test-wrap test-uefi test-cpupm test-edit os-check test-ext2 test-storage test-network test-console-and-storage test-source test-acpi-power test-boot test-pages test-smp test-ramfs test-user test-hexdump test-tftp test-mandelbrot test-scheduler test-jobs test-pipe test-redirect test-virtio-blk test-reboot test-framebuffer
 
 $(BUILD)/cpupm.o: src/cpupm.inc
 
@@ -214,6 +214,7 @@ $(BUILD)/highmem.elf64: $(OBJECTS) $(BUILD)/highmem-fixture.o src/linker.ld
 $(BUILD)/highmem.elf: $(BUILD)/highmem.elf64
 	$(OBJCOPY) --strip-all -O elf32-i386 $< $@
 
+# Opt-in: large guest address spaces are unsuitable for shared CI runners.
 .PHONY: test-highmem
 test-highmem: $(BUILD)/highmem.elf
 	bash tests/highmem_boot.sh "$<"
