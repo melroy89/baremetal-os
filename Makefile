@@ -49,7 +49,7 @@ ISO_STARTUP := $(if $(filter y,$(call setting,BUNDLE_STARTUP_SH)),boot/startup.s
 ISO_APPS := $(if $(filter y,$(call setting,APP_HELLO)),hello) \
             $(if $(filter y,$(call setting,APP_HEXDUMP)),hexdump) \
             $(if $(filter y,$(call setting,APP_MANDELBROT)),mandelbrot) $(if $(filter y,$(call setting,APP_EDIT)),edit)
-OBJECTS := $(addprefix $(BUILD)/,acpi.o block.o boot.o cpu.o crc32.o disk.o drivers.o echo.o ext2.o fat32.o gpt.o ip.o jobs.o kernel.o net.o pages.o pci.o ramfs.o rtc.o runtime.o scheduler.o smp.o user.o vfs.o \
+OBJECTS := $(addprefix $(BUILD)/,acpi.o block.o boot.o cpu.o cpupm.o crc32.o disk.o drivers.o echo.o ext2.o fat32.o gpt.o ip.o jobs.o kernel.o net.o msr.o pages.o pci.o ramfs.o rtc.o runtime.o scheduler.o smp.o user.o vfs.o \
            $(if $(filter y,$(call setting,ATA)),ata.o) \
            $(if $(filter y,$(call setting,VIRTIO_BLK)),virtio_blk.o) \
            $(if $(filter y,$(call setting,VIRTIO_NET)),virtio_net.o) \
@@ -127,11 +127,12 @@ $(BUILD)/%.o: src/%.asm src/os_constants.inc | $(BUILD)
 
 $(BUILD)/kernel.o: $(BUILD)/build_id.inc $(BUILD)/wc $(BUILD)/grep src/completion.inc src/completion_operand.inc src/source.inc src/user_abi.inc
 $(BUILD)/block.o $(BUILD)/boot.o $(BUILD)/drivers.o $(BUILD)/kernel.o $(BUILD)/net.o: $(KERNEL_CONFIG)
+$(BUILD)/boot.o $(BUILD)/scheduler-boot.o: src/uefi_handoff.inc
 $(BUILD)/boot.o $(BUILD)/user.o: src/user_abi.inc
 $(BUILD)/boot.o $(BUILD)/user.o $(BUILD)/jobs.o: src/scheduler.inc
 $(BUILD)/jobs.o $(BUILD)/jobs-reuse.o: src/jobs_io.inc src/user_abi.inc
 $(BUILD)/user.o: src/user_workers.inc src/user_terminal.inc
-DRIVER_INCLUDES := src/user_abi.inc src/terminal_console.inc src/console_frame.inc src/console_edit.inc src/console_input.inc src/history.inc src/reboot_wait.inc
+DRIVER_INCLUDES := src/user_abi.inc src/terminal_console.inc src/console_frame.inc src/console_wrap.inc src/console_edit.inc src/console_input.inc src/history.inc src/reboot.inc src/reboot_wait.inc
 ifeq ($(call setting,FRAMEBUFFER_CONSOLE),y)
 DRIVER_INCLUDES += src/framebuffer.inc src/font8x8.inc
 $(BUILD)/boot.o $(BUILD)/scheduler-boot.o: src/framebuffer_mapping.inc
@@ -162,7 +163,43 @@ os-check: $(KERNEL)
 	readelf -l $(KERNEL)
 
 # Start the longer suites first when running with parallel make.
-test: test-edit os-check test-ext2 test-storage test-network test-console-and-storage test-source test-acpi-power test-boot test-pages test-smp test-ramfs test-user test-hexdump test-tftp test-mandelbrot test-scheduler test-jobs test-pipe test-redirect test-virtio-blk test-reboot test-framebuffer
+test: test-wrap test-uefi test-cpupm test-highmem test-edit os-check test-ext2 test-storage test-network test-console-and-storage test-source test-acpi-power test-boot test-pages test-smp test-ramfs test-user test-hexdump test-tftp test-mandelbrot test-scheduler test-jobs test-pipe test-redirect test-virtio-blk test-reboot test-framebuffer
+
+$(BUILD)/cpupm-test-core.o: src/cpupm.asm src/os_constants.inc | $(BUILD)
+	$(NASM) -f elf64 -Isrc/ -DTEST_CPU_PM $< -o $@
+
+$(BUILD)/cpupm-test.o: tests/cpupm.asm | $(BUILD)
+	$(NASM) -f elf64 $< -o $@
+
+$(BUILD)/cpupm-test: $(BUILD)/cpupm-test.o $(BUILD)/cpupm-test-core.o
+	$(LD) -m elf_x86_64 -z noexecstack $^ -o $@
+
+$(BUILD)/cpupm-guest.o: tests/cpupm_guest.asm | $(BUILD)
+	$(NASM) -f elf64 $< -o $@
+
+$(BUILD)/cpupm-guest.elf64: $(filter-out $(BUILD)/cpupm.o,$(OBJECTS)) $(BUILD)/cpupm-test-core.o $(BUILD)/cpupm-guest.o src/linker.ld
+	$(LD) -m elf_x86_64 -T src/linker.ld -z max-page-size=0x1000 -z noexecstack --wrap=cpu_pm_init --wrap=msr_read_safe --wrap=msr_write_safe $(filter %.o,$^) -o $@
+
+$(BUILD)/cpupm-guest.elf: $(BUILD)/cpupm-guest.elf64
+	$(OBJCOPY) --strip-all -O elf32-i386 $< $@
+
+.PHONY: test-cpupm
+test-cpupm: $(BUILD)/cpupm-test $(KERNEL) $(BUILD)/cpupm-guest.elf
+	$(BUILD)/cpupm-test
+	bash tests/cpupm_boot.sh "$(KERNEL)" "$(BUILD)/cpupm-guest.elf"
+
+$(BUILD)/highmem-fixture.o: tests/highmem_fixture.asm src/os_constants.inc | $(BUILD)
+	$(NASM) -f elf64 -Isrc/ $< -o $@
+
+$(BUILD)/highmem.elf64: $(OBJECTS) $(BUILD)/highmem-fixture.o src/linker.ld
+	$(LD) -m elf_x86_64 -T src/linker.ld -z max-page-size=0x1000 -z noexecstack --wrap=ramfs_mount $(filter %.o,$^) -o $@
+
+$(BUILD)/highmem.elf: $(BUILD)/highmem.elf64
+	$(OBJCOPY) --strip-all -O elf32-i386 $< $@
+
+.PHONY: test-highmem
+test-highmem: $(BUILD)/highmem.elf
+	bash tests/highmem_boot.sh "$<"
 
 $(BUILD)/reboot-wait-test.o: tests/reboot_wait.asm src/reboot_wait.inc | $(BUILD)
 	$(NASM) -f elf64 -Isrc/ $< -o $@
@@ -179,9 +216,25 @@ $(BUILD)/no-reset.elf64: $(filter-out $(BUILD)/drivers.o,$(OBJECTS)) $(BUILD)/no
 $(BUILD)/no-reset.elf: $(BUILD)/no-reset.elf64
 	$(OBJCOPY) --strip-all -O elf32-i386 $< $@
 
-test-reboot: $(BUILD)/reboot-wait-test $(BUILD)/no-reset.elf
+$(BUILD)/reboot-kbc.o: REBOOT_TEST_FLAGS := -DREBOOT_SKIP_CF9
+$(BUILD)/reboot-triple.o: REBOOT_TEST_FLAGS := -DREBOOT_SKIP_CF9 -DREBOOT_SKIP_8042
+$(BUILD)/reboot-kbc.o $(BUILD)/reboot-triple.o: src/drivers.asm $(KERNEL_CONFIG) src/os_constants.inc $(DRIVER_INCLUDES)
+	$(NASM) -f elf64 -Isrc/ -I$(BUILD)/ $(REBOOT_TEST_FLAGS) $< -o $@
+
+$(BUILD)/reboot-kbc.elf64: $(BUILD)/reboot-kbc.o
+$(BUILD)/reboot-triple.elf64: $(BUILD)/reboot-triple.o
+$(BUILD)/reboot-kbc.elf64 $(BUILD)/reboot-triple.elf64: $(filter-out $(BUILD)/drivers.o,$(OBJECTS)) src/linker.ld
+	$(LD) -m elf_x86_64 -T src/linker.ld -z max-page-size=0x1000 -z noexecstack $(filter %.o,$^) -o $@
+
+$(BUILD)/reboot-kbc.elf: $(BUILD)/reboot-kbc.elf64
+$(BUILD)/reboot-triple.elf: $(BUILD)/reboot-triple.elf64
+$(BUILD)/reboot-kbc.elf $(BUILD)/reboot-triple.elf:
+	$(OBJCOPY) --strip-all -O elf32-i386 $< $@
+
+test-reboot: $(BUILD)/reboot-wait-test $(BUILD)/no-reset.elf $(KERNEL) $(BUILD)/reboot-kbc.elf $(BUILD)/reboot-triple.elf
 	$(BUILD)/reboot-wait-test
 	bash tests/reboot_boot.sh "$(BUILD)/no-reset.elf"
+	bash tests/reboot_paths.sh "$(BUILD)"
 
 $(BUILD)/framebuffer-fixture.o: tests/framebuffer_fixture.asm src/os_constants.inc src/framebuffer.inc src/font8x8.inc | $(BUILD)
 	$(NASM) -f elf64 -Isrc/ $< -o $@
@@ -191,6 +244,10 @@ $(BUILD)/framebuffer-test: tests/framebuffer.c $(BUILD)/framebuffer-fixture.o
 
 $(BUILD)/framebuffer-cursor: tests/framebuffer_cursor.c | $(BUILD)
 	$(HOSTCC) -std=c11 -O2 -Wall -Wextra -Werror $< -o $@
+
+.PHONY: test-wrap
+test-wrap: $(KERNEL)
+	bash tests/wrap_boot.sh "$(BUILD)"
 
 test-edit: $(KERNEL) $(BUILD)/edit.tar
 	bash tests/edit_boot.sh "$(BUILD)"
@@ -535,6 +592,41 @@ os-run: $(KERNEL)
 	$(QEMU) -enable-kvm -cpu host -m $(RAM) -smp $(SMP) -nic none \
 		-kernel $(KERNEL) $(if $(INITRAMFS),-initrd "$(INITRAMFS)") \
 		-display none -serial stdio -monitor none
+
+.PHONY: test-uefi
+$(BUILD)/framebuffer-native.img: $(BUILD)/BOOTX64.EFI $(BUILD)/baremetal-os.elf64 $(BUILD)/mandelbrot.tar tools/mkuefi.sh
+	bash tools/mkuefi.sh "$@" "$(BUILD)/baremetal-os.elf64" "$(BUILD)/BOOTX64.EFI" "$(BUILD)/mandelbrot.tar"
+
+test-uefi: $(BUILD)/baremetal-os-uefi.img $(BUILD)/hello $(BUILD)/framebuffer-native.img $(BUILD)/framebuffer-cursor
+	bash tests/uefi_boot.sh "$(BUILD)"
+	bash tests/framebuffer_boot.sh "$(BUILD)" "$(BUILD)/framebuffer-native.img"
+
+.PHONY: os-uefi
+os-uefi: $(BUILD)/baremetal-os-uefi.img
+
+$(BUILD)/BOOTX64.EFI: src/uefi_loader.asm src/uefi_handoff.inc src/os_constants.inc | $(BUILD)
+	$(NASM) -w+error -f bin -Isrc/ $< -o $@
+
+# Track archive selection and bytes, including replacement with an older file.
+UEFI_ARCHIVE_CONFIG := $(BUILD)/uefi_archive_config
+UEFI_ARCHIVE_CONTENTS := $(strip $(INITRAMFS) $(if $(INITRAMFS),$(shell test -f $(call quote,$(INITRAMFS)) && sha256sum < $(call quote,$(INITRAMFS)))))
+ifneq ($(strip $(file <$(UEFI_ARCHIVE_CONFIG))),$(UEFI_ARCHIVE_CONTENTS))
+$(UEFI_ARCHIVE_CONFIG): force-config
+endif
+$(UEFI_ARCHIVE_CONFIG): | $(BUILD)
+	@printf '%s\n' $(call quote,$(UEFI_ARCHIVE_CONTENTS)) > "$@.tmp"
+	@mv "$@.tmp" "$@"
+
+$(BUILD)/baremetal-os-uefi.img: $(BUILD)/BOOTX64.EFI $(BUILD)/baremetal-os.elf64 $(IMAGE_CONFIG) $(UEFI_ARCHIVE_CONFIG) $(addprefix $(BUILD)/,$(ISO_APPS)) $(ISO_STARTUP) $(INITRAMFS) tools/mkuefi.sh
+	@set -eu; \
+	stage=$$(mktemp -d "$(BUILD)/uefi.XXXXXX"); \
+	trap 'rm -rf "$$stage"' EXIT; \
+	archive=$(call quote,$(INITRAMFS)); \
+	if test -z "$$archive" && test -n '$(strip $(ISO_APPS) $(ISO_STARTUP))'; then \
+		archive="$$stage/ramfs.tar"; \
+		tar --format=ustar --dereference -cf "$$archive" -C "$(BUILD)" $(ISO_APPS) $(if $(ISO_STARTUP),-C "$(abspath boot)" startup.sh); \
+	fi; \
+	bash tools/mkuefi.sh "$@" "$(BUILD)/baremetal-os.elf64" "$(BUILD)/BOOTX64.EFI" "$$archive"
 
 os-iso: $(BUILD)/baremetal-os.iso
 

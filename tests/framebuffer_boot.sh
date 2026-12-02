@@ -130,8 +130,13 @@ check_graphics() {
     capture '24,11' interrupted
 }
 
+if [[ -n ${2:-} ]]; then
+    image_args=(-snapshot -drive "format=raw,file=$(realpath "$2")")
+else
+    image_args=(-cdrom "$build/framebuffer-test.iso")
+fi
 for machine in pc q35; do
     run_guest "$machine OVMF framebuffer" 1 128M check_graphics \
         -machine "$machine" -bios /usr/share/ovmf/OVMF.fd -vga std \
-        -cdrom "$build/framebuffer-test.iso" -monitor "unix:$files/monitor,server=on,wait=off"
+        "${image_args[@]}" -monitor "unix:$files/monitor,server=on,wait=off"
 done

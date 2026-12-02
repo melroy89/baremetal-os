@@ -12,7 +12,7 @@ default rel
 %define COMMAND_PROGRAM 4
 
 extern g_mb_magic
-extern g_mb_info
+extern g_mb_info, g_boot_native_uefi
 extern g_smp_total_cpus
 extern g_smp_online_cpus
 extern smp_stack_pages
@@ -24,7 +24,7 @@ extern vga_clear
 extern framebuffer_init
 %endif
 extern console_putc
-extern console_clear
+extern console_clear, command_wrap
 extern console_write_cstr
 extern console_input_init, acpi_power_init, acpi_power_take
 extern console_readline, console_cancel_end
@@ -38,7 +38,8 @@ extern pages_free
 extern str_eq
 extern write_u64
 extern qemu_shutdown
-extern qemu_reboot
+extern qemu_reboot, reboot_requested
+extern cpu_pm_init, cpu_pm_boot, command_clock, command_turbo
 extern command_cpu
 extern command_crc32, command_crc32range
 extern command_lspci
@@ -79,12 +80,18 @@ kernel_main:
     cmp     dword [rel g_mb_magic], MB_BOOTLOADER_MAGIC
     jne     .bad_boot
     lea     rdi, [rel event_multiboot]
+    cmp     byte [rel g_boot_native_uefi], 0
+    je      .record_handoff
+    lea     rdi, [rel event_native_uefi]
+.record_handoff:
     call    record_boot_event
     call    timer_init
     lea     rdi, [rel event_timer]
     call    record_boot_event
+    call    cpu_pm_init
     mov     edi, [rel g_mb_info]
     call    smp_init
+    call    cpu_pm_boot
     mov     edi, [rel g_mb_info]
     call    ramfs_mount
     mov     eax, [rel g_smp_online_cpus]
@@ -113,6 +120,12 @@ kernel_main:
     call    command_source
 
 .prompt:
+    xor     eax, eax
+    xchg    al, [rel reboot_requested]
+    test    al, al
+    jz      .power_check
+    call    command_reboot
+.power_check:
     call    acpi_power_take
     test    eax, eax
     jnz     .halt
@@ -124,6 +137,8 @@ kernel_main:
     test    eax, eax
     pop     rax
     jnz     .halt
+    cmp     rax, -3
+    je      .prompt
     cmp     rax, LINE_TOO_LONG
     je      .too_long
     test    rax, rax
@@ -522,6 +537,8 @@ help_text:
     help_row "help",     "Show console commands"
     help_row "info",     "Show CPU and usable memory information"
     help_row "cpu",      "Show boot CPU capabilities and processors started"
+    help_row "clock",    "Show TSC and effective CPU frequency"
+    help_row "turbo",    "Show policy; turbo on|off changes all online cores"
     help_row "cpu ping", "Check which secondary CPUs respond"
     help_row "mem",      "Show pages managed, used and free by the kernel"
     help_row "memmap",   "Show the Multiboot memory map"
@@ -561,6 +578,7 @@ help_text:
     help_row "fg ID",    "Bring a job to the foreground"
     help_row "kill ID",  "Cancel a job and its threads"
     help_row "version",  "Show the kernel version and build identifier"
+    help_row "wrap",     "Word wrapping on|off for display output"
     help_row "clear",    "Clear the console"
     help_row "reboot",   "Restart the machine"
     help_row "halt",     "Power off the machine (also quit or exit)"
@@ -581,6 +599,7 @@ reboot_text:       db "Rebooting...", 10, 0
 reboot_failed:     db "Reboot failed. Devices have already been shut down.", 10, 0
 version_text:      db "Bare Metal OS 2.4.0 (x86-64)", 10, "Build: ", BUILD_ID, 10, 0
 log_text:          db "Boot log", 10, 0
+event_native_uefi: db "Native UEFI handoff accepted.", 10, 0
 event_multiboot:   db "Multiboot handoff accepted.", 10, 0
 event_timer:       db "Timer initialized.", 10, 0
 event_smp:         db "CPU startup complete.", 10, 0
@@ -588,6 +607,8 @@ event_console:     db "Console input ready.", 10, 0
 
 help_name:         db "help", 0
 info_name:         db "info", 0
+clock_name:        db "clock", 0
+turbo_name:        db "turbo", 0
 cpu_name:          db "cpu", 0
 mem_name:          db "mem", 0
 memmap_name:       db "memmap", 0
@@ -622,6 +643,7 @@ uptime_name:       db "uptime", 0
 log_name:          db "log", 0
 history_name:      db "history", 0
 version_name:      db "version", 0
+wrap_name:         db "wrap", 0
 clear_name:        db "clear", 0
 reboot_name:       db "reboot", 0
 halt_name:         db "halt", 0
@@ -648,6 +670,8 @@ commands:
     dq help_name, command_help, COMMAND_DURING_IO
     dq info_name, command_info, COMMAND_DURING_IO
     dq cpu_name, command_cpu, 1
+    dq clock_name, command_clock, 0
+    dq turbo_name, command_turbo, COMMAND_ARGS
     dq mem_name, command_mem, COMMAND_DURING_IO
     dq memmap_name, command_memmap, COMMAND_DURING_IO
     dq lspci_name, command_lspci, 1
@@ -685,6 +709,7 @@ commands:
     dq fg_name, command_fg, COMMAND_ARGS | COMMAND_DURING_IO
     dq kill_name, command_kill, COMMAND_ARGS | COMMAND_DURING_IO
     dq version_name, command_version, COMMAND_DURING_IO
+    dq wrap_name, command_wrap, COMMAND_ARGS | COMMAND_DURING_IO
     dq clear_name, console_clear, COMMAND_DURING_IO
     dq reboot_name, command_reboot, COMMAND_DURING_IO
     dq halt_name, command_halt, COMMAND_DURING_IO

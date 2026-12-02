@@ -4,7 +4,8 @@ default rel
 
 %include "os_constants.inc"
 
-%define BITMAP_WORDS (HIGH_MMIO_BASE / PAGE_SIZE / 64)
+%define BITMAP_WORDS (PHYS_MAP_END / PAGE_SIZE / 64)
+%define LOW_BITMAP_WORDS (HIGH_MMIO_BASE / PAGE_SIZE / 64)
 %define LOW_MEMORY_END 0x100000
 
 extern _kernel_start
@@ -12,7 +13,7 @@ extern memory_map_walk
 
 section .text
 global page_init
-global page_alloc
+global page_alloc, page_alloc_any
 global page_free
 global pages_managed
 global pages_free
@@ -29,6 +30,7 @@ page_init:
     mov     [rel pages_managed], rax
     mov     [rel pages_free], rax
     mov     [rel next_word], eax
+    mov     dword [rel next_high_word], LOW_PHYS_END / PAGE_SIZE / 64
     lea     rdi, [rel managed_bitmap]
     mov     ecx, BITMAP_WORDS
     rep     stosq
@@ -38,7 +40,7 @@ page_init:
 
     test    rbx, rbx
     jz      .done
-    mov     rax, PHYS_MAP_END - MBI_SIZE
+    mov     rax, LOW_PHYS_END - MBI_SIZE
     cmp     rbx, rax
     ja      .done
 
@@ -47,6 +49,11 @@ page_init:
     call    memory_map_walk
     cmp     eax, 1
     jne     .done
+
+    ; Never allocate the legacy APIC/MMIO window, even in a permissive map.
+    mov     edi, HIGH_MMIO_BASE
+    mov     esi, LOW_PHYS_END - HIGH_MMIO_BASE
+    call    reserve_range
 
     ; Reserved ranges override usable ranges regardless of their order.
     mov     rdi, rbx
@@ -111,7 +118,7 @@ reserve_modules:
     jz      .invalid
     imul    rsi, MB_MODULE_SIZE
     lea     rax, [rdi + rsi]
-    mov     rdx, PHYS_MAP_END
+    mov     rdx, LOW_PHYS_END
     cmp     rax, rdx
     ja      .invalid
 
@@ -153,7 +160,7 @@ add_usable_entry:
     mov     rdi, [rdi + 4]
     test    rsi, rsi
     jz      .done
-    mov     eax, HIGH_MMIO_BASE
+    mov     rax, PHYS_MAP_END
     cmp     rdi, rax
     jae     .done
     sub     rax, rdi
@@ -186,7 +193,7 @@ remove_reserved_entry:
 reserve_range:
     test    rsi, rsi
     jz      .done
-    mov     eax, HIGH_MMIO_BASE
+    mov     rax, PHYS_MAP_END
     cmp     rdi, rax
     jae     .done
     sub     rax, rdi
@@ -206,16 +213,39 @@ reserve_range:
 .done:
     ret
 
-; Return a physical address in rax, or zero on exhaustion.
+; Legacy page_alloc guarantees a below-MMIO address for 32-bit metadata and DMA.
+; page_alloc_any prefers high RAM, then falls back to the same low pool.
+page_alloc_any:
+    call    lock_pages
+    cmp     qword [rel pages_free], 0
+    je      page_alloc.empty
+    lea     rdx, [rel free_bitmap]
+    mov     eax, [rel next_high_word]
+.high_scan:
+    cmp     eax, BITMAP_WORDS
+    jb      .high_word
+    mov     [rel next_high_word], eax
+    jmp     page_alloc.low_locked
+.high_word:
+    mov     rcx, [rdx + rax * 8]
+    test    rcx, rcx
+    jnz     .high_found
+    inc     eax
+    jmp     .high_scan
+.high_found:
+    mov     [rel next_high_word], eax
+    jmp     page_alloc.take
+
 page_alloc:
     call    lock_pages
-    xor     eax, eax
+.low_locked:
     cmp     qword [rel pages_free], 0
-    je      .done
-
+    je      .empty
     lea     rdx, [rel free_bitmap]
     mov     eax, [rel next_word]
 .scan:
+    cmp     eax, LOW_BITMAP_WORDS
+    jae     .empty
     mov     rcx, [rdx + rax * 8]
     test    rcx, rcx
     jnz     .found
@@ -223,12 +253,16 @@ page_alloc:
     jmp     .scan
 .found:
     mov     [rel next_word], eax
+.take:
     bsf     rcx, rcx
     btr     qword [rdx + rax * 8], rcx
     dec     qword [rel pages_free]
     shl     rax, 6
     add     rax, rcx
     shl     rax, PAGE_SHIFT
+    jmp     .done
+.empty:
+    xor     eax, eax
 .done:
     mov     dword [rel page_lock], 0
     ret
@@ -237,7 +271,7 @@ page_alloc:
 page_free:
     test    rdi, PAGE_SIZE - 1
     jnz     .invalid
-    mov     eax, HIGH_MMIO_BASE
+    mov     rax, PHYS_MAP_END
     cmp     rdi, rax
     jae     .invalid
     shr     rdi, PAGE_SHIFT
@@ -250,6 +284,13 @@ page_free:
     jc      .already_free
     inc     qword [rel pages_free]
     shr     edi, 6
+    cmp     edi, LOW_PHYS_END / PAGE_SIZE / 64
+    jb      .low_free
+    cmp     edi, [rel next_high_word]
+    jae     .done
+    mov     [rel next_high_word], edi
+    jmp     .done
+.low_free:
     cmp     edi, [rel next_word]
     jae     .done
     mov     [rel next_word], edi
@@ -280,6 +321,7 @@ alignb 8
 pages_managed:  resq 1
 pages_free:     resq 1
 next_word:      resd 1
+next_high_word: resd 1
 page_lock:      resd 1
 alignb 8
 managed_bitmap: resq BITMAP_WORDS

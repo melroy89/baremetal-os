@@ -5,7 +5,7 @@ default rel
 
 extern page_init
 extern _kernel_end
-extern page_alloc
+extern page_alloc, page_alloc_any
 extern page_free
 extern pages_managed
 extern pages_free
@@ -84,6 +84,38 @@ _start:
     assert_eq rax, 0x102000
     assert_eq qword [rel pages_free], 0
 
+    ; High RAM is available only through the full-width API. Reserved ranges
+    ; win over usable entries; addresses outside the 16-GiB map are clipped.
+    mov     dword [rel mbi + MBI_MMAP_LENGTH], highmap_end - highmap
+    mov     dword [rel mbi + MBI_MMAP_ADDR], highmap
+    lea     rdi, [rel mbi]
+    lea     rsi, [rel _kernel_end]
+    call    page_init
+    assert_eq qword [rel pages_managed], 2
+    call    page_alloc
+    assert_eq rax, 0                 ; Low pool exhausted, high pool untouched.
+    call    page_alloc_any
+    mov     rbx, LOW_PHYS_END
+    assert_eq rax, rbx
+    mov     rdi, rax
+    call    page_free
+    assert_eq eax, 0
+    call    page_alloc_any
+    assert_eq rax, rbx
+    call    page_alloc_any
+    mov     rbx, PHYS_MAP_END - PAGE_SIZE
+    assert_eq rax, rbx
+    call    page_alloc_any
+    assert_eq rax, 0
+    mov     rdi, PHYS_MAP_END
+    call    page_free
+    assert_eq eax, -1
+    mov     rdi, LOW_PHYS_END + PAGE_SIZE
+    call    page_free
+    assert_eq eax, -1
+    ; Restore the original map for malformed-input cases below.
+    mov     dword [rel mbi + MBI_MMAP_LENGTH], mmap_end - mmap
+    mov     dword [rel mbi + MBI_MMAP_ADDR], mmap
     ; Truncation during the first map pass cannot publish partial results.
     dec     dword [rel mbi + MBI_MMAP_LENGTH]
     lea     rdi, [rel mbi]
@@ -157,3 +189,10 @@ modules:
     dd 0x105800, 0x105801, 0, 0
 align PAGE_SIZE
 metadata_end:
+section .data
+highmap:
+    map_entry LOW_PHYS_END, 2 * PAGE_SIZE, 1
+    map_entry LOW_PHYS_END + PAGE_SIZE, PAGE_SIZE, 2
+    map_entry PHYS_MAP_END - PAGE_SIZE, 2 * PAGE_SIZE, 1
+    map_entry HIGH_MMIO_BASE, LOW_PHYS_END - HIGH_MMIO_BASE, 1
+highmap_end:

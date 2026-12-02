@@ -20,7 +20,8 @@
 %define MBI_SIZE            116
 %define MB_MODULE_SIZE      16
 
-%define PHYS_MAP_END        (1 << 32)
+%define PHYS_MAP_END        (1 << 34)     ; Identity map: 16 GiB
+%define LOW_PHYS_END        (1 << 32)     ; Multiboot and 32-bit device pointers
 %define HIGH_MMIO_BASE       0xFE000000
 %define PAGE_SHIFT          12
 %define PAGE_SIZE           (1 << PAGE_SHIFT)
@@ -99,6 +100,7 @@
 %define APIC_USER_VECTOR    0x42
 %define APIC_SCHED_VECTOR   0x43
 %define APIC_WAKE_VECTOR    0x44
+%define APIC_PM_VECTOR      0x45
 %define APIC_SPURIOUS_VECTOR 0xFF
 
 ; --- SMP AP Trampoline physical addresses (low memory < 1 MiB) ---

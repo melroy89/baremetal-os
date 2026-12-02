@@ -57,7 +57,11 @@ check_bundled() {
     check_count 'wc /ram/data' '1 2 8 /ram/data'
     check_result help 'grep +Print lines containing literal text'
     check_count 'grep two /ram/data' 'one two'
-    printf 'w\t /ram/data\r' >&"$serial_write"
+    # w is now ambiguous between wc and wrap; both candidates must be listed.
+    printf 'w\t' >&"$serial_write"
+    expect_serial $'wc\r?\nwrap\r?\n'
+    expect_serial 'baremetal> w'
+    printf '\025wc\t /ram/data\r' >&"$serial_write"
     expect_serial $'\r?\n1 2 8 /ram/data\r?\n'
     expect_serial 'Program exited with status 0'
     expect_serial 'baremetal> '

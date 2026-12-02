@@ -47,7 +47,7 @@ global smp_ping_drain_irq
 global smp_crc32
 global smp_crc_irq
 global g_smp_apic_base, bsp_apic_id, ap_started
-extern scheduler_ap_entry, scheduler_ap_enabled
+extern scheduler_ap_entry, scheduler_ap_enabled, cpu_pm_init_core
 
 ; rdi = Multiboot info.
 smp_init:
@@ -696,6 +696,8 @@ ap_entry64:
     ; Clean RFLAGS
     push    0
     popfq
+
+    call    cpu_pm_init_core
 
     ; INIT reset leaves local sources masked. Enable the APIC for IPIs
     ; before announcing that this CPU can receive them.

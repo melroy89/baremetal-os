@@ -11,7 +11,7 @@ Bare Metal OS is a small operating system written in x86-64 assembly and designe
 - IDE and modern virtio-blk storage with GPT partition inspection, with writable ext2, FAT32, and a built-in RAM filesystem.
 - Browse multiple mounted volumes with `cd` and `ls`, read files with `cat`, and copy them between volumes with `cp`.
 - IPv4 networking with `virtio-net` and Intel `e1000` adapters, including ARP, UDP, `ping`, DHCP, DNS, and TFTP file transfers.
-- Tools to inspect CPUs, memory, and PCI devices.
+- Tools to inspect CPUs, effective clock frequency, memory, and PCI devices.
 - Optional `make menuconfig` to select network and storage drivers, set DHCP startup behaviour, and bundle apps into the bootable ISO.
 
 ## Download
@@ -130,13 +130,27 @@ make os-iso
 
 The image is `build/baremetal-os.iso`. If you added a GRUB platform after building it, run `make -B os-iso` to rebuild it. To use the ELF or ISO with the run instructions above, run them from the `build/` directory.
 
+### Build a native UEFI image
+
+The optional native loader boots without GRUB. Install `gdisk` and `mtools`, then run `make os-uefi`. This creates `build/baremetal-os-uefi.img`, a GPT disk image with an EFI System Partition. Secure Boot must be disabled.
+
+```sh
+qemu-system-x86_64 -m 128M -smp 4 -nic none \
+  -bios /usr/share/ovmf/OVMF.fd \
+  -drive format=raw,file=build/baremetal-os-uefi.img \
+  -display none -serial stdio -monitor none
+```
+
+Configured bundled apps and startup scripts are included as on the ISO. Use `make os-uefi INITRAMFS=path/to/ramfs.tar` for a custom archive, up to 64 MiB. The native loader accepts the kernel ELF64 at `BOOT/KERNEL.ELF` and an optional `BOOT/RAMFS.TAR`; its EFI application is `EFI/BOOT/BOOTX64.EFI`.
+
 ### Run the tests
+
 
 Run `make test` for the same suite as GitHub Actions, or use a focused target such as `make test-fat32`, `make test-tftp`, or `make test-boot`. Tests use the standard configuration and build separately when a custom configuration is active. The full suite needs the build and ISO tools above, plus QEMU, OVMF, `qemu-img`, `sgdisk`, `dosfstools`, `e2fsprogs`, `socat`, and a host C compiler with libc headers for the TFTP test peer.
 
 ### Kernel overview
 
-At startup, a Multiboot 1 bootloader hands control to the kernel in 32-bit mode. The kernel switches the CPU to 64-bit mode before starting the console.
+Multiboot 1 switches from 32-bit to x86-64; native UEFI enters in 64-bit mode. Both support up to 16 GiB of RAM. RAM files prefer high memory; allocations requiring 32-bit addresses stay below the MMIO window.
 
 The kernel sets up paging and CPU exception handlers and starts additional CPUs through the local APIC. When the CPU list is known and enough pages are available, the allocator supplies one 4 KiB stack page per secondary CPU, counted in `mem`. Other boot paths use stack space reserved by the loader. The boot CPU runs the console and sleeps between input interrupts. When IPv4 is enabled, a timer also wakes it to service Ethernet. Storage uses polled I/O.
 

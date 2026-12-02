@@ -9,6 +9,7 @@
 %endmacro
 
 console_readline:
+    inc     byte [rel console_raw_depth]
     push    rbx
     push    r12
     push    r13
@@ -27,6 +28,8 @@ console_readline:
     call    edit_prompt
 
 .poll:
+    cmp     byte [rel reboot_requested], 0
+    jne     .reboot
     call    acpi_power_poll
     test    eax, eax
     jnz     .host_power
@@ -66,6 +69,10 @@ console_readline:
     call    scheduler_bsp_idle
     mov     r14d, 3
     jmp     .poll
+
+.reboot:
+    mov     rax, -3
+    jmp     .return
 
 .host_power:
     resume_vga_view
@@ -273,6 +280,7 @@ console_readline:
     call    console_putc
     mov     rax, rbx
 .return:
+    dec     byte [rel console_raw_depth]
     pop     r15
     pop     r14
     pop     r13

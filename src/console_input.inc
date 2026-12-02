@@ -21,16 +21,29 @@ console_device_key:
 %endif
     ret
 
+; Reboot input is latched so I/O can finish its rollback/commit before shutdown.
+console_reboot_key:
+    cmp     eax, 18
+    jne     .done
+    mov     byte [rel reboot_requested], 1
+    mov     byte [rel cancel_pending], 1
+    mov     eax, 3                     ; Cancel the current operation safely.
+.done:
+    ret
+
 console_next_key:
     mov     ecx, [rel input_read]
     cmp     ecx, [rel input_write]
-    je      console_device_key
+    jne     .queued
+    call    console_device_key
+    jmp     console_reboot_key
+.queued:
     lea     rdx, [rel input_events]
     movzx   eax, word [rdx + rcx * 2]
     inc     ecx
     and     ecx, INPUT_QUEUE_SIZE - 1
     mov     [rel input_read], ecx
-    ret
+    jmp     console_reboot_key
 
 console_cancel_begin:
     mov     byte [rel cancel_state], CANCEL_OPEN
@@ -101,6 +114,9 @@ console_cancel_pending:
     cmp     eax, -1
     je      .check_devices
 .key:
+    call    console_reboot_key
+    cmp     byte [rel reboot_requested], 0
+    jne     .interrupt
     cmp     byte [rel terminal_active], 0
     je      .shell_interrupt
     cmp     eax, KEY_TERMINAL_BREAK

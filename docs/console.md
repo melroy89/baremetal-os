@@ -2,7 +2,7 @@
 
 Type `help` at the `baremetal>` prompt for the full list of default commands.
 
-The on-screen console uses VGA on BIOS and a supported GRUB framebuffer on UEFI. It accepts input from a PS/2 keyboard, including the emulated keyboard in QEMU. If the screen or keyboard is unavailable, use an ANSI-compatible serial terminal at least 80 columns wide.
+The on-screen console uses VGA on BIOS and a supported framebuffer on UEFI. It accepts input from a PS/2 keyboard, including the emulated keyboard in QEMU. If the screen or keyboard is unavailable, use an ANSI-compatible serial terminal at least 80 columns wide.
 
 | Keys                                   | Action                                                                                |
 | -------------------------------------- | ------------------------------------------------------------------------------------- |
@@ -14,6 +14,7 @@ The on-screen console uses VGA on BIOS and a supported GRUB framebuffer on UEFI.
 | **Ctrl+D**                             | Delete forward in a draft. At an empty prompt, halt cleanly.                          |
 | **Ctrl+C**                             | Discard the draft, stop a program, or interrupt `cat`, `echo`, `cp`, `mv`, or `tftp`. |
 | **Tab**                                | Complete a command, path, or mount partition using the text before the cursor.        |
+| **Ctrl+R**, serial **BREAK**           | Request a clean reboot after cancelling or finishing the current operation.           |
 | **Page Up**, **Page Down**             | Browse up to 256 rows of on-screen scrollback.                                        |
 
 Long lines scroll horizontally and can be up to 1,023 bytes. In a serial session, use your terminal’s scrollback. File updates continue once they can no longer be cancelled safely.
@@ -25,6 +26,9 @@ Long lines scroll horizontally and can be up to 1,023 bytes. In a serial session
 | `help`                 | Show console commands.                                                  |
 | `info`                 | Show started CPUs and usable RAM.                                       |
 | `cpu`                  | Show the boot CPU model and capabilities.                               |
+| `clock`                | Show TSC MHz and effective core MHz when APERF/MPERF is available.      |
+| `turbo [on\|off]`      | Show policy or request performance/turbo limits on all online cores.    |
+| `wrap [on\|off]`       | Use word or column wrapping for display output; show the current mode.  |
 | `cpu ping`             | Check which secondary CPUs respond.                                     |
 | `mem`                  | Show used and free 4 KiB pages.                                         |
 | `memmap`               | Show the Multiboot memory map.                                          |
@@ -37,6 +41,10 @@ Long lines scroll horizontally and can be up to 1,023 bytes. In a serial session
 | `clear`                | Clear the console and on-screen scrollback.                             |
 | `reboot`               | Restart the guest.                                                      |
 | `halt`, `quit`, `exit` | Power off the guest.                                                    |
+
+Display output wraps by word by default; overlong words wrap by column. Editing, terminal apps, frames, and serial output are unaffected.
+
+`clock` shows TSC and effective MHz (`n/a` without working counters). Supported Intel CPUs default to `turbo on`; `turbo off` disables turbo and caps HWP at guaranteed performance. Firmware, thermals, and hypervisors may limit either policy. Unsupported CPUs retain firmware policy; partial updates are reported.
 
 ## Disk storage
 

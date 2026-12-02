@@ -34,7 +34,7 @@ extern console_write_interruptible, console_cancel_commit
 extern console_write_cstr
 extern console_putc
 extern str_eq
-extern page_alloc
+extern page_alloc, page_alloc_any
 extern page_free
 extern jobs_invalidate_file
 
@@ -56,7 +56,7 @@ ramfs_mount:
     push    r13
     lea     rax, [rel no_archive]
     mov     [rel archive_error], rax
-    mov     rax, PHYS_MAP_END - MBI_SIZE
+    mov     rax, LOW_PHYS_END - MBI_SIZE
     test    rdi, rdi
     jz      .done
     cmp     rdi, rax
@@ -601,7 +601,7 @@ ramfs_reserve_write:
     test    rax, rax
     jnz     .existing
     mov     r13, rdx
-    call    page_alloc
+    call    page_alloc_any
     test    rax, rax
     jz      .out_of_memory
     mov     qword [rax + FILE_NEXT], 0

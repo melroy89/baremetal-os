@@ -23,7 +23,7 @@ framebuffer_init:
     mov     edi, [rel g_mb_info]
     test    edi, edi
     jz      .done
-    cmp     edi, PHYS_MAP_END - MB_FB_RGB_END
+    cmp     edi, LOW_PHYS_END - MB_FB_RGB_END
     ja      .done
     test    dword [rdi + MBI_FLAGS], MB_FB_FLAG
     jz      .done
@@ -72,7 +72,7 @@ framebuffer_init_rgb:
     mul     r9                          ; Two uint32 values fit in uint64.
     add     rax, r15
     jc      .done
-    mov     rdx, PHYS_MAP_END
+    mov     rdx, LOW_PHYS_END
     cmp     rax, rdx
     ja      .done
 

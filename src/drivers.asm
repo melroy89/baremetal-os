@@ -21,6 +21,7 @@ default rel
 %define VGA_RING_BYTES  ((VGA_HISTORY_ROWS + VGA_ROWS) * VGA_ROW_BYTES)
 %include "user_abi.inc"
 
+extern str_eq
 section .text
 
 global serial_init
@@ -35,7 +36,7 @@ global ps2_try_getc
 global console_write, console_write_interruptible
 global console_write_cstr
 global console_putc
-global console_clear
+global console_clear, command_wrap
 global console_input_init
 global console_input_irq
 global net_timer, net_timer_irq
@@ -49,9 +50,9 @@ extern prompt, shell_complete, acpi_power_poll
 global console_readline
 global pit_delay_us
 global timer_init
-global timer_ns
+global timer_ns, g_tsc_hz
 global qemu_shutdown
-global qemu_reboot
+global qemu_reboot, reboot_requested
 global apic_wait_icr
 global apic_send_ipi
 
@@ -180,11 +181,18 @@ serial_try_getc:
     in      al, dx
     cmp     al, 0xFF                    ; No UART on an unpopulated bus
     je      .none
+    test    al, 0x10                    ; A real UART BREAK requests a clean reboot.
+    jnz     .break
     test    al, 0x01                    ; DR (Data Ready)
     jz      .none
     mov     dx, COM1_PORT
     xor     eax, eax
     in      al, dx
+    ret
+.break:
+    mov     dx, COM1_PORT
+    in      al, dx                     ; Drain the BREAK character.
+    mov     eax, 18                    ; Same event as Ctrl+R.
     ret
 .none:
     mov     eax, -1
@@ -360,8 +368,21 @@ vga_emit_ascii:
     cmp     al, 0x7E
     ja      .ret
 
+    cmp     byte [rel wrap_columns], 0
+    jne     .draw
+    cmp     byte [rel console_raw_depth], 0
+    jne     .draw
+    cmp     byte [rel terminal_active], 0
+    jne     .draw
+    cmp     dword [rel vga_col], VGA_COLS - 1
+    jne     .draw
+    cmp     al, ' '
+    je      .draw
+    call    vga_wrap_word
+.draw:
     mov     edi, [rel vga_col]
     mov     ah, [rel vga_attr]
+
     skip_vga .write_ring
     mov     ecx, [rel vga_write_cell]
     add     ecx, edi
@@ -430,6 +451,8 @@ vga_emit_ascii:
     add     dword [rel vga_write_cell], VGA_COLS
 .ret:
     ret
+
+%include "console_wrap.inc"
 
 ; edi = signed number of rows to move back. A zero offset is the live screen.
 vga_page:
@@ -1119,16 +1142,7 @@ timer_ns:
 ; ============================================================================
 ; 5. QEMU reset and poweroff
 ; ============================================================================
-qemu_reboot:
-    mov     dx, PIIX_RESET_PORT
-    mov     al, 0x06                    ; System reset
-%ifndef TEST_REBOOT_NO_RESET
-    out     dx, al
-%else
-    mov     byte [rel test_reboot_attempted], 1
-%endif
-    mov     rdi, [rel reboot_tsc_hz]
-    jmp     reboot_wait
+%include "reboot.inc"
 
 %include "reboot_wait.inc"
 
@@ -1238,3 +1252,52 @@ extern g_mb_magic, g_mb_info, framebuffer_map_uc
 %include "console_input.inc"
 
 %include "terminal_console.inc"
+
+section .bss
+reboot_requested: resb 1
+section .text
+command_wrap:
+    cmp     byte [rdi], 0
+    je      .show
+    push    rbx
+    mov     rbx, rdi
+    lea     rsi, [rel wrap_on]
+    call    str_eq
+    test    eax, eax
+    jnz     .on
+    mov     rdi, rbx
+    lea     rsi, [rel wrap_off]
+    call    str_eq
+    test    eax, eax
+    jz      .usage
+    mov     byte [rel wrap_columns], 1
+    pop     rbx
+    jmp     .show
+.on:
+    mov     byte [rel wrap_columns], 0
+    pop     rbx
+.show:
+%if CONFIG_SERIAL_ONLY
+    lea     rdi, [rel wrap_serial]
+%else
+    lea     rdi, [rel wrap_words_text]
+    cmp     byte [rel wrap_columns], 0
+    je      .print
+    lea     rdi, [rel wrap_columns_text]
+%endif
+.print:
+    jmp     console_write_cstr
+.usage:
+    pop     rbx
+    lea     rdi, [rel wrap_usage]
+    jmp     console_write_cstr
+section .rodata
+wrap_on: db "on", 0
+wrap_off: db "off", 0
+wrap_usage: db "Usage: wrap [on|off]", 10, 0
+wrap_words_text: db "Display wrapping: words", 10, 0
+wrap_columns_text: db "Display wrapping: columns", 10, 0
+wrap_serial: db "Display wrapping unavailable in serial-only builds.", 10, 0
+section .bss
+wrap_columns: resb 1
+console_raw_depth: resb 1

@@ -4,7 +4,7 @@ default rel
 
 %include "os_constants.inc"
 
-%define ACPI_TABLE_LIMIT 0xF0000000
+%define ACPI_TABLE_LIMIT PHYS_MAP_END
 %define SDT_HEADER 36
 %define FADT_MIN 116
 %define ACPI_SCI_IRQ 9
@@ -12,7 +12,7 @@ default rel
 %define ELCR_SLAVE 0x4d1
 %define POWER_BUTTON (1 << 8)
 
-extern timer_ns, device_irq_return
+extern timer_ns, device_irq_return, g_uefi_rsdp
 global acpi_find_table, acpi_power_init, acpi_power_irq
 global acpi_power_poll, acpi_power_take
 
@@ -25,6 +25,17 @@ acpi_find_table:
     push    r13
     push    r14
     mov     ebx, edi
+    mov     rdi, [rel g_uefi_rsdp]
+    test    rdi, rdi
+    jz      .legacy
+    mov     rax, PHYS_MAP_END - 36
+    cmp     rdi, rax
+    ja      .legacy
+    mov     esi, 36
+    call    find_rsdp_in_range
+    test    rax, rax
+    jnz     .found
+.legacy:
     movzx   edi, word [abs 0x40e]
     shl     edi, 4
     cmp     edi, 0x80000
@@ -43,7 +54,8 @@ acpi_find_table:
     jz      .done
 .found:
     mov     r12, rax
-    cmp     rax, 0x100000 - 36
+    mov     rdx, PHYS_MAP_END - 36
+    cmp     rax, rdx
     ja      .rsdt
     cmp     byte [rax + 15], 2
     jb      .rsdt
@@ -103,7 +115,7 @@ acpi_find_table:
 acpi_validate_sdt:
     test    rdi, rdi
     jz      .bad
-    mov     eax, ACPI_TABLE_LIMIT - SDT_HEADER
+    mov     rax, ACPI_TABLE_LIMIT - SDT_HEADER
     cmp     rdi, rax
     ja      .bad
     cmp     [rdi], edx
@@ -114,7 +126,7 @@ acpi_validate_sdt:
     cmp     ecx, 65536
     ja      .bad
     lea     rax, [rdi + rcx]
-    mov     edx, ACPI_TABLE_LIMIT
+    mov     rdx, ACPI_TABLE_LIMIT
     cmp     rax, rdx
     ja      .bad
     push    rcx

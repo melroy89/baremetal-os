@@ -2,6 +2,7 @@
 ; The foreground program owns these rows until it prints ordinary text.
 global console_present_text
 console_present_text:
+    inc     byte [rel console_raw_depth]
     push    rbx
     push    rbp
     push    r12
@@ -109,6 +110,7 @@ console_present_text:
     call    framebuffer_present
 %endif
 .return:
+    dec     byte [rel console_raw_depth]
     add     rsp, 8
 %if !CONFIG_SERIAL_ONLY
     pop     r15

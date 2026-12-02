@@ -4,6 +4,7 @@
 %include "kernel_config.inc"
 %include "user_abi.inc"
 %include "scheduler.inc"
+%include "uefi_handoff.inc"
 
 extern _bss_start
 extern _bss_end
@@ -20,6 +21,7 @@ extern user_syscall, user_fault, user_worker_irq, user_ap_irq_return
 extern scheduler_syscall, scheduler_fault
 extern scheduler_pit_irq, scheduler_lapic_irq, scheduler_wake_irq
 extern scheduler_spurious_irq, scheduler_console_irq
+extern msr_read_instruction, msr_write_instruction, cpu_pm_irq
 extern jobs_roots, jobs_roots_end
 %ifdef SCHEDULER_FIXTURE
 extern scheduler_fixture_main
@@ -30,7 +32,7 @@ global gdt64_ptr
 global idt64_ptr
 global pml4_table
 global g_mb_magic
-global g_mb_info
+global g_mb_info, g_uefi_rsdp, g_boot_native_uefi
 global g_boot_tsc
 global bsp_tss
 global pci_irq_return, device_irq_return
@@ -49,6 +51,11 @@ section .multiboot align=4
     dd MB_HEADER_FLAGS
     dd MB_HEADER_CHECKSUM
 %endif
+
+; A separate entry descriptor lets the EFI loader validate its destination.
+align 8
+    dq UEFI_KHDR_MAGIC, uefi_entry64
+    dd UEFI_HANDOFF_VERSION, 0
 
 ; ============================================================================
 ; 32-bit Protected Mode Bootstrap
@@ -90,18 +97,18 @@ _start:
     or      eax, 0x03
     mov     [pml4_table], eax
 
-    ; PDPT[0..3] -> pd_tables[0..3] | Present | Writable (0x03)
+    ; PDPT[0..15] -> sixteen page directories, covering 16 GiB.
     mov     eax, pd_tables
     or      eax, 0x03
-    mov     [pdpt_table + 0], eax
+    xor     ecx, ecx
+.pdpt:
+    mov     [pdpt_table + ecx * 8], eax
     add     eax, 4096
-    mov     [pdpt_table + 8], eax
-    add     eax, 4096
-    mov     [pdpt_table + 16], eax
-    add     eax, 4096
-    mov     [pdpt_table + 24], eax
+    inc     ecx
+    cmp     ecx, 16
+    jb      .pdpt
 
-    ; Fill all 4 * 512 = 2048 PD entries with 2 MiB huge pages (0..4 GiB)
+    ; Fill 16 * 512 entries. Only the legacy top-of-4-GiB MMIO hole is UC.
     ; Entries 0..2031 (0x00000000..0xFDFFFFFF): flags 0x83 (P | RW | PS)
     ; Entries 2032..2047 (0xFE000000..0xFFFFFFFF): flags 0x9B (P | RW | PWT | PCD | PS)
     ;   -> Strong Uncacheable (UC) for Local APIC (0xFEE00000) & IOAPIC MMIO!
@@ -111,18 +118,23 @@ _start:
 .fill_pd:
     mov     eax, ebx
     cmp     ecx, HIGH_MMIO_BASE >> 21
-    jae     .mmio_flags
+    jb      .ram_flags
+    cmp     ecx, LOW_PHYS_END >> 21
+    jb      .mmio_flags
+.ram_flags:
     or      eax, 0x83
     jmp     .store_pde
 .mmio_flags:
     or      eax, 0x9B
 .store_pde:
     mov     [edi], eax
-    mov     dword [edi + 4], 0          ; upper 32 bits = 0 (all < 4 GiB)
+    mov     edx, ecx
+    shr     edx, 11
+    mov     [edi + 4], edx             ; physical address bits 32..33
     add     edi, 8
     add     ebx, 0x00200000             ; +2 MiB
     inc     ecx
-    cmp     ecx, 2048
+    cmp     ecx, 8192
     jb      .fill_pd
 
     ; Load CR3 with PML4 physical address
@@ -155,6 +167,84 @@ _start:
 section .text
 bits 64
 default rel
+
+; RDI points to a persistent handoff below 4 GiB. Firmware has already exited.
+uefi_entry64:
+    cli
+    cld
+    mov     r12, rdi
+    mov     eax, -HO_SIZEOF
+    cmp     r12, rax
+    ja      .bad
+    mov     rax, HANDOFF_MAGIC
+    cmp     [r12 + HO_MAGIC], rax
+    jne     .bad
+    cmp     dword [r12 + HO_VERSION], UEFI_HANDOFF_VERSION
+    jne     .bad
+    cmp     dword [r12 + HO_STRUCT_SIZE], HO_SIZEOF
+    jne     .bad
+    mov     rax, cr4
+    test    eax, 1 << 12                ; Five-level firmware paging is unsupported.
+    jnz     .bad
+    lea     rdi, [rel _bss_start]
+    lea     rcx, [rel _bss_end]
+    sub     rcx, rdi
+    shr     rcx, 3
+    xor     eax, eax
+    rep     stosq
+    lea     rsp, [rel bsp_stack_top]
+    mov     dword [rel g_mb_magic], MB_BOOTLOADER_MAGIC
+    mov     rax, [r12 + HO_MBI_PTR]
+    mov     [rel g_mb_info], eax
+    mov     rax, [r12 + HO_RSDP]
+    mov     [rel g_uefi_rsdp], rax
+    mov     byte [rel g_boot_native_uefi], 1
+    rdtsc
+    mov     [rel g_boot_tsc], eax
+    mov     [rel g_boot_tsc + 4], edx
+    lea     rax, [rel pdpt_table + 3]
+    mov     [rel pml4_table], rax
+    lea     rdi, [rel pdpt_table]
+    lea     rax, [rel pd_tables + 3]
+    mov     ecx, 16
+.pdpt:
+    stosq
+    add     rax, PAGE_SIZE
+    loop    .pdpt
+    lea     rdi, [rel pd_tables]
+    xor     ecx, ecx
+.pd:
+    mov     rax, rcx
+    shl     rax, 21
+    or      rax, 0x83
+    cmp     ecx, HIGH_MMIO_BASE >> 21
+    jb      .store
+    cmp     ecx, LOW_PHYS_END >> 21
+    jae     .store
+    or      al, 0x18
+.store:
+    stosq
+    inc     ecx
+    cmp     ecx, PHYS_MAP_END >> 21
+    jb      .pd
+    lgdt    [rel gdt64_ptr]
+    ; Reload CS as well as the data selectors after leaving firmware's GDT.
+    push    qword 0x08
+    lea     rax, [rel .own_gdt]
+    push    rax
+    retfq
+.own_gdt:
+    mov     rax, cr4
+    btr     rax, 17                     ; No firmware PCID context survives.
+    btr     rax, 7                      ; Flush firmware global translations.
+    mov     cr4, rax
+    lea     rax, [rel pml4_table]
+    mov     cr3, rax
+    jmp     long_mode_start
+.bad:
+    cli
+    hlt
+    jmp     .bad
 
 long_mode_start:
     mov     ax, 0x10
@@ -358,7 +448,28 @@ ISR_NOERR 9
 ISR_ERR   10
 ISR_ERR   11
 ISR_ERR   12
-ISR_ERR   13
+isr_stub_13:
+    ; Hardware frame: error, RIP, CS, RFLAGS. Check CPL and exact fault RIP.
+    test    byte [rsp + 16], 3
+    jnz     .normal
+    push    rax
+    lea     rax, [rel msr_read_instruction]
+    cmp     [rsp + 16], rax
+    je      .recover
+    lea     rax, [rel msr_write_instruction]
+    cmp     [rsp + 16], rax
+    jne     .restore
+.recover:
+    pop     rax
+    add     qword [rsp + 8], 2
+    or      qword [rsp + 24], 1       ; Return failure in CF.
+    add     rsp, 8
+    iretq
+.restore:
+    pop     rax
+.normal:
+    push    qword 13
+    jmp     isr_common
 ISR_ERR   14
 ISR_NOERR 15
 ISR_NOERR 16
@@ -439,6 +550,7 @@ isr_stub_table:
     times APIC_SCHED_VECTOR - ($ - isr_stub_table) / 8 dq 0
     dq scheduler_lapic_irq
     dq scheduler_wake_irq
+    dq cpu_pm_irq
     times USER_SYSCALL_VECTOR - ($ - isr_stub_table) / 8 dq 0
 %ifdef SCHEDULER_FIXTURE
     dq scheduler_syscall
@@ -461,7 +573,7 @@ section .bss
 alignb 4096
 pml4_table:     resb 4096
 pdpt_table:     resb 4096
-pd_tables:      resb 4 * 4096           ; 4 x 512 x 2 MiB = 4 GiB identity map
+pd_tables:      resb 16 * 4096          ; 16 GiB identity map
 
 alignb 16
 idt64:          resb IDT_ENTRIES * 16
@@ -473,6 +585,9 @@ bsp_stack_top:
 
 alignb 8
 g_boot_tsc:     resq 1
+g_uefi_rsdp:    resq 1
+g_boot_native_uefi: resb 1
+alignb 4
 g_mb_magic:     resd 1
 g_mb_info:      resd 1
 

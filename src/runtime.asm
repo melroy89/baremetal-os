@@ -39,7 +39,7 @@ memory_map_walk:
     test    r13, r13
     jz      .malformed
     add     r13, r12
-    mov     rax, PHYS_MAP_END
+    mov     rax, LOW_PHYS_END
     cmp     r13, rax
     ja      .malformed
 
