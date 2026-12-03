@@ -99,3 +99,8 @@ timeout_text: db "Timed out waiting for Ctrl+C.", 10, 0
 
 section .bss
 flush_countdown: resb 1
+
+%include "tests/block_range_fixture.inc"
+section .text
+fixture_range block_write
+fixture_range block_read

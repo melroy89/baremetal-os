@@ -1,113 +1,297 @@
 ; Match a built-in or an explicit program path at the start of the draft.
 ; Return the active bounds in rdi/rsi and completion mode in r15d.
+; Profiles are referenced by the command registry, not handler addresses.
+complete_file equ completion_operand.file
+complete_ls equ completion_operand.directory
+complete_directory equ completion_operand.directory
+complete_ext_path equ completion_operand.ext_path
+complete_two equ completion_operand.two_words
+complete_link equ completion_operand.link
+complete_truncate equ completion_operand.truncate
+complete_range equ completion_operand.range
+complete_echo equ completion_operand.echo
+complete_partition equ completion_operand.partition
+complete_mounts equ completion_operand.mounts
+complete_disk equ completion_operand.disk
+complete_df equ completion_operand.df
+complete_wc equ completion_operand.generic
+complete_grep equ completion_operand.grep
+complete_time equ completion_operand.time
+complete_tftp equ completion_operand.tftp
+complete_net equ completion_operand.net
+
 completion_operand:
     mov     byte [rel completion_ext_only], 0
     mov     byte [rel completion_quote], 0
     lea     r10, [r12 + r13]
     mov     rdi, r12
+    mov     rsi, r12
+    xor     edx, edx
+    xor     r9d, r9d
+.context:
+    cmp     rsi, r10
+    jae     .context_end
+    mov     al, [rsi]
+    cmp     al, 0x5C
+    jne     .context_quote
+    test    edx, edx
+    jz      .context_next
+    cmp     byte [rsi + 1], '"'
+    je      .context_escape
+    cmp     byte [rsi + 1], 0x5C
+    jne     .context_next
+.context_escape:
+    inc     rsi
+    jmp     .context_next
+.context_quote:
+    cmp     al, '"'
+    jne     .context_operator
+    xor     edx, 1
+    jmp     .context_next
+.context_operator:
+    test    edx, edx
+    jnz     .context_next
+    cmp     al, '&'
+    je      .none
+    cmp     al, '|'
+    jne     .context_output
+    lea     rdi, [rsi + 1]
+    xor     r9d, r9d
+.context_output:
+    cmp     al, '>'
+    jne     .context_next
+    lea     r9, [rsi + 1]
+.context_next:
+    inc     rsi
+    jmp     .context
+.context_end:
+    test    r9, r9
+    jz      .command_start
+    mov     rdi, r9
     call    completion_skip_spaces
-    cmp     word [rdi], './'
-    je      .path
-    cmp     word [rdi], '..'
-    jne     .leading_slash
-    cmp     byte [rdi + 2], '/'
-    je      .path
-.leading_slash:
-    cmp     byte [rdi], '/'
-    jne     .command
-    inc     rdi
-    call    completion_plain_word
-    mov     rcx, rsi
-    sub     rcx, rdi
-    jz      .word_end
-    push    rdi
-    mov     al, '/'
-    repne   scasb
-    pop     rdi
-    jne     .word_end
-    jmp     .absolute_path
+    mov     r15d, COMPLETE_WORD_PATH
+    jmp     .operand_word
+.command_start:
+    call    completion_skip_spaces
 .command:
-    call    shell_command_end
-.word_end:
-    xor     r15d, r15d
+    mov     r9, rdi
+    call    completion_word
+    jc      .none
     cmp     r10, rsi
     ja      .lookup
-    ; Prefer slash-prefixed built-ins while the typed prefix matches one.
-    cmp     r10, rdi
-    jbe     .selected
-    cmp     rdi, r12
-    je      .selected
-    cmp     byte [rdi - 1], '/'
-    jne     .selected
-    mov     rsi, r10
-    mov     edx, 1
-    jmp     .search
-.lookup:
-    xor     edx, edx
-.search:
-    mov     r9, rdi
-    mov     r8, rsi
-    sub     r8, rdi
-    lea     r11, [rel commands]
-.find:
-    mov     rsi, [r11]
-    test    rsi, rsi
-    jz      .unmatched
-    mov     rdi, r9
-    mov     rcx, r8
-    repe    cmpsb
-    jne     .next
-    test    edx, edx
-    jnz     .command_prefix
-    cmp     byte [rsi], 0
-    je      .handler
-.next:
-    add     r11, 24
-    jmp     .find
-.command_prefix:
-    mov     rdi, r9
-    call    completion_plain_word
-    jmp     .selected
-.unmatched:
-    cmp     r9, r12
-    je      .none
-    cmp     byte [r9 - 1], '/'
-    jne     .none
-    mov     rdi, r9
-.absolute_path:
-    dec     rdi
-    jmp     .path
-.handler:
-    mov     r11, [r11 + 8]
-    lea     rdi, [r9 + r8]
-    call    completion_skip_spaces
+    mov     r15d, COMPLETE_COMMAND
+    mov     rax, rdi
+.first_path:
+    cmp     rax, r10
+    jae     .selected
+    cmp     byte [rax], '/'
+    je      .first_slash
+    inc     rax
+    jmp     .first_path
+.first_slash:
+    ; Keep the historical /ver<Tab> shorthand for built-ins.
+    cmp     rax, rdi
+    jne     .first_explicit
+    mov     rax, rdi
+    inc     rax
+.second_slash:
+    cmp     rax, r10
+    jae     .slash_command
+    cmp     byte [rax], '/'
+    je      .first_explicit
+    inc     rax
+    jmp     .second_slash
+.slash_command:
+    ; A slash prefix retains built-in aliases only while a name matches.
+    lea     rax, [rel commands]
+.alias_next:
+    mov     rdx, [rax]
+    test    rdx, rdx
+    jz      .first_explicit
+    lea     r8, [rdi + 1]
+.alias_byte:
+    cmp     r8, r10
+    jae     .alias_found
+    mov     r9b, [r8]
+    cmp     r9b, [rdx]
+    jne     .alias_advance
+    inc     r8
+    inc     rdx
+    jmp     .alias_byte
+.alias_advance:
+    add     rax, COMMAND_SIZE
+    jmp     .alias_next
+.alias_found:
+    inc     rdi
 
-%macro completion_handler 2
-    lea     rax, [rel %1]
-    cmp     r11, rax
-    je      %2
-%endmacro
-    completion_handler command_df, .df
-    completion_handler command_cd, .directory
-    completion_handler command_ls, .directory
-    completion_handler command_cat, .path
-    completion_handler command_source, .path
-    completion_handler command_rm, .path
-    completion_handler command_touch, .path
-    completion_handler command_mkdir, .directory
-    completion_handler command_stat, .ext_path
-    completion_handler command_readlink, .ext_path
-    completion_handler command_cp, .two_words
-    completion_handler command_mv, .two_words
-    completion_handler command_ln, .link
-    completion_handler command_truncate, .truncate
-    completion_handler command_crc32, .ram
-    completion_handler command_crc32range, .range
-    completion_handler command_echo, .echo
-    completion_handler command_mount, .partition
-    completion_handler command_umount, .mounts
-    completion_handler command_disk, .disk
-    jmp     .none
+    jmp     .selected
+.first_explicit:
+    mov     r15d, COMPLETE_WORD_PATH
+    jmp     .selected
+.lookup:
+    push    rsi
+    push    r9
+    mov     rdi, r9
+    call    completion_decode
+    lea     rdi, [rel completion_token]
+    cmp     byte [rdi], '/'
+    jne     .find
+    inc     rdi
+.find:
+    call    shell_command_lookup
+    pop     r9
+    pop     rsi
+    test    rax, rax
+    jz      .app
+    mov     r11, [rax + 8]
+    mov     rax, [rax + 32]
+    test    rax, rax
+    jz      .none
+    mov     rdi, rsi
+    call    completion_skip_spaces
+    jmp     rax
+.app:
+    ; Recognise shipped apps by basename, with generic paths for other apps.
+    lea     rdi, [rel completion_token]
+    mov     rax, rdi
+.basename:
+    cmp     byte [rax], 0
+    je      .app_name
+    cmp     byte [rax], '/'
+    jne     .basename_next
+    lea     rdi, [rax + 1]
+.basename_next:
+    inc     rax
+    jmp     .basename
+.app_name:
+    push    rsi
+    push    rdi
+    sub     rsp, 8
+    lea     rsi, [rel completion_edit]
+    call    str_eq
+    add     rsp, 8
+    pop     rdi
+    pop     rsi
+    test    eax, eax
+    jnz     .edit
+    push    rsi
+    lea     rsi, [rel completion_hexdump]
+    call    str_eq
+    pop     rsi
+    mov     rdi, rsi
+    call    completion_skip_spaces
+    test    eax, eax
+    jnz     .hexdump
+    jmp     .generic
+.edit:
+    mov     rdi, rsi
+    call    completion_skip_spaces
+    jmp     .one_word
+.time:
+    jmp     .command
+.file:
+    jmp     .one_word
+.generic:
+    call    completion_word
+    jc      .none
+    cmp     r10, rsi
+    jbe     .generic_active
+    cmp     word [rdi], '--'
+    jne     .generic_next
+    cmp     byte [rdi + 2], ' '
+    je      .end_options
+.generic_next:
+    mov     rdi, rsi
+    call    completion_skip_spaces
+    jmp     .generic
+.generic_active:
+    cmp     byte [rdi], '-'
+    je      .none
+    mov     r15d, COMPLETE_WORD_PATH
+    jmp     .selected
+.hexdump:
+    call    completion_word
+    jc      .none
+    cmp     r10, rsi
+    jbe     .generic_active
+    cmp     word [rdi], '-n'
+    je      .hex_value
+    cmp     word [rdi], '-s'
+    jne     .hex_next
+.hex_value:
+    mov     rdi, rsi
+    call    completion_skip_spaces
+    call    completion_word
+    jc      .none
+    cmp     r10, rsi
+    jbe     .none
+.hex_next:
+    cmp     word [rdi], '--'
+    jne     .hex_option_next
+    cmp     byte [rdi + 2], ' '
+    je      .end_options
+.hex_option_next:
+    mov     rdi, rsi
+    call    completion_skip_spaces
+    jmp     .hexdump
+.end_options:
+    mov     rdi, rsi
+    call    completion_skip_spaces
+.all_paths:
+    call    completion_word
+    jc      .none
+    cmp     r10, rsi
+    jbe     .all_paths_active
+    mov     rdi, rsi
+    call    completion_skip_spaces
+    jmp     .all_paths
+.all_paths_active:
+    mov     r15d, COMPLETE_WORD_PATH
+    jmp     .selected
+.grep:
+    cmp     byte [rdi], '-'
+    jne     .pattern
+    call    completion_word
+    jc      .none
+    cmp     r10, rsi
+    jbe     .none
+    cmp     word [rdi], '--'
+    je      .end_grep_options
+    mov     rdi, rsi
+    call    completion_skip_spaces
+    jmp     .grep
+.end_grep_options:
+    mov     rdi, rsi
+    call    completion_skip_spaces
+.pattern:
+    call    completion_word
+    jc      .none
+    cmp     r10, rsi
+    jbe     .none
+    mov     rdi, rsi
+    call    completion_skip_spaces
+    jmp     .one_word
+.net:
+    cmp     dword [rdi], 'send'
+    jne     .none
+    mov     r8d, 3
+    jmp     .tftp_skip
+.tftp:
+    ; get: local is fourth; put: local is third.
+    mov     r8d, 3
+    cmp     dword [rdi], 'put '
+    jne     .tftp_skip
+    mov     r8d, 2
+.tftp_skip:
+    call    completion_word
+    jc      .none
+    cmp     r10, rsi
+    jbe     .none
+    mov     rdi, rsi
+    call    completion_skip_spaces
+    dec     r8d
+    jnz     .tftp_skip
+    jmp     .one_word
 
 .df:
     cmp     word [rdi], '-h'
@@ -127,12 +311,12 @@ completion_operand:
 
 .directory:
     mov     r15d, COMPLETE_DIRECTORY
-    jmp     .raw
+    jmp     .operand_word
 .ext_path:
     mov     byte [rel completion_ext_only], 1
 .path:
-    mov     r15d, COMPLETE_PATH
-    jmp     .raw
+    mov     r15d, COMPLETE_WORD_PATH
+    jmp     .operand_word
 .ram:
     mov     r15d, COMPLETE_RAM
     jmp     .raw
@@ -166,6 +350,7 @@ completion_operand:
     jmp     .raw
 
 .link:
+    mov     r11d, 1
     mov     byte [rel completion_ext_only], 1
     cmp     word [rdi], '-s'
     jne     .two_words
@@ -180,8 +365,7 @@ completion_operand:
     cmp     r10, rsi
     jbe     .selected
     ; The second operand of ln must be on ext2, including with -s.
-    lea     rax, [rel command_ln]
-    cmp     r11, rax
+    cmp     r11d, 1
     jne     .second_word
     mov     byte [rel completion_ext_only], 1
 .second_word:
@@ -192,6 +376,7 @@ completion_operand:
     mov     byte [rel completion_ext_only], 1
 .one_word:
     mov     r15d, COMPLETE_WORD_PATH
+.operand_word:
     call    completion_word
     jc      .none
     jmp     .selected
@@ -203,29 +388,7 @@ completion_operand:
     jc      .none
     jmp     .path
 .echo:
-    cmp     byte [rdi], '"'
-    jne     .echo_text
-.echo_quote:
-    inc     rdi
-    cmp     byte [rdi], 0
-    je      .none
-    cmp     byte [rdi], '"'
-    jne     .echo_quote
-    inc     rdi
-    call    completion_skip_spaces
-    cmp     byte [rdi], '>'
-    jne     .none
-    jmp     .redirect
-.echo_text:
-    mov     al, [rdi]
-    test    al, al
-    jz      .none
-    cmp     al, '"'
-    je      .none
-    cmp     al, '>'
-    je      .redirect
-    inc     rdi
-    jmp     .echo_text
+    jmp     .none
 .redirect:
     inc     rdi
     cmp     byte [rdi], '>'
@@ -286,7 +449,7 @@ completion_operand:
     jmp     .selected
 
 .raw:
-    lea     rsi, [r12 + rbx]
+    jmp     .operand_word
 .selected:
     cmp     r10, rdi
     jb      .none
@@ -314,6 +477,12 @@ completion_plain_word:
     test    al, al
     jz      .done
     cmp     al, ' '
+    je      .done
+    cmp     al, '|'
+    je      .done
+    cmp     al, '>'
+    je      .done
+    cmp     al, '&'
     je      .done
     inc     rsi
     jmp     .next
@@ -431,3 +600,8 @@ completion_decode:
 .done:
     mov     byte [rdx + rcx], 0
     ret
+
+section .rodata
+completion_edit: db "edit", 0
+completion_hexdump: db "hexdump", 0
+section .text

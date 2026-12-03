@@ -93,27 +93,27 @@ check_crc_worker() {
     expect_serial 'baremetal> '
     printf 'echo 123456789 > /ram/test.txt\r' >&"$serial_write"
     expect_serial 'baremetal> '
-    printf 'crc32 test.txt\r' >&"$serial_write"
+    printf 'crc32 /ram/test.txt\r' >&"$serial_write"
     expect_serial $'\r?\nE0117756\r?\nbaremetal> '
 
     # A lost wake cancels an unclaimed job. The following request is
     # claimed by the worker but delayed past the timeout.
-    printf 'crc32 test.txt\r' >&"$serial_write"
+    printf 'crc32 /ram/test.txt\r' >&"$serial_write"
     expect_serial $'\r?\nE0117757\r?\nbaremetal> '
-    printf 'crc32 test.txt\r' >&"$serial_write"
+    printf 'crc32 /ram/test.txt\r' >&"$serial_write"
     expect_serial $'\r?\nE0117757\r?\nbaremetal> '
     check_ping_result 'replied' 3
 
     printf 'echo replacement > /ram/test.txt\r' >&"$serial_write"
     expect_serial 'baremetal> '
-    printf 'crc32 test.txt\r' >&"$serial_write"
+    printf 'crc32 /ram/test.txt\r' >&"$serial_write"
     expect_serial $'\r?\nA48A7BE9\r?\nbaremetal> '
     printf 'crc-go\r' >&"$serial_write"
     expect_serial 'baremetal> '
 
     deadline=$((SECONDS + 3))
     while (( SECONDS < deadline )); do
-        printf 'crc32 test.txt\r' >&"$serial_write"
+        printf 'crc32 /ram/test.txt\r' >&"$serial_write"
         expect_serial $'\r?\n(A48A7BE[89]|FFFFFFFF)\r?\n'
         result=${BASH_REMATCH[1]}
         expect_serial 'baremetal> '

@@ -147,8 +147,9 @@ Configured bundled apps and startup scripts are included as on the ISO. Use `mak
 
 ### Run the tests
 
+Run the CI suite with `make test`, or a focused target such as `make test-fat32`. Tests use an isolated standard build when your configuration differs. Besides the build and ISO tools above, install QEMU, OVMF, `qemu-img`, `sgdisk`, `dosfstools`, `e2fsprogs`, `socat`, and a C compiler with libc headers.
 
-Run `make test` for the same suite as GitHub Actions, or use a focused target such as `make test-fat32`, `make test-tftp`, or `make test-boot`. Tests use the standard configuration and build separately when a custom configuration is active. The full suite needs the build and ISO tools above, plus QEMU, OVMF, `qemu-img`, `sgdisk`, `dosfstools`, `e2fsprogs`, `socat`, and a host C compiler with libc headers for the TFTP test peer.
+Manual benchmarks: `make bench-workspace` measures boot, idle CPU, ext2 copies, and rendering in disposable KVM guests; results go to `build/workspace-benchmark/`. Use `make bench-ext2` or `make bench-network` for focused measurements. Benchmarks are excluded from `make test` and CI.
 
 ### Kernel overview
 

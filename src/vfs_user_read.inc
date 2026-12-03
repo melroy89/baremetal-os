@@ -113,6 +113,7 @@ user_file_open_with_cursor:
     test    rax, rax
     jz      .missing_file
     mov     [rel user_read_ram], rax
+    mov     r9d, ecx                   ; RAM mutability for safe SMP snapshots.
     mov     rcx, rax
     jmp     .bounds
 .disk:

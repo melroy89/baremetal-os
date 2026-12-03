@@ -58,3 +58,7 @@ flush_error: db "Test shutdown flush failed.", 10, 0
 section .bss
 arm_failure: resb 1
 fail_flush: resb 1
+
+%include "tests/block_range_fixture.inc"
+section .text
+fixture_range block_write

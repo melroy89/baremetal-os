@@ -123,7 +123,7 @@ check_editor() {
     console_check 'echo still-ready' $'\nstill-ready\r?\n'
 
     printf 'echo x%1016sy\033[D\013z\r' '' >&"$serial_write"
-    expect_serial $'\nx {1016}z\r?\n'
+    expect_serial $'\nx z\r?\n'
     expect_serial 'baremetal> '
 }
 
@@ -147,7 +147,7 @@ check_disk_mounts_and_renames() {
     console_check 'mv /ata/OLD.TXT /fat/NEW.TXT' 'requires one mounted volume'
     console_check 'mv "/ext/Old Name" "/ext/New Name"' 'mv '
     console_check 'mv /ext/Missing /ext/Bulk' 'Ext2 entry not found'
-    console_check 'cat /ext/New Name' $'\nExt2 original\r?\n'
+    console_check 'cat "/ext/New Name"' $'\nExt2 original\r?\n'
     console_check 'crc32range 509 8193 /ext/Bulk' "$crc"
     console_check 'echo Writable > /ext/Write' 'Ext2 file saved'
     console_check 'cp /ata/STREAM.TXT /ext/Stream' 'Ext2 file saved'
@@ -155,7 +155,7 @@ check_disk_mounts_and_renames() {
     console_check 'mount disk1p1 /fat' 'FAT32 mounted'
     console_check 'mount -t ext2 -o ro disk1p2 /ext' 'Ext2 mounted read-only'
     console_check 'cat /fat/NEW.TXT' $'\nVirtio\r?\n'
-    console_check 'cat /ext/New Name' $'\nExt2 original\r?\n'
+    console_check 'cat "/ext/New Name"' $'\nExt2 original\r?\n'
     console_check 'cat /ext/Write' $'\nWritable\r?\n'
 }
 
@@ -265,7 +265,7 @@ check_completion() {
     console_check 'cat /ram/escaped' $'\nescaped name\r?\n'
     printf 'cp /ext/Ol\t /ram/copi\t\r' >&"$serial_write"
     expect_serial 'baremetal> '
-    printf 'crc32 copi\t\r' >&"$serial_write"
+    printf 'crc32 /ram/copi\t\r' >&"$serial_write"
     expect_serial "$original_crc"
     expect_serial 'baremetal> '
     printf 'crc32range 0 14 /ext/Via/en\t\r' >&"$serial_write"
@@ -332,7 +332,7 @@ interrupt_copy() {
 check_full_typeahead() {
     local interrupt=$1 padding start=${#transcript}
     padding=$(printf '%4075s' '' | tr ' ' '\002')
-    printf 'echo CANC > /ext/Full Queue\r' >&"$serial_write"
+    printf 'echo CANC > "/ext/Full Queue"\r' >&"$serial_write"
     expect_serial 'Test write boundary\.'
     # Fill all 4,095 slots. Unbound Ctrl+B is silent when the editor drains it.
     printf 'echo kept\r%secho edge\r' "$padding" >&"$serial_write"
@@ -347,7 +347,7 @@ check_full_typeahead() {
     expect_serial $'\nkept\r?\n'
     expect_serial $'\nedge\r?\n'
     expect_serial 'baremetal> '
-    console_check 'cat /ext/Full Queue' 'Ext2 entry not found'
+    console_check 'cat "/ext/Full Queue"' 'Ext2 entry not found'
     [[ ${transcript:start} != *dropped* ]]
 }
 
@@ -381,8 +381,8 @@ check_cancellation() {
     console_check 'cat /fat/NEW.TXT' 'Disk file not found'
     interrupt_copy 'cp /ram/cancel.bin /ext/absent' 'Interrupted\.'
     console_check 'cat /ext/absent' 'Ext2 entry not found'
-    interrupt_copy 'echo CANC > /ext/Old Name' 'Interrupted\.'
-    console_check 'cat /ext/Old Name' $'\nExt2 original\r?\n'
+    interrupt_copy 'echo CANC > "/ext/Old Name"' 'Interrupted\.'
+    console_check 'cat "/ext/Old Name"' $'\nExt2 original\r?\n'
     check_full_typeahead ps2
     check_full_typeahead serial
 

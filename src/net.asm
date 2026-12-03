@@ -39,13 +39,13 @@ default rel
 %define PAYLOAD_MAX 1500
 %define NET_WAIT_NS 1000000000
 
-extern pci_walk
+extern pci_driver_walk
 extern pci_config_read32
 extern pci_config_write16
 extern page_alloc
 extern page_free
 extern timer_ns
-extern ramfs_lookup
+extern user_file_open_at, user_file_read, user_file_close, copy_operand
 extern ramfs_not_found
 extern str_eq
 extern console_putc
@@ -70,6 +70,7 @@ extern jobs_network_checkpoint
 global command_net
 global net_frame_receive
 global net_frame_send
+global net_boot_probe
 global net_init, net_mac, net_rx_poll, net_tx_submit, net_tx_complete
 global net_rx_boundary, net_rx_recycle, net_shutdown
 global nic_bdf, tx_busy, invalid_frame, invalid_tx_size, link_down_error
@@ -99,14 +100,36 @@ command_net:
     lea     rdi, [rbx + 5]
     call    parse_send
     jc      .usage
-    call    ramfs_lookup
+    call    copy_operand
+    jc      .usage
+    cmp     byte [rsi], 0
+    jne     .usage
+    xor     esi, esi
+    call    user_file_open_at
     test    rax, rax
-    jz      .missing_file
-    cmp     rdx, PAYLOAD_MAX
-    ja      .large_payload
-    mov     rsi, rax
-    mov     r13, rdx
+    js      .file_error
+    mov     r13, r8
+    cmp     r13, PAYLOAD_MAX
+    ja      .close_large
     lea     r12, [rel console_frame]
+    xor     ebx, ebx
+.read_payload:
+    cmp     rbx, r13
+    je      .payload_ready
+    lea     rdi, [r12 + FRAME_HDR + rbx]
+    mov     rsi, r13
+    sub     rsi, rbx
+    cmp     rsi, 512
+    jbe     .read_chunk
+    mov     esi, 512
+.read_chunk:
+    call    user_file_read
+    test    rax, rax
+    jle     .payload_error
+    add     rbx, rax
+    jmp     .read_payload
+.payload_ready:
+    call    user_file_close
     mov     rax, [rel destination]
     mov     [r12], eax
     shr     rax, 32
@@ -114,9 +137,6 @@ command_net:
     mov     ax, [rel ether_type]
     rol     ax, 8
     mov     [r12 + 12], ax
-    lea     rdi, [r12 + FRAME_HDR]
-    mov     rcx, r13
-    rep     movsb
 
     ; Initialize the device before taking its source MAC.
     call    net_init
@@ -225,6 +245,17 @@ command_net:
 .usage:
     lea     rdi, [rel ip_usage]
     jmp     .print
+.payload_error:
+    call    user_file_close
+    lea     rax, [rel payload_read_error]
+    jmp     .error
+.file_error:
+    mov     rax, rdx
+    test    rax, rax
+    jnz     .error
+    jmp     .missing_file
+.close_large:
+    call    user_file_close
 .large_payload:
     lea     rdi, [rel too_large]
     jmp     .print
@@ -364,8 +395,10 @@ e1000_init:
     push    r15
     lea     rdi, [rel find_nic]
     xor     esi, esi
-    mov     edx, 1
-    call    pci_walk
+    xor     edx, edx
+    cmp     byte [rel net_boot_probe], 0
+    sete    dl
+    call    pci_driver_walk
     cmp     eax, 1
     jne     .missing
     mov     edi, [rel nic_bdf]
@@ -808,7 +841,7 @@ net_tx_submit:
     pop     rbx
     ret
 
-; Parse MAC, EtherType, then RAM filename tail. CF marks malformed syntax.
+; Parse MAC, EtherType, then file path. CF marks malformed syntax.
 parse_send:
     sub     rsp, 8
     call    skip_spaces
@@ -1154,6 +1187,7 @@ reset_timeout:   db "e1000 reset timed out.", 10, 0
 no_supported_nic: db "No supported network adapter.", 10, 0
 %endif
 link_down_error: db "Ethernet link is down.", 10, 0
+payload_read_error: db "Could not read Ethernet payload.", 10, 0
 too_large:       db "Ethernet payload exceeds 1500 bytes.", 10, 0
 pci_label:       db "PCI: ", 0
 mac_label:       db 10, "MAC: ", 0
@@ -1195,6 +1229,7 @@ nic_bdf:     resd 1
 rx_next:     resd 1
 tx_next:     resd 1
 %endif
+net_boot_probe: resb 1
 backend:     resb 1
 
 console_frame: resb FRAME_HDR + PAYLOAD_MAX

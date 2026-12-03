@@ -26,7 +26,7 @@ default rel
 %include "virtio_pci.inc"
 
 extern pci_memory_bar, virtio_reset
-extern pci_walk, pci_config_read32, pci_config_write16
+extern pci_driver_walk, net_boot_probe, pci_config_read32, pci_config_write16
 extern page_alloc, page_free, timer_ns
 extern net_mac, nic_bdf, tx_busy, invalid_frame, invalid_tx_size, link_down_error
 %ifdef TEST_VIRTIO_TX
@@ -69,8 +69,10 @@ virtio_init:
     push    1
     lea     rdi, [rel find_device]
     mov     rsi, rsp
-    mov     edx, 1
-    call    pci_walk
+    xor     edx, edx
+    cmp     byte [rel net_boot_probe], 0
+    sete    dl
+    call    pci_driver_walk
     cmp     eax, 1
     pop     rax
     jne     .done

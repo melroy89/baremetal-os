@@ -77,7 +77,7 @@ writable_checks() {
     check 'echo data > /ram/source' 'echo data'
     check 'cp /ram/source "-test file"' 'Ext2 file saved'
     check 'df -- "-test file"' "$(ext_row 1)"
-    check 'rm -test file' 'Ext2 entry removed'
+    check 'rm "-test file"' 'Ext2 entry removed'
     check 'df .' "$(ext_row 0)"
     check 'cd /' 'cd /'
     check 'umount /ext' 'Ext2 unmounted'

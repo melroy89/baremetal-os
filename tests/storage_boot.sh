@@ -81,7 +81,7 @@ check_fat_write() {
     console_check 'cp /disk/save.txt /disk/copy.txt' 'Disk file saved\.'
     console_check 'cp /disk/copy.txt /ram/readback.txt' 'cp /disk/copy\.txt'
     console_check 'cp /ram/readback.txt /ram/second.txt' 'cp /ram/readback\.txt'
-    console_check 'crc32 second.txt' "$long_crc"$'\r?\n'
+    console_check 'crc32 /ram/second.txt' "$long_crc"$'\r?\n'
     console_check 'cp /disk/COPY.TXT /disk/copy.txt' 'Source and destination are the same file\.'
     console_check 'cp /ram/readback.txt /ram/readback.txt' 'Source and destination are the same file\.'
     console_check 'echo Replacement > /ram/msg' 'echo Replacement'

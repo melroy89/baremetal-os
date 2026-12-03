@@ -49,18 +49,18 @@ check_network() {
 
     console_check 'net recv' 'Ethernet receive timed out\.'
     console_check 'echo Test > /ram/payload' 'echo Test > /ram/payload'
-    console_check 'net send 52:54:00:AB:CD 88B5 payload' 'Usage: net info'
+    console_check 'net send 52:54:00:AB:CD 88B5 /ram/payload' 'Usage: net info'
     for frame in {1..9}; do
         cat "$files/inbound" >&"$wire_in"
         console_check 'net recv' \
             $'Frame: 60 bytes\r?\nDestination: 52:54:00:12:34:56\r?\nSource: 52:54:00:AB:CD:EF\r?\nEtherType: 88B5\r?\n'
-        console_check 'net send 52:54:00:AB:CD:EF 88B5 payload' 'Sent 60 bytes\.'
+        console_check 'net send 52:54:00:AB:CD:EF 88B5 /ram/payload' 'Sent 60 bytes\.'
         timeout 5 dd bs=64 count=1 iflag=fullblock of="$files/captured" status=none <&"$wire_out"
         cmp "$files/expected" "$files/captured"
     done
     cat "$files/inbound-max" >&"$wire_in"
     console_check 'net recv' 'Frame: 1514 bytes'
-    console_check 'net send 52:54:00:AB:CD:EF 88B5 maximum.bin' 'Sent 1514 bytes'
+    console_check 'net send 52:54:00:AB:CD:EF 88B5 /ram/maximum.bin' 'Sent 1514 bytes'
     timeout 5 dd bs=1518 count=1 iflag=fullblock of="$files/captured" status=none <&"$wire_out"
     cmp "$files/expected-max" "$files/captured"
     check_ipv4

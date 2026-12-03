@@ -1,6 +1,8 @@
 # Optional applications
 
-Run native apps by path from `/ram` or a mounted ext2 or FAT32 volume. Ordinary apps use flat x86-64 binaries up to 4 KiB. Foreground terminal apps use the versioned image format in `src/user_abi.inc` and can use up to 64 KiB of code plus dynamically allocated memory.
+Select apps under **Boot & image** in `make menuconfig` to bundle them into an ISO or native UEFI image. Direct ELF boot needs an explicit app archive, as shown below.
+
+Run available apps by name: `edit hello.txt`, `hello`, or `hexdump hello.txt`. Registered commands take priority, followed by files in the current directory and `/ram`. Use `./app` or an explicit path to select a file on RAM, ext2, or FAT32. App file operands are relative to the current directory.
 
 | Binary       | Description                                |
 | ------------ | ------------------------------------------ |
@@ -9,9 +11,11 @@ Run native apps by path from `/ram` or a mounted ext2 or FAT32 volume. Ordinary 
 | `hexdump`    | Shows file bytes as hexadecimal and ASCII. |
 | `mandelbrot` | Draws an ASCII Mandelbrot fractal.         |
 
+Ordinary apps use flat x86-64 binaries up to 4 KiB. Foreground terminal apps use the versioned image format in `src/user_abi.inc` and can use up to 64 KiB of code plus dynamically allocated memory.
+
 ## Edit a text file
 
-Build with `make edit`, then boot with `make os-run INITRAMFS=build/edit.tar`. For an ISO, select **Bundle edit** under **Boot & image** in menuconfig. Run `/ram/edit PATH` to open a file or start a new one. To install on a mounted disk, use `cp /ram/edit /apps/edit`.
+Build with `make edit`, then boot with `make os-run INITRAMFS=build/edit.tar`. For an ISO, select **Bundle edit** under **Boot & image** in menuconfig. Run `edit PATH` to open a file or start a new one. To install on a mounted disk, use `cp /ram/edit /apps/edit`.
 
 | Keys | Action |
 | --- | --- |
@@ -59,7 +63,7 @@ Download and run `hello` at the Bare Metal OS prompt.
 
 ```sh
 tftp get 10.0.2.2:6969 hello /ram/hello
-/ram/hello
+hello
 ```
 
 To use QEMU’s built-in read-only TFTP server, place `hello` in a directory on the host and start QEMU with `-netdev user,id=net0,tftp=/path/to/directory -device e1000,netdev=net0` in place of `-nic none`. Use `10.0.2.2` without `:6969`. On UDP port 69, this address returns `Access violation` if QEMU’s TFTP directory is unset.
@@ -69,9 +73,9 @@ To use QEMU’s built-in read-only TFTP server, place `hello` in a directory on 
 Build with `make hexdump` and boot with `make os-run INITRAMFS=build/hexdump.tar`.
 
 ```sh
-/ram/hexdump /ext/note.txt
-/ram/hexdump -s 0x100000000 -n 64 "/ext/sparse file.img"
-/ram/hexdump --help
+hexdump /ext/note.txt
+hexdump -s 0x100000000 -n 64 "/ext/sparse file.img"
+hexdump --help
 ```
 
 The default shows the first 256 bytes. Use `-s` for the offset and `-n` for the length, up to 4,096 bytes. Both accept decimal or `0x` hexadecimal numbers. The dump stops at EOF. Use `--` before a path that starts with a dash.
@@ -87,7 +91,7 @@ Run `/ram/mandelbrot` to animate the fractal on up to four CPUs. Press **Ctrl+C*
 To render in the background while you use the shell, start it with `&`.
 
 ```sh
-/ram/mandelbrot &
+mandelbrot &
 jobs
 fg 1
 ```

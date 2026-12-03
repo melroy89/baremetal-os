@@ -19,7 +19,7 @@ $(error Could not load build configuration $(CONFIG_FILE))
 endif
 endif
 
-requested_default_goals := $(filter test test-% bench-ext2 bench-network,$(MAKECMDGOALS))
+requested_default_goals := $(filter test test-% bench-ext2 bench-network bench-workspace,$(MAKECMDGOALS))
 ifneq ($(requested_default_goals),)
 default_config := $(shell LC_ALL=C awk -f $(CONFIG_RESOLVER) < /dev/null)
 ifneq ($(resolved_config),$(default_config))
@@ -49,12 +49,12 @@ ISO_STARTUP := $(if $(filter y,$(call setting,BUNDLE_STARTUP_SH)),boot/startup.s
 ISO_APPS := $(if $(filter y,$(call setting,APP_HELLO)),hello) \
             $(if $(filter y,$(call setting,APP_HEXDUMP)),hexdump) \
             $(if $(filter y,$(call setting,APP_MANDELBROT)),mandelbrot) $(if $(filter y,$(call setting,APP_EDIT)),edit)
-OBJECTS := $(addprefix $(BUILD)/,acpi.o block.o boot.o cpu.o cpupm.o crc32.o disk.o drivers.o echo.o ext2.o fat32.o gpt.o ip.o jobs.o kernel.o net.o msr.o pages.o pci.o ramfs.o rtc.o runtime.o scheduler.o smp.o user.o vfs.o \
+OBJECTS := $(addprefix $(BUILD)/,acpi.o block.o boot.o cpu.o cpupm.o crc32.o disk.o drivers.o echo.o ext2.o fat32.o gpt.o ip.o jobs.o kernel.o net.o msr.o pages.o pci.o pci_cache.o ramfs.o rtc.o runtime.o scheduler.o smp.o user.o vfs.o \
            $(if $(filter y,$(call setting,ATA)),ata.o) \
            $(if $(filter y,$(call setting,VIRTIO_BLK)),virtio_blk.o) \
            $(if $(filter y,$(call setting,VIRTIO_NET)),virtio_net.o) \
            $(if $(filter y,$(call setting,VIRTIO_BLK) $(call setting,VIRTIO_NET)),virtio_pci.o))
-BUILD_ID_INPUTS := Makefile $(sort $(wildcard apps/grep.asm apps/wc.asm src/*.asm src/*.inc src/*.ld))
+BUILD_ID_INPUTS := Makefile $(sort $(wildcard apps/stream.asm apps/grep.asm apps/wc.asm src/*.asm src/*.inc src/*.ld))
 SMP_FIXTURES := $(addprefix $(BUILD)/smp-fixture-,missing_map.elf one_page.elf delayed_ap.elf lost_ping.elf crc32_work.elf)
 FAT_FIXTURES := $(addprefix $(BUILD)/fat32-,interrupt.elf mkdir-linked.elf fault.elf overlap.elf)
 EXT2_FAULTS := $(addprefix $(BUILD)/ext2-fixture-,ALLOC.elf PUBLISH.elf READ.elf FINAL.elf BEFORE.elf AFTER.elf CUT4.elf CUT5.elf CUT6.elf)
@@ -125,7 +125,10 @@ $(IMAGE_CONFIG): | $(BUILD)
 $(BUILD)/%.o: src/%.asm src/os_constants.inc | $(BUILD)
 	$(NASM) -f elf64 -Isrc/ -I$(BUILD)/ $< -o $@
 
-$(BUILD)/kernel.o: $(BUILD)/build_id.inc $(BUILD)/wc $(BUILD)/grep src/completion.inc src/completion_operand.inc src/source.inc src/user_abi.inc
+$(BUILD)/stream-%: apps/stream.asm src/user_abi.inc src/crc32_algorithm.inc | $(BUILD)
+	$(NASM) -f bin -Isrc/ -DSTREAM_$* $< -o $@
+
+$(BUILD)/kernel.o: $(BUILD)/stream-echo $(BUILD)/stream-cat $(BUILD)/stream-crc32 src/shell_workspace.inc $(BUILD)/build_id.inc $(BUILD)/wc $(BUILD)/grep src/completion.inc src/completion_operand.inc src/source.inc src/user_abi.inc
 $(BUILD)/cpupm.o $(BUILD)/block.o $(BUILD)/boot.o $(BUILD)/drivers.o $(BUILD)/kernel.o $(BUILD)/net.o: $(KERNEL_CONFIG)
 $(BUILD)/boot.o $(BUILD)/scheduler-boot.o: src/uefi_handoff.inc
 $(BUILD)/boot.o $(BUILD)/user.o: src/user_abi.inc
@@ -140,7 +143,7 @@ endif
 $(BUILD)/drivers.o: $(DRIVER_INCLUDES)
 $(BUILD)/virtio_pci.o $(BUILD)/virtio_blk.o $(BUILD)/virtio_net.o: src/virtio_pci.inc
 $(BUILD)/ip.o: src/udp.inc src/dhcp.inc src/dns.inc src/tftp.inc
-$(BUILD)/ext2.o: src/ext2_verify.inc src/ext2_features.inc src/ext2_tree.inc src/ext2_sparse.inc src/ext2_write.inc src/ext2_stream.inc src/ext2_output.inc src/ext2_remove.inc src/ext2_move.inc src/ext2_namespace.inc
+$(BUILD)/ext2.o: src/ext2_map_cache.inc src/ext2_verify.inc src/ext2_features.inc src/ext2_tree.inc src/ext2_sparse.inc src/ext2_write.inc src/ext2_stream.inc src/ext2_output.inc src/ext2_remove.inc src/ext2_move.inc src/ext2_namespace.inc
 $(BUILD)/fat32.o: src/fat32_check.inc src/fat32_copy.inc src/fat32_stream.inc src/fat32_output.inc src/fat32_move.inc
 $(BUILD)/fat32.o $(BUILD)/vfs.o $(BUILD)/jobs.o $(BUILD)/jobs-reuse.o: src/fat32_cursor.inc
 $(BUILD)/vfs.o: src/vfs_copy.inc src/vfs_df.inc src/vfs_read.inc src/vfs_user_read.inc src/vfs_transfer.inc src/vfs_output.inc src/vfs_move.inc src/vfs_namespace.inc src/user_abi.inc
@@ -163,8 +166,34 @@ os-check: $(KERNEL)
 	readelf -l $(KERNEL)
 
 # Start the longer suites first when running with parallel make.
-test: test-cpupm-config test-wrap test-uefi test-cpupm test-edit os-check test-ext2 test-storage test-network test-console-and-storage test-source test-acpi-power test-boot test-pages test-smp test-ramfs test-user test-hexdump test-tftp test-mandelbrot test-scheduler test-jobs test-pipe test-redirect test-virtio-blk test-reboot test-framebuffer
+test: test-map-cache test-pci-cache test-workspace test-cpupm-config test-wrap test-uefi test-cpupm test-edit os-check test-ext2 test-storage test-network test-console-and-storage test-source test-acpi-power test-boot test-pages test-smp test-ramfs test-user test-hexdump test-tftp test-mandelbrot test-scheduler test-jobs test-pipe test-redirect test-virtio-blk test-reboot test-framebuffer
 
+.PHONY: bench-workspace test-workspace test-pci-cache test-map-cache
+test-map-cache: $(BUILD)/map-cache-test
+	"$<"
+
+$(BUILD)/map-cache-test.o: tests/ext2_map_cache.asm src/ext2_map_cache.inc | $(BUILD)
+	$(NASM) -f elf64 -Isrc/ $< -o $@
+
+$(BUILD)/map-cache-test: $(BUILD)/map-cache-test.o
+	$(LD) -z noexecstack $^ -o $@
+
+test-pci-cache: $(BUILD)/pci-cache-test
+	"$<"
+
+$(BUILD)/pci-cache-test.o: tests/pci_cache.asm | $(BUILD)
+	$(NASM) -f elf64 $< -o $@
+
+$(BUILD)/pci-cache-test: $(BUILD)/pci-cache-test.o $(BUILD)/pci_cache.o
+	$(LD) -z noexecstack $^ -o $@
+
+test-workspace: $(KERNEL) $(BUILD)/hello $(BUILD)/edit $(BUILD)/hexdump $(BUILD)/mandelbrot
+	bash tests/workspace_boot.sh "$(BUILD)"
+
+bench-workspace: $(KERNEL) $(BUILD)/mandelbrot
+	bash tests/workspace_bench.sh "$(BUILD)"
+
+$(BUILD)/crc32.o: src/crc32_algorithm.inc
 $(BUILD)/cpupm.o: src/cpupm.inc
 
 $(BUILD)/cpupm-test-core.o: src/cpupm.asm src/cpupm.inc src/os_constants.inc $(KERNEL_CONFIG) | $(BUILD)
@@ -560,22 +589,22 @@ $(BUILD)/source-fixture.elf: $(BUILD)/source-fixture.elf64
 test-acpi-power: $(KERNEL) $(BUILD)/acpi-power-fixture.elf $(BUILD)/user-fixture-spin
 	bash tests/acpi_power.sh "$(BUILD)"
 
-$(BUILD)/acpi-power-fixture.o: tests/acpi_power_fixture.asm | $(BUILD)
+$(BUILD)/acpi-power-fixture.o: tests/acpi_power_fixture.asm tests/block_range_fixture.inc | $(BUILD)
 	$(NASM) -f elf64 $< -o $@
 
 $(BUILD)/acpi-power-fixture.elf64: $(BUILD)/acpi-power-fixture.o $(OBJECTS) src/linker.ld
 	$(LD) -m elf_x86_64 -T src/linker.ld -z max-page-size=0x1000 -z noexecstack \
-		--wrap=block_write --wrap=block_flush --wrap=vfs_shutdown $(filter %.o,$^) -o $@
+		--wrap=block_write --wrap=block_write_range --wrap=block_flush --wrap=vfs_shutdown $(filter %.o,$^) -o $@
 
 $(BUILD)/acpi-power-fixture.elf: $(BUILD)/acpi-power-fixture.elf64
 	$(OBJCOPY) --strip-all -O elf32-i386 $< $@
 
-$(BUILD)/console-cancel.o: tests/console_cancel.asm | $(BUILD)
+$(BUILD)/console-cancel.o: tests/console_cancel.asm tests/block_range_fixture.inc | $(BUILD)
 	$(NASM) -f elf64 $< -o $@
 
 $(BUILD)/console-cancel.elf64: $(BUILD)/console-cancel.o $(OBJECTS) src/linker.ld
 	$(LD) -m elf_x86_64 -T src/linker.ld -z max-page-size=0x1000 -z noexecstack \
-		--wrap=block_read --wrap=block_write --wrap=block_flush $(filter %.o,$^) -o $@
+		--wrap=block_read --wrap=block_read_range --wrap=block_write --wrap=block_write_range --wrap=block_flush $(filter %.o,$^) -o $@
 
 $(BUILD)/console-cancel.elf: $(BUILD)/console-cancel.elf64
 	$(OBJCOPY) --strip-all -O elf32-i386 $< $@
@@ -735,12 +764,12 @@ $(BUILD)/ext2-fixture-CUT4.o: EXT2_FLAGS := -DCUT=4
 $(BUILD)/ext2-fixture-CUT5.o: EXT2_FLAGS := -DCUT=5
 $(BUILD)/ext2-fixture-CUT6.o: EXT2_FLAGS := -DCUT=6
 
-$(BUILD)/ext2-fixture-%.o: tests/ext2_fault.asm | $(BUILD)
+$(BUILD)/ext2-fixture-%.o: tests/ext2_fault.asm tests/block_range_fixture.inc | $(BUILD)
 	$(NASM) -f elf64 -D$* $(EXT2_FLAGS) $< -o $@
 
 $(BUILD)/ext2-fixture-%.elf64: $(BUILD)/ext2-fixture-%.o $(OBJECTS) src/linker.ld
 	$(LD) -m elf_x86_64 -T src/linker.ld -z max-page-size=0x1000 -z noexecstack \
-		--wrap=block_read --wrap=block_read_range --wrap=block_write --wrap=block_flush $(filter %.o,$^) -o $@
+		--wrap=block_read --wrap=block_read_range --wrap=block_write --wrap=block_write_range --wrap=block_flush $(filter %.o,$^) -o $@
 
 $(BUILD)/ext2-fixture-%.elf: $(BUILD)/ext2-fixture-%.elf64
 	$(OBJCOPY) --strip-all -O elf32-i386 $< $@

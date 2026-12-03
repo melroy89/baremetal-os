@@ -5,8 +5,8 @@ check_vfs_files() {
     console_check 'pwd' $'\r?\n/\r?\n'
     console_check 'mount disk0p1 /disk' 'FAT32 mounted\.'
     console_check 'ls /' $'\r?\n/ram\r?\n/disk\r?\n'
-    console_check 'echo RAM > /ram/name with spaces' 'echo RAM'
-    console_check 'cat /ram/name with spaces' $'\r?\nRAM\r?\n'
+    console_check 'echo RAM > "/ram/name with spaces"' 'echo RAM'
+    console_check 'cat "/ram/name with spaces"' $'\r?\nRAM\r?\n'
     console_check 'cd //disk/./' 'cd //disk/\./'
     console_check 'cd missing/../note.txt' 'FAT32 directory not found\.'
     console_check 'pwd' $'\r?\n/disk\r?\n'
@@ -15,7 +15,7 @@ check_vfs_files() {
     console_check 'echo >/disk/empty2.txt' 'Disk file saved\.'
     console_check 'cp "/ram/no newline.txt" /disk/raw.txt' 'Disk file saved\.'
     console_check 'cp /ram/empty.txt /disk/zero.txt' 'Disk file saved\.'
-    console_check 'crc32 no newline.txt' "$raw_crc"$'\r?\n'
+    console_check 'crc32 "/ram/no newline.txt"' "$raw_crc"$'\r?\n'
     console_check 'echo Files here > /file.txt' 'Expected a file path, found a directory\.'
     console_check 'rm /disk' 'Expected a file path, found a directory\.'
     console_check 'rm /ram' 'Expected a file path, found a directory\.'
@@ -63,7 +63,7 @@ check_invalid_file_commands() {
     expect_serial 'baremetal> '
     console_check 'mount disk0p1 /disk' 'FAT32 mounted\.'
     console_check 'echo "unterminated > /disk/host.txt' 'Usage: echo'
-    console_check 'echo invalid >>> /disk/host.txt' 'Usage: echo'
+    console_check 'echo invalid >>> /disk/host.txt' 'Usage: PROGRAM'
     printf -v padding '%01024d' 0
     console_check "echo ${padding}>/disk/host.txt" 'Command too long\.'
     console_check 'rm /disk' 'Expected a file path, found a directory\.'
@@ -644,7 +644,7 @@ check_refused_mkdir() {
     console_check 'mkdir /disk/abcdefgh.xyz' 'already exists\.'
     local name
     for name in abcdefghi a.abcd a. a..b 'a b' 'a+b' 'a,b' 'a;b' 'a=b' 'a[b' 'a]b'; do
-        console_check "mkdir /disk/$name" 'short FAT name'
+        console_check "mkdir \"/disk/$name\"" 'short FAT name'
     done
     console_check 'mkdir /disk/missing/child' 'directory not found\.'
     console_check 'mkdir /ram/child' 'requires a writable FAT32 or ext2 mount'

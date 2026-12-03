@@ -11,7 +11,7 @@ extern ata_init, ata_read, ata_write, ata_flush, ata_count, ata_model, ata_writa
 extern virtio_blk_init, virtio_blk_transfer, virtio_blk_count, virtio_blk_writable
 %endif
 global block_selected, block_init, block_capacity, block_model, block_writable
-global block_read, block_read_range, block_write, block_flush
+global block_read, block_read_range, block_write, block_write_range, block_flush
 
 section .text
 block_init:
@@ -77,8 +77,10 @@ block_read_range:
 block_write:
     cmp     dword [rel block_selected], 0
     je      ata_write
-    mov     edx, 1
     mov     ecx, 1
+; VirtIO-only range, 1..8 sectors, like block_read_range.
+block_write_range:
+    mov     edx, 1
     jmp     virtio_blk_transfer
 block_flush:
     cmp     dword [rel block_selected], 0

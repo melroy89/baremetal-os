@@ -129,10 +129,10 @@ check_streams() {
     check_count '/ram/hello | wc' '1 2 14'
     check_count '"/ram/pipe|name"|wc -c -' '14 -'
     check_count '/ram/hexdump -n 4096 /ram/dump | wc -l' '256'
-    check_result 'cat /ram/a|b' $'\r?\nliteral pipe\r?\n'
-    check_count 'wc /ram/a&b' '1 2 18 /ram/a&b'
-    check_count '/ram/hello | wc /ram/a&b' '1 2 18 /ram/a&b'
-    check_count 'wc /ram/a&b | wc -l' '1'
+    check_result 'cat "/ram/a|b"' $'\r?\nliteral pipe\r?\n'
+    check_count 'wc "/ram/a&b"' '1 2 18 /ram/a&b'
+    check_count '/ram/hello | wc "/ram/a&b"' '1 2 18 /ram/a&b'
+    check_count 'wc "/ram/a&b" | wc -l' '1'
     for flags in '' -l -w -c -cl -cw -wl -cwl; do
         expected=$(wc $flags "$files/sample")
         read -ra fields <<< "$expected"
@@ -161,10 +161,10 @@ check_streams() {
     for bad in '| wc' '/ram/hello |' '/ram/hello || wc'; do
         check_result "$bad" 'Usage:'
     done
-    check_result '/ram/hello | wc &' 'Invalid program path'
-    check_result '/ram/hello & | wc' 'Invalid program path'
-    check_result '/ram/hello | echo text' 'Invalid program path'
-    check_result 'echo text | wc' $'\r?\ntext \\| wc\r?\n'
+    check_result '/ram/hello | wc &' 'Usage:'
+    check_result '/ram/hello & | wc' 'Usage:'
+    check_count '/ram/hello | echo text' 'text'
+    check_count 'echo text | wc' '1 1 5'
     check_result 'echo "a|b"' $'\r?\na\|b\r?\n'
 
     for pair in 'idle | wr' 'send | ww'; do

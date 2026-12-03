@@ -23,6 +23,15 @@ __wrap_block_read:
     jmp     __real_block_read
 
 __wrap_block_read_range:
+%ifdef READ
+    cmp     dword [rel flushes], 2
+    jne     .read
+    cmp     byte [rel failed_read], 0
+    jne     .read
+    mov     byte [rel failed_read], 1
+    jmp     fault
+.read:
+%endif
 %ifdef STREAM_READ
     call    check_stream_read
     jc      fault
@@ -121,3 +130,7 @@ failed_read: resb 1
 stream_destination: resd 1
 stream_active: resb 1
 %endif
+
+%include "tests/block_range_fixture.inc"
+section .text
+fixture_range block_write

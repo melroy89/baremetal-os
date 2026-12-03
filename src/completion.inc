@@ -63,13 +63,14 @@ shell_complete:
     ; Path and partition completion share VFS and disk scratch state with
     ; scheduled reads. Drain the active request before taking ownership.
     cmp     r15d, COMPLETE_COMMAND
-    je      .collect
+    je      .drain
     cmp     r15d, COMPLETE_RAM
     je      .collect
     cmp     r15d, COMPLETE_MOUNTS
     je      .collect
     cmp     r15d, COMPLETE_FAT_MOUNTS
     je      .collect
+.drain:
     push    rcx
     sub     rsp, 8
     call    jobs_drain_io_interruptible
@@ -154,6 +155,28 @@ shell_complete:
     jmp     .collected
 .commands:
     call    completion_commands
+    test    rax, rax
+    jnz     .unchanged
+    mov     eax, [rel completion_start]
+    test    eax, eax
+    jz      .command_files
+    cmp     byte [r12 + rax - 1], '/'
+    jne     .command_files
+    xor     eax, eax
+    jmp     .collected
+.command_files:
+    lea     rdi, [rel completion_empty]
+    xor     ecx, ecx
+    lea     rdx, [rel completion_candidate]
+    call    vfs_visit_path
+    test    rax, rax
+    jnz     .unchanged
+    lea     rdi, [rel completion_ram_path]
+    xor     ecx, ecx
+    lea     rdx, [rel completion_candidate]
+    call    vfs_visit_path
+    ; No archive is a valid configuration; keep command and cwd matches.
+    xor     eax, eax
     jmp     .collected
 .ram:
     call    ramfs_visit
@@ -229,7 +252,7 @@ completion_commands:
     call    completion_candidate
     test    rax, rax
     jnz     .done
-    add     rbx, 24
+    add     rbx, COMMAND_SIZE
     jmp     .next
 .success:
     xor     eax, eax
@@ -280,13 +303,15 @@ completion_candidate:
     inc     eax
     jmp     .prefix_byte
 .representable:
-    cmp     byte [rel completion_mode], COMPLETE_DIRECTORY
-    jne     .syntax
     test    dl, ENTRY_SYMLINK
     jz      .syntax
     call    completion_link_is_directory
     test    rax, rax
-    jnz     .skip
+    jz      .link_directory
+    cmp     byte [rel completion_mode], COMPLETE_DIRECTORY
+    je      .skip
+    jmp     .syntax
+.link_directory:
     or      edx, ENTRY_DIRECTORY
 .syntax:
     cmp     byte [rel completion_mode], COMPLETE_WORD_PATH
@@ -318,6 +343,24 @@ completion_candidate:
     mov     rdx, rdi
     sub     rdx, rsi
     mov     r8d, [rel completion_count]
+    lea     rdi, [rel completion_names]
+    xor     eax, eax
+.dedup:
+    cmp     eax, r8d
+    jae     .unique
+    cmp     eax, COMPLETION_ROWS
+    jae     .unique
+    push    rsi
+    push    rdi
+    lea     rcx, [rdx + 1]
+    repe    cmpsb
+    pop     rdi
+    pop     rsi
+    je      .skip
+    add     rdi, COMPLETION_ROW_BYTES
+    inc     eax
+    jmp     .dedup
+.unique:
     inc     dword [rel completion_count]
     lea     rdi, [rel completion_names]
     test    r8d, r8d
@@ -491,8 +534,6 @@ completion_apply:
     lea     rsi, [rel completion_token]
     lea     rdi, [rel completion_encoded]
     xor     r9d, r9d                   ; Whether to encode a quoted word.
-    cmp     byte [rel completion_mode], COMPLETE_WORD_PATH
-    jne     .encode
     cmp     byte [rel completion_quote], 0
     jne     .open
     cmp     byte [rsi], '"'
@@ -502,6 +543,14 @@ completion_apply:
     cmp     byte [rax], 0
     je      .encode
     cmp     byte [rax], ' '
+    je      .open
+    cmp     byte [rax], '|'
+    je      .open
+    cmp     byte [rax], '>'
+    je      .open
+    cmp     byte [rax], '&'
+    je      .open
+    cmp     byte [rax], '"'
     je      .open
     inc     rax
     jmp     .quote_needed
@@ -619,6 +668,8 @@ completion_newline:
     jmp     console_write_interruptible
 
 section .rodata
+completion_empty: db 0
+completion_ram_path: db "/ram", 0
 completion_crlf: db 13, 10
 completion_more: db "... (more matches)", 13, 10, 0
 

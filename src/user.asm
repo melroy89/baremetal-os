@@ -27,14 +27,15 @@ default rel
 ; Both stages must keep their executable bytes until the pipeline is prepared.
 struc launch_stage
     .argv:       resq USER_ARG_MAX + 1
+    .path:       resb LINE_BUF_SIZE
     .disk_image: resb PAGE_SIZE
 endstruc
 
 extern pml4_table, bsp_tss
 extern page_alloc, page_free
 extern shell_word, copy_operand, vfs_program_image, ramfs_not_found
-extern shell_program_lookup
-extern user_file_open_at, user_file_read, user_file_close
+extern shell_program_lookup, shell_app_open
+extern user_file_open_at, user_file_read, user_file_close, user_file_absolute_path
 extern console_write_interruptible, console_write_cstr, console_putc, write_u64
 extern console_cancel_begin, console_cancel_check, interrupted_text, interrupted_line
 extern acpi_power_poll
@@ -48,7 +49,7 @@ section .text
 global launch_program_path, user_syscall, user_fault, user_timer_irq
 global user_cpu_prepare, user_address_space_init
 global user_stack_args, split_pipeline, launch_pipeline
-global program_size_error, redirect_target, redirect_append
+global program_size_error, redirect_target, redirect_append, background_operator
 
 ; Split native stages and decode an optional final output operand in place.
 ; Return the right stage or zero, CF on invalid syntax.
@@ -58,6 +59,7 @@ split_pipeline:
     xor     r10d, r10d                 ; Output operator, if present.
     mov     [rel redirect_target], rax
     mov     [rel redirect_append], al
+    mov     [rel background_operator], al
     xor     edx, edx                   ; Inside quotes.
     mov     r9d, 1                     ; Start of a shell word.
 .scan:
@@ -90,6 +92,19 @@ split_pipeline:
     xor     edx, edx
     jmp     .advance
 .operator:
+    cmp     r8b, '&'
+    jne     .output_check
+    cmp     byte [rel background_operator], 0
+    jne     .bad
+    cmp     rsi, rdi
+    je      .bad
+    cmp     byte [rsi - 1], ' '
+    jne     .bad
+    cmp     byte [rsi + 1], 0
+    jne     .bad
+    mov     byte [rel background_operator], 1
+    jmp     .word
+.output_check:
     cmp     r8b, '>'
     je      .output
     cmp     r8b, '|'
@@ -117,6 +132,13 @@ split_pipeline:
     inc     rsi
     jmp     .scan
 .end:
+    mov     rcx, rax
+    or      rcx, r10
+    cmp     byte [rel background_operator], 0
+    je      .foreground
+    test    rcx, rcx
+    jnz     .bad
+.foreground:
     mov     rcx, rax
     or      rcx, r10
     jz      .ok
@@ -204,33 +226,6 @@ resolve_program:
     mov     rdx, rax
     test    rax, rax
     jnz     .file_error
-    cmp     byte [r12], '"'
-    je      .parse
-    ; A registered command owns its name even if a file has that name.
-    mov     rbx, r12
-.command_name:
-    mov     r14b, [rbx]
-    test    r14b, r14b
-    jz      .check_command
-    cmp     r14b, ' '
-    je      .check_command
-    inc     rbx
-    jmp     .command_name
-.check_command:
-    mov     byte [rbx], 0
-    call    shell_program_lookup
-    mov     [rbx], r14b
-    xor     r14d, r14d
-    test    rax, rax
-    jnz     .parse
-    mov     rdi, r12
-    xor     esi, esi
-    call    user_file_open_at
-    test    rax, rax
-    js      .parse
-    mov     [r13 + launch_stage.argv], r12
-    mov     ebx, 1
-    jmp     .file_image
 .parse:
     xor     ebx, ebx
     mov     rdi, r12
@@ -259,20 +254,14 @@ resolve_program:
     test    rax, rax
     jnz     .ready
     mov     rdi, [r13 + launch_stage.argv]
-    cmp     byte [rdi], '/'
-    je      .lookup
-    cmp     word [rdi], './'
-    je      .lookup
-    cmp     word [rdi], '..'
-    jne     .bad_args
-    cmp     byte [rdi + 2], '/'
-    jne     .bad_args
-.lookup:
-    xor     esi, esi
-    call    user_file_open_at
+    call    shell_app_open
     test    rax, rax
     js      .file_error
 .file_image:
+    lea     r12, [r13 + launch_stage.path]
+    mov     rdi, r12
+    call    user_file_absolute_path
+    mov     [r13 + launch_stage.argv], r12
     lea     rdi, [r13 + launch_stage.disk_image]
     call    vfs_program_image
     test    rax, rax
@@ -1134,6 +1123,7 @@ pipe_stage:       resb launch_stage_size
 program_argc:     resd 1
 user_path:        resb LINE_BUF_SIZE
 user_read_buffer: resb USER_READ_MAX
+background_operator: resb 1
 redirect_append:  resb 1
 
 %include "user_terminal.inc"

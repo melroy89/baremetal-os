@@ -17,17 +17,17 @@ check_root() {
 check_copy_quotes() {
     printf '%s\r' 'echo Quoted data > seed.txt' >&"$serial_write"
     expect_serial 'baremetal> '
-    printf '%s\r' 'cp seed.txt a"b.txt' >&"$serial_write"
+    printf '%s\r' 'cp seed.txt "a\"b.txt"' >&"$serial_write"
     expect_serial 'baremetal> '
-    printf '%s\r' 'cp a"b.txt "a \"b.txt"' >&"$serial_write"
+    printf '%s\r' 'cp "a\"b.txt" "a \"b.txt"' >&"$serial_write"
     expect_serial 'baremetal> '
     printf '%s\r' 'cp "a \"b.txt" copied.txt' >&"$serial_write"
     expect_serial 'baremetal> '
     printf '%s\r' 'cat copied.txt' >&"$serial_write"
     expect_serial $'\r?\nQuoted data\r?\nbaremetal> '
-    local path
-    for path in seed.txt 'a"b.txt' 'a "b.txt' copied.txt; do
-        printf 'rm %s\r' "$path" >&"$serial_write"
+    local command
+    for command in 'rm seed.txt' 'rm "a\"b.txt"' 'rm "a \"b.txt"' 'rm copied.txt'; do
+        printf '%s\r' "$command" >&"$serial_write"
         expect_serial 'baremetal> '
     done
 }
@@ -43,13 +43,13 @@ check_no_archive() {
     enter_ram
     printf 'touch\r' >&"$serial_write"
     expect_serial $'Usage: touch PATH\r?\nbaremetal> '
-    printf 'touch empty file.txt\r' >&"$serial_write"
-    expect_serial $'touch empty file\\.txt\r?\nbaremetal> '
-    printf 'cat empty file.txt\r' >&"$serial_write"
-    expect_serial $'cat empty file\\.txt\r?\nbaremetal> '
+    printf 'touch "empty file.txt"\r' >&"$serial_write"
+    expect_serial $'touch "empty file\.txt"\r?\nbaremetal> '
+    printf 'cat "empty file.txt"\r' >&"$serial_write"
+    expect_serial $'cat "empty file\.txt"\r?\nbaremetal> '
     printf 'ls\r' >&"$serial_write"
     expect_serial $'\r?\nempty file\\.txt\r?\nbaremetal> '
-    printf 'rm empty file.txt\r' >&"$serial_write"
+    printf 'rm "empty file.txt"\r' >&"$serial_write"
     expect_serial 'baremetal> '
     printf 'ls\r' >&"$serial_write"
     expect_serial 'No RAM filesystem loaded\.'
@@ -79,7 +79,7 @@ check_no_archive() {
     expect_serial 'Usage: echo'
     expect_serial 'baremetal> '
     printf 'echo invalid >>> note.txt\r' >&"$serial_write"
-    expect_serial 'Usage: echo'
+    expect_serial 'Usage: PROGRAM'
     expect_serial 'baremetal> '
     printf 'echo invalid > sub/note.txt\r' >&"$serial_write"
     expect_serial 'Directory not found\.'
@@ -117,7 +117,7 @@ check_archive() {
     printf 'cat hello.txt\r' >&"$serial_write"
     expect_serial $'Hello from RAM\r?\n'
     expect_serial 'baremetal> '
-    printf '/cat   two words.txt\r' >&"$serial_write"
+    printf '/cat   "two words.txt"\r' >&"$serial_write"
     expect_serial $'No final newline\r?\n'
     expect_serial 'baremetal> '
     printf 'cat empty.txt\r' >&"$serial_write"

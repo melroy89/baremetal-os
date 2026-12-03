@@ -27,6 +27,8 @@ default rel
     jnz     .path
     cmp     byte [rdi], '-'
     jne     .path
+    cmp     word [rdi], '-'
+    je      .path
     lea     rsi, [rel help_option]
     call    equal
     je      .help
@@ -69,7 +71,9 @@ default rel
 
 .open:
     test    rbx, rbx
-    jz      .usage
+    jz      .stream
+    cmp     word [rbx], '-'
+    je      .stream
     mov     rdi, rbx
     call    string_length
     mov     rdi, rbx
@@ -82,14 +86,57 @@ default rel
     test    rax, rax
     js      .open_error
     mov     rbx, rax
+    jmp     .read
+.stream:
+    xor     ebx, ebx
+    mov     r12, r14
+.skip:
+    test    r12, r12
+    jz      .read
+    mov     rdi, rsp
+    mov     esi, USER_READ_MAX
+    cmp     r12, rsi
+    cmovb   rsi, r12
+    mov     eax, USER_SYS_READ_STDIN
+    int     USER_SYSCALL_VECTOR
+    test    rax, rax
+    js      .read_error
+    jz      .past_eof
+    sub     r12, rax
+    jmp     .skip
 .read:
+    test    rbx, rbx
+    jz      .stdin
     mov     rdi, rbx
     mov     rsi, rsp
     mov     edx, USER_READ_MAX
     cmp     rdx, r15
     cmova   rdx, r15
     mov     eax, USER_SYS_READ
+    jmp     .read_call
+.stdin:
+    xor     r13d, r13d
+    mov     r12d, USER_READ_MAX
+    cmp     r12, r15
+    cmova   r12, r15
+.fill:
+    lea     rdi, [rsp + r13]
+    mov     rsi, r12
+    sub     rsi, r13
+    mov     eax, USER_SYS_READ_STDIN
     int     USER_SYSCALL_VECTOR
+    test    rax, rax
+    js      .read_error
+    jz      .buffered
+    add     r13, rax
+    cmp     r13, r12
+    jb      .fill
+.buffered:
+    mov     rax, r13
+    jmp     .read_result
+.read_call:
+    int     USER_SYSCALL_VECTOR
+.read_result:
     test    rax, rax
     js      .read_error
     jz      .close
@@ -118,9 +165,12 @@ default rel
     test    r15, r15
     jnz     .read
 .close:
+    test    rbx, rbx
+    jz      .success
     mov     rdi, rbx
     mov     eax, USER_SYS_CLOSE
     int     USER_SYSCALL_VECTOR
+.success:
     xor     edi, edi
     jmp     .exit
 
@@ -300,10 +350,10 @@ end_option:    db "--", 0
 offset_option: db "-s", 0
 length_option: db "-n", 0
 help_text:
-    db "Usage: hexdump [-s OFFSET] [-n LENGTH] [--] PATH", 10
+    db "Usage: hexdump [-s OFFSET] [-n LENGTH] [--] [PATH|-]", 10
     db "Show 256 bytes by default. Use decimal or 0x hexadecimal numbers.", 10
     db "Example: /ram/hexdump -s 0x100 -n 32 /ext/file.bin", 10, 0
-usage_text:    db "Usage: hexdump [-s OFFSET] [-n LENGTH] [--] PATH", 10, 0
+usage_text:    db "Usage: hexdump [-s OFFSET] [-n LENGTH] [--] [PATH|-]", 10, 0
 length_text:   db "Length must be a number from 1 to 4096.", 10, 0
 offset_text:   db "Offset must be an unsigned 64-bit number.", 10, 0
 eof_text:      db "Offset is past the end of the file.", 10, 0

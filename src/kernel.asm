@@ -10,6 +10,8 @@ default rel
 %define COMMAND_ARGS 1
 %define COMMAND_DURING_IO 2
 %define COMMAND_PROGRAM 4
+%define COMMAND_SIZE 40
+%define COMMAND_SINGLE_PATH 8
 
 extern g_mb_magic
 extern g_mb_info, g_boot_native_uefi
@@ -52,7 +54,7 @@ extern command_lspci
 extern command_disk
 extern command_history
 extern command_net, command_ping, command_tftp
-extern dhcp_start
+extern dhcp_start, net_boot_probe
 extern vfs_shutdown, net_shutdown
 %if CONFIG_VIRTIO_BLK
 extern virtio_blk_shutdown
@@ -63,14 +65,14 @@ extern command_touch, command_cp, command_mkdir, command_mv, command_ln, command
 extern command_mount, command_umount
 extern command_df
 extern command_echo
-extern launch_program_path, split_pipeline, launch_pipeline
+extern launch_program_path, split_pipeline, launch_pipeline, copy_operand, user_file_open_at, redirect_target, background_operator
 extern command_jobs, command_fg, command_kill
 extern jobs_shutdown, jobs_drain_io
 
 section .text
 global kernel_main, prompt
 global print_cpu_counts
-global shell_program_lookup
+global shell_program_lookup, shell_app_open
 
 kernel_main:
     sub     rsp, 8
@@ -113,7 +115,9 @@ kernel_main:
     ; The DHCP state machine starts only after the NIC and PIC are ready.
     ; Explicit network commands can report and retry initialization errors.
 %if CONFIG_DHCP_BOOT
+    mov     byte [rel net_boot_probe], 1
     call    dhcp_start
+    mov     byte [rel net_boot_probe], 0
 %endif
     lea     rdi, [rel welcome]
     call    console_write_cstr
@@ -194,6 +198,58 @@ shell_dispatch_line:
     inc     r12
     jmp     .trim_start
 .command:
+    mov     rdi, r12
+    cmp     byte [rdi], '/'
+    jne     .time_check
+    inc     rdi
+.time_check:
+    cmp     dword [rdi], 'time'
+    jne     .parse_operators
+    cmp     byte [rdi + 4], 0
+    je      .time_command
+    cmp     byte [rdi + 4], ' '
+    jne     .parse_operators
+.time_command:
+    mov     qword [rel redirect_target], 0
+    mov     byte [rel background_operator], 0
+    add     rdi, 4
+.time_spaces:
+    cmp     byte [rdi], ' '
+    jne     .time_invoke
+    inc     rdi
+    jmp     .time_spaces
+.time_invoke:
+    ; time owns nested dispatch cleanup and returns its cancellation result.
+    call    command_time
+    jmp     .command_return
+.parse_operators:
+    mov     rdi, r12
+    call    split_pipeline
+    jc      .bad_pipe
+    test    rax, rax
+    jnz     .early_pipeline
+    cmp     qword [rel redirect_target], 0
+    jne     .early_program
+    jmp     .plain_command
+.early_pipeline:
+    mov     r14, r12
+    jmp     .pipeline
+.early_program:
+    mov     rdi, r12
+    cmp     byte [rdi], '/'
+    jne     .echo_check
+    inc     rdi
+.echo_check:
+    cmp     dword [rdi], 'echo'
+    jne     .stream_redirect
+    cmp     byte [rdi + 4], 0
+    je      .plain_command
+    cmp     byte [rdi + 4], ' '
+    je      .plain_command
+.stream_redirect:
+    mov     r14, r12
+    jmp     .launch_path
+.plain_command:
     mov     r14, r12                   ; Keep the leading slash for path lookup.
     cmp     byte [r12], '/'
     jne     .lookup
@@ -231,6 +287,8 @@ shell_dispatch_line:
     test    byte [rbx + 16], COMMAND_ARGS
     je      .unknown
 .invoke:
+    cmp     byte [rel background_operator], 0
+    jne     .bad_pipe
     test    byte [rbx + 16], COMMAND_DURING_IO
     jnz     .handler
     call    shell_drain_io
@@ -238,9 +296,19 @@ shell_dispatch_line:
     jnz     .command_done
 .handler:
     mov     rdi, r13
+    test    byte [rbx + 16], COMMAND_SINGLE_PATH
+    jz      .call_handler
+    cmp     byte [rdi], 0
+    je      .call_handler
+    call    copy_operand
+    jc      .bad_operand
+    cmp     byte [rsi], 0
+    jne     .bad_operand
+.call_handler:
     call    [rbx + 8]
 .command_done:
     call    console_cancel_end
+.command_return:
     pop     r15
     pop     r14
     pop     r13
@@ -250,25 +318,12 @@ shell_dispatch_line:
 
 .program_line:
     mov     [r13], r15b
-    ; Built-ins own their operand syntax, including literal pipe characters.
+    ; Restore the command separator before decoding native app arguments.
     mov     rdi, r14
     call    split_pipeline
     jc      .bad_pipe
     test    rax, rax
     jnz     .pipeline
-    test    rbx, rbx                   ; Matched a registered ring 3 command.
-    jnz     .launch_path
-    mov     rdi, r14
-    cmp     byte [rdi], '"'
-    je      .launch_path
-    cmp     byte [rdi], '/'
-    je      .launch_path
-    cmp     word [rdi], './'
-    je      .launch_path
-    cmp     word [rdi], '..'
-    jne     .unknown
-    cmp     byte [rdi + 2], '/'
-    jne     .unknown
 .launch_path:
     call    shell_drain_io
     test    rax, rax
@@ -287,6 +342,10 @@ shell_dispatch_line:
     call    launch_pipeline
     jmp     .command_done
 
+.bad_operand:
+    lea     rdi, [rel operand_usage]
+    call    console_write_cstr
+    jmp     .command_done
 .bad_pipe:
     lea     rdi, [rel bad_pipe_text]
     call    console_write_cstr
@@ -298,6 +357,7 @@ shell_dispatch_line:
     jmp     .command_done
 
 %include "source.inc"
+%include "shell_workspace.inc"
 
 ; Return the first command separator in al and its address in rsi.
 shell_command_end:
@@ -328,7 +388,7 @@ shell_command_lookup:
     call    str_eq
     test    eax, eax
     jnz     .found
-    add     rcx, 24
+    add     rcx, COMMAND_SIZE
     jmp     .next
 .found:
     mov     rax, rcx
@@ -350,9 +410,14 @@ shell_program_lookup:
     add     rsp, 8
     test    rax, rax
     jz      .done
+    mov     rdx, [rax + 24]
+    test    rdx, rdx
+    jnz     .descriptor
     test    byte [rax + 16], COMMAND_PROGRAM
     jz      .missing
-    mov     rax, [rax + 8]
+    mov     rdx, [rax + 8]
+.descriptor:
+    mov     rax, rdx
     mov     rdx, [rax + 8]
     mov     rax, [rax]
 .done:
@@ -527,6 +592,7 @@ welcome:           db "Bare Metal OS | x86-64", 10, "Type help for commands.", 1
 startup_path:      db "/ram/"
 startup_name:      db "startup.sh", 0
 prompt:            db CONSOLE_PROMPT, 0
+operand_usage: db "Expected one path; quote names containing spaces.", 10, 0
 unknown:           db "Unknown command. Type help.", 10, 0
 command_too_long:  db "Command too long.", 10, 0
 bad_boot:          db "Invalid Multiboot bootloader magic.", 10, 0
@@ -565,8 +631,9 @@ help_text:
     db "           Options -o ro and -t fat32 or -t ext2", 10
     help_row "umount",   "Unmount the volume at /NAME"
     help_row "cat PATH", "Print a file"
+    help_row "time",     "Measure elapsed time (time COMMAND)"
     help_row "source",   "Run commands from a file (source PATH)"
-    help_row "crc32 FILE", "Show a RAM file's CRC-32 checksum"
+    help_row "crc32 FILE", "Show a file's CRC-32 checksum"
     help_row "crc32range", "Checksum a file byte range"
     help_row "echo",     "Print text, overwrite (>) or append (>>) to a file"
     help_row "cp SRC DST", "Copy a file"
@@ -637,6 +704,7 @@ pwd_name:          db "pwd", 0
 mount_name:        db "mount", 0
 umount_name:       db "umount", 0
 cat_name:          db "cat", 0
+time_name: db "time", 0
 source_name:       db "source", 0
 crc32_name:        db "crc32", 0
 crc32range_name:   db "crc32range", 0
@@ -666,6 +734,13 @@ kill_name:         db "kill", 0
 quit_name:         db "quit", 0
 exit_name:         db "exit", 0
 
+echo_image: incbin "stream-echo"
+echo_image_end:
+cat_image: incbin "stream-cat"
+cat_image_end:
+crc32_image: incbin "stream-crc32"
+crc32_image_end:
+
 wc_image:
     incbin "wc"
 wc_image_end:
@@ -674,64 +749,69 @@ grep_image:
 grep_image_end:
 
 align 8
+echo_program: dq echo_image, echo_image_end - echo_image
+cat_program: dq cat_image, cat_image_end - cat_image
+crc32_program: dq crc32_image, crc32_image_end - crc32_image
 wc_program: dq wc_image, wc_image_end - wc_image
 grep_program: dq grep_image, grep_image_end - grep_image
 
 commands:
-    ; Name, handler or program descriptor, flags. Only handlers independent
+    ; Name, handler/descriptor, flags, stream descriptor, completion profile.
+    ; Only handlers independent
     ; of VFS and block state may execute while a file request is suspended.
-    dq help_name, command_help, COMMAND_DURING_IO
-    dq info_name, command_info, COMMAND_DURING_IO
-    dq cpu_name, command_cpu, 1
+    dq help_name, command_help, COMMAND_DURING_IO, 0, 0
+    dq info_name, command_info, COMMAND_DURING_IO, 0, 0
+    dq cpu_name, command_cpu, 1, 0, 0
 %if CONFIG_CPU_FREQUENCY
-    dq clock_name, command_clock, 0
+    dq clock_name, command_clock, 0, 0, 0
 %endif
 %if CONFIG_CPU_BOOST
-    dq turbo_name, command_turbo, COMMAND_ARGS
+    dq turbo_name, command_turbo, COMMAND_ARGS, 0, 0
 %endif
-    dq mem_name, command_mem, COMMAND_DURING_IO
-    dq memmap_name, command_memmap, COMMAND_DURING_IO
-    dq lspci_name, command_lspci, 1
-    dq disk_name, command_disk, 1
-    dq df_name, command_df, COMMAND_ARGS
-    dq net_name, command_net, 1
-    dq ping_name, command_ping, 1
-    dq tftp_name, command_tftp, 1
-    dq ls_name, command_ls, 1
-    dq cd_name, command_cd, 1
-    dq pwd_name, command_pwd, 0
-    dq mount_name, command_mount, 1
-    dq umount_name, command_umount, 1
-    dq cat_name, command_cat, 1
+    dq mem_name, command_mem, COMMAND_DURING_IO, 0, 0
+    dq memmap_name, command_memmap, COMMAND_DURING_IO, 0, 0
+    dq lspci_name, command_lspci, 1, 0, 0
+    dq disk_name, command_disk, 1, 0, complete_disk
+    dq df_name, command_df, COMMAND_ARGS, 0, complete_df
+    dq net_name, command_net, 1, 0, complete_net
+    dq ping_name, command_ping, 1, 0, 0
+    dq tftp_name, command_tftp, 1, 0, complete_tftp
+    dq ls_name, command_ls, 1 | COMMAND_SINGLE_PATH, 0, complete_ls
+    dq cd_name, command_cd, 1 | COMMAND_SINGLE_PATH, 0, complete_directory
+    dq pwd_name, command_pwd, 0, 0, 0
+    dq mount_name, command_mount, 1, 0, complete_partition
+    dq umount_name, command_umount, 1 | COMMAND_SINGLE_PATH, 0, complete_mounts
+    dq cat_name, command_cat, 1 | COMMAND_SINGLE_PATH, cat_program, complete_file
     ; Source owns its interruptible drain. A nested call rejects before I/O.
-    dq source_name, command_source, COMMAND_ARGS | COMMAND_DURING_IO
-    dq crc32_name, command_crc32, 1
-    dq crc32range_name, command_crc32range, 1
-    dq echo_name, command_echo, 1
-    dq wc_name, wc_program, COMMAND_PROGRAM
-    dq grep_name, grep_program, COMMAND_PROGRAM
-    dq cp_name, command_cp, 1
-    dq mv_name, command_mv, 1
-    dq ln_name, command_ln, 1
-    dq readlink_name, command_readlink, 1
-    dq stat_name, command_stat, 1
-    dq truncate_name, command_truncate, 1
-    dq touch_name, command_touch, 1
-    dq mkdir_name, command_mkdir, 1
-    dq rm_name, command_rm, 1
-    dq uptime_name, command_uptime, COMMAND_DURING_IO
-    dq log_name, command_log, COMMAND_DURING_IO
-    dq history_name, command_history, COMMAND_DURING_IO
-    dq jobs_name, command_jobs, COMMAND_DURING_IO
-    dq fg_name, command_fg, COMMAND_ARGS | COMMAND_DURING_IO
-    dq kill_name, command_kill, COMMAND_ARGS | COMMAND_DURING_IO
-    dq version_name, command_version, COMMAND_DURING_IO
-    dq wrap_name, command_wrap, COMMAND_ARGS | COMMAND_DURING_IO
-    dq clear_name, console_clear, COMMAND_DURING_IO
-    dq reboot_name, command_reboot, COMMAND_DURING_IO
-    dq halt_name, command_halt, COMMAND_DURING_IO
-    dq quit_name, command_halt, COMMAND_DURING_IO
-    dq exit_name, command_halt, COMMAND_DURING_IO
+    dq time_name, command_time, COMMAND_ARGS | COMMAND_DURING_IO, 0, complete_time
+    dq source_name, command_source, COMMAND_ARGS | COMMAND_DURING_IO, 0, complete_file
+    dq crc32_name, command_crc32, 1 | COMMAND_SINGLE_PATH, crc32_program, complete_file
+    dq crc32range_name, command_crc32range, 1, 0, complete_range
+    dq echo_name, command_echo, 1, echo_program, complete_echo
+    dq wc_name, wc_program, COMMAND_PROGRAM, 0, complete_wc
+    dq grep_name, grep_program, COMMAND_PROGRAM, 0, complete_grep
+    dq cp_name, command_cp, 1, 0, complete_two
+    dq mv_name, command_mv, 1, 0, complete_two
+    dq ln_name, command_ln, 1, 0, complete_link
+    dq readlink_name, command_readlink, 1 | COMMAND_SINGLE_PATH, 0, complete_ext_path
+    dq stat_name, command_stat, 1 | COMMAND_SINGLE_PATH, 0, complete_ext_path
+    dq truncate_name, command_truncate, 1, 0, complete_truncate
+    dq touch_name, command_touch, 1 | COMMAND_SINGLE_PATH, 0, complete_file
+    dq mkdir_name, command_mkdir, 1 | COMMAND_SINGLE_PATH, 0, complete_directory
+    dq rm_name, command_rm, 1 | COMMAND_SINGLE_PATH, 0, complete_file
+    dq uptime_name, command_uptime, COMMAND_DURING_IO, 0, 0
+    dq log_name, command_log, COMMAND_DURING_IO, 0, 0
+    dq history_name, command_history, COMMAND_DURING_IO, 0, 0
+    dq jobs_name, command_jobs, COMMAND_DURING_IO, 0, 0
+    dq fg_name, command_fg, COMMAND_ARGS | COMMAND_DURING_IO, 0, 0
+    dq kill_name, command_kill, COMMAND_ARGS | COMMAND_DURING_IO, 0, 0
+    dq version_name, command_version, COMMAND_DURING_IO, 0, 0
+    dq wrap_name, command_wrap, COMMAND_ARGS | COMMAND_DURING_IO, 0, 0
+    dq clear_name, console_clear, COMMAND_DURING_IO, 0, 0
+    dq reboot_name, command_reboot, COMMAND_DURING_IO, 0, 0
+    dq halt_name, command_halt, COMMAND_DURING_IO, 0, 0
+    dq quit_name, command_halt, COMMAND_DURING_IO, 0, 0
+    dq exit_name, command_halt, COMMAND_DURING_IO, 0, 0
     dq 0
 
 section .bss

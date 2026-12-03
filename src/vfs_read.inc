@@ -96,6 +96,10 @@ command_crc32range:
     call    range_number
     jc      .usage
     mov     r13, rax
+    call    copy_operand
+    jc      .usage
+    cmp     byte [rsi], 0
+    jne     .usage
     mov     esi, 1
     call    resolve_path
     test    rax, rax

@@ -34,6 +34,7 @@ Long lines scroll horizontally and can be up to 1,023 bytes. In a serial session
 | `memmap`               | Show the Multiboot memory map.                                          |
 | `lspci`                | List PCI addresses, IDs, and classes.                                   |
 | `lspci --all`          | Probe every PCI function, including slots without function 0.           |
+| `time COMMAND`         | Show elapsed milliseconds for one foreground built-in or app.           |
 | `uptime`               | Show time since boot.                                                   |
 | `log`                  | Show boot milestones.                                                   |
 | `history`              | Show up to 16 recent commands, oldest first, including this invocation. |
@@ -64,7 +65,7 @@ See the [networking guide](networking.md) for setup and examples.
 
 ## Files and directories
 
-The console starts at `/`. Use `ls` there to see mounted volumes, or `cd /ram` to work with temporary files. Relative paths start in the current directory.
+The console starts at `/`. Use `ls` there to see mounted volumes, or `cd /ram` to work with temporary files. Relative paths start in the current directory: `cat hello.txt` and `cat ./hello.txt` refer to the same file. Bare app names search registered commands, the current directory, then `/ram`. Use `./app` or an explicit path to select a particular file. Tab completes command names and path operands, including after app options, pipes, and redirection.
 
 | Command                          | Action                                                      |
 | -------------------------------- | ----------------------------------------------------------- |
@@ -86,7 +87,7 @@ The console starts at `/`. Use `ls` there to see mounted volumes, or `cd /ram` t
 | `stat PATH`                      | Inspect ext2 inode metadata.                                |
 | `truncate PATH SIZE`             | Set the length of an ext2 regular file in bytes.            |
 | `rm PATH`                        | Remove a file or an empty directory.                        |
-| `crc32 FILE`                     | Checksum a file in `/ram` from anywhere.                    |
+| `crc32 FILE`                     | Checksum a whole file on RAM, ext2, or FAT32.                 |
 | `crc32range OFFSET LENGTH PATH`  | Checksum up to 64 MiB of a file using decimal byte offsets. |
 
 ```sh
@@ -99,22 +100,26 @@ rm comparison.txt
 
 Double quotes let you include a literal `>` in the text. Files in `/ram` disappear on reboot.
 
-For `cp` and `mv`, put paths containing spaces in double quotes. Inside quotes, use `\"` for a literal double quote and `\\` for a literal backslash.
+Quote paths containing spaces or shell operators such as `|`, `>`, and `&`. This applies to every command. Inside quotes, use `\"` for a literal double quote and `\\` for a literal backslash.
 
 `grep -n "mount" /ram/setup.sh` prints matching lines with their line numbers. Matching is case-sensitive and literal by default (`-F`). Use `--` before a pattern beginning with a dash. An empty pattern matches every line. An omitted file or `-` reads from a connected pipe. Lines may contain up to 1,024 bytes before the newline. The exit status is 0 for a match, 1 for no match, or 2 for an error.
 
 ### Foreground pipelines and output redirection
 
-Use `|` to send one app’s output to another. On `/ram`, ext2, and FAT32, `> FILE` replaces the contents and `>> FILE` appends at the end. Both create a missing file. A foreground app or the final app in a pipeline can use either operator.
+Use `|` between two foreground text tools: `echo`, `cat`, `crc32`, `wc`, `grep`, and optional `hexdump`. `cat`, `crc32`, and `hexdump` accept connected stdin when their file operand is omitted or `-`. On `/ram`, ext2, and FAT32, `> FILE` replaces the contents and `>> FILE` appends at the end. Both create a missing file. A foreground app, a core text tool, or the final pipeline stage can use either operator. Editing and filesystem-changing commands do not support pipes.
 
 ```sh
-/ram/hexdump /ram/sample.bin | wc -l
+echo "Hello" | wc
+cat hello.txt | crc32
+hexdump sample.bin | wc -l
 grep "mount" /ram/setup.sh | wc -l > /data/count.txt
 grep "mount" /ram/setup.sh >> /data/mount.log
 wc -c /ram/sample.bin > "byte count.txt"
 ```
 
 The shell opens the destination before starting the app. A file keeps the bytes written before an interruption or write failure. Program exit status and kernel diagnostics appear on the console. Quote paths containing spaces or a literal `>`.
+
+`time cp source.txt copy.txt` or `time /ram/hello` reports elapsed time, including loading, I/O, and output. It does not report CPU time. Pipelines, redirection, background execution, scripts, job foregrounding, and power commands cannot be timed.
 
 ### Run commands from a file
 

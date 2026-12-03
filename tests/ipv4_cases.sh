@@ -238,7 +238,7 @@ check_ipv4() {
 
     check_bulk_output
     check_ram_checksum 'crc32range 1 67108864 /ram/checksum.bin' "$ram_range_crc" 05060708
-    check_ram_checksum 'crc32 checksum.bin' "$ram_file_crc" 05060709
+    check_ram_checksum 'crc32 /ram/checksum.bin' "$ram_file_crc" 05060709
     console_check 'clear' $'\x1b\\[2J\x1b\\[H'
     console_check 'net off' 'IPv4: off'
     cat "$files/inbound" >&"$wire_in"

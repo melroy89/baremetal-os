@@ -74,12 +74,12 @@ check_hexdump() {
     check_app '/ram/hexdump -n 0 /ram/empty' 1 'Length must be a number from 1 to 4096.'
     check_app '/ram/hexdump /ram/missing' 1 'Could not open the file for reading.'
     check_app '/ram/hexdump -n 1 /ram' 1 'Could not open the file for reading.'
-    check_app '/ram/hexdump' 1 'Usage: hexdump [-s OFFSET] [-n LENGTH] [--] PATH'
+    check_app '/ram/hexdump' 1 'Could not read the file.'
     check_command '/ram/hexdump --help' 'Show 256 bytes by default'
     check_app '/ram/hexdump /ram/zeros' 0 "$default_range"
     check_command 'cd /ram' $'cd /ram\r?\n'
     check_app './hexdump -n 1 -- -sample' 0 "$first_byte"
-    check_app '/ram/two words' 0 'Hello, world!'
+    check_app '"/ram/two words"' 0 'Hello, world!'
     check_app '/ram/file_api' 0 ''
     check_command '/ram/file_fault' 'Program fault \(CPU exception vector\) 6'
     check_app '/ram/file_api' 0 ''

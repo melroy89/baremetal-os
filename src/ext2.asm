@@ -42,7 +42,7 @@ struc ext_inode
     alignb 8
 endstruc
 
-extern block_read, block_read_range
+extern block_read, block_read_range, block_write_range
 extern block_write, block_flush, page_alloc, page_free, ip_checkpoint
 extern jobs_invalidate_file, jobs_invalidate_dir
 extern console_write, console_write_cstr, console_putc
@@ -84,6 +84,7 @@ ext_mount:
 
 ; Read the first superblock sector. CF marks a failed read.
 ext_geometry:
+    call    map_cache_reset
     push    rbx
     mov     rdi, [rbp + mount_volume.volume_base]
     add     rdi, 2
@@ -386,6 +387,8 @@ load_inode:
     pop     rbx
     ret
 
+%include "ext2_map_cache.inc"
+
 ; rdi = logical block, rsi = decoded inode. Return block in edx.
 map_block:
     push    rbx
@@ -429,12 +432,11 @@ map_block:
     mov     eax, r13d
     shr     eax, 7
     add     rdi, rax
-    lea     rsi, [rel metadata]
-    call    read_sector
+    mov     ecx, r12d
+    call    map_sector_read
     test    rax, rax
     jnz     .done
     and     r13d, 127
-    lea     rsi, [rel metadata]
     mov     edx, [rsi + r13 * 4]
     test    r12d, r12d
     jnz     .next

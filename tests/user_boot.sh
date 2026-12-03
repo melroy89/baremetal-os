@@ -64,7 +64,7 @@ check_user() {
     check_command $'/ram/he\t' "$hello_output"
     check_command $'/ra\the\t' "$hello_output"
     check_command '/ram/missing' 'File not found\.'
-    check_command '  /ram/two words  ' "$hello_output"
+    check_command '  "/ram/two words"  ' "$hello_output"
     check_command '/ram/argv-check ""' 'Program exited with status 2'
     check_command '"/ram/argv-check" "" next ""' 'Program exited with status 4'
     check_command 'cp "" /ram/new' 'Usage: cp SOURCE DEST'
@@ -86,7 +86,7 @@ check_user() {
     check_command './hello' "$hello_output"
     check_command $'./he\t' "$hello_output"
     check_command '../ram/hello' "$hello_output"
-    check_command 'hello' 'Unknown command\.'
+    check_command 'hello' "$hello_output"
     start_spinner
     interrupt_spinner
     check_write_cancellation

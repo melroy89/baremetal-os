@@ -80,9 +80,9 @@ run_writes() {
     check 'cd /ram' ''
     check 'echo "left > right" > input' ''
     check 'source script' "$ok"$'\n'"$ok"
-    check 'cat from script' $'1\n1'
+    check 'cat "from script"' $'1\n1'
     check 'grep ">" input>"a > b"' "$ok"
-    check 'cat a > b' 'left > right'
+    check 'cat "a > b"' 'left > right'
     check 'grep absent input>"a > b"' 'Program exited with status 1'
     check 'wc -c "a > b"' $'0 a > b\n'"$ok"
     check 'grep missing /ram/nonexistent > error' 'Program exited with status 2'
@@ -97,13 +97,13 @@ run_writes() {
     done
     check 'cat result' 'Hello, world!'
     check 'echo ok > "quoted > target"' ''
-    check 'cat quoted > target' 'ok'
+    check 'cat "quoted > target"' 'ok'
     check 'echo "echo first" > commands' ''
     check 'echo "echo second">>commands' ''
     check 'source commands' $'first\nsecond'
     check 'echo ">>">>"quoted >> name"' ''
     check 'echo>>"quoted >> name"' ''
-    check 'cat quoted >> name' $'>>\n'
+    check 'cat "quoted >> name"' $'>>\n'
     check '/ram/hello>>result' "$ok"
     check 'cat result' $'Hello, world!\nHello, world!'
     check 'grep absent result >> result' 'Program exited with status 1'

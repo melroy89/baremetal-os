@@ -14,7 +14,7 @@ Attach a modern `virtio-net` or QEMU `e1000` adapter. The kernel prefers a usabl
 | `tftp put SERVER LOCAL_PATH FILE`     | Upload a binary file.                                           |
 | `net off`                             | Clear IPv4 configuration and return to raw Ethernet mode.       |
 | `net recv`                            | Receive one raw frame and show its addresses, type, and length. |
-| `net send MAC ETHERTYPE RAMFILE`      | Send up to 1,500 bytes from a RAM file as one frame.            |
+| `net send MAC ETHERTYPE PATH`         | Send up to 1,500 bytes from a file as one frame.                |
 
 ## Try IPv4 in QEMU
 
@@ -57,7 +57,7 @@ Use the peer's colon-separated MAC address and a four-digit hexadecimal EtherTyp
 ```sh
 net off
 echo Hello Ethernet > /ram/payload.txt
-net send 52:54:00:AB:CD:EF 88B5 payload.txt
+net send 52:54:00:AB:CD:EF 88B5 /ram/payload.txt
 ```
 
 Run `make test-network` for the isolated QEMU stream tests or `make test-network-irq` for dedicated interrupt and polling checks. On a Linux host with KVM, TUN/TAP, and user namespaces, `make test-network-tap` checks ping in both directions.

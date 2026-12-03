@@ -179,8 +179,55 @@ group_has_super:
     pop     rbx
     ret
 %endmacro
-block_transfer rw_read_block, read_sector
-block_transfer rw_write_block, rw_write_sector
+block_transfer rw_read_block_sectors, read_sector
+block_transfer rw_write_block_sectors, rw_write_sector
+
+; A filesystem block fits the driver's private 4 KiB DMA page. Metadata and
+; payload stay in their original commit phases; ATA retains sector I/O.
+rw_read_block:
+    cmp     dword [rbp + mount_volume.device], 1
+    jne     rw_read_block_sectors
+    call    console_cancel_check
+    test    rax, rax
+    jnz     .done
+    mov     edi, edi
+    mov     ecx, [rbp + mount_volume.ext_sectors]
+    imul    rdi, rcx
+    call    rw_range_bounds
+    test    rax, rax
+    jnz     .bad
+    jmp     block_read_range
+.bad:
+    lea     rax, [rel corrupt_text]
+.done:
+    ret
+rw_write_block:
+    cmp     dword [rbp + mount_volume.device], 1
+    jne     rw_write_block_sectors
+    mov     edi, edi
+    mov     ecx, [rbp + mount_volume.ext_sectors]
+    imul    rdi, rcx
+rw_write_range:
+    call    map_cache_write
+    call    console_cancel_check
+    test    rax, rax
+    jnz     .done
+    call    rw_range_bounds
+    test    rax, rax
+    jnz     .done
+    jmp     block_write_range
+.done:
+    ret
+rw_range_bounds:
+    mov     rax, [rbp + mount_volume.total_sectors]
+    sub     rax, rdi
+    jc      rw_invalid
+    cmp     rax, rcx
+    jb      rw_invalid
+    add     rdi, [rbp + mount_volume.volume_base]
+    mov     dword [rel block_selected], 1
+    xor     eax, eax
+    ret
 
 %macro load_bitmap 1
 rw_load_%1_bitmap:
@@ -283,6 +330,10 @@ rw_write_sector:
     jnz     .done
     cmp     rdi, [rbp + mount_volume.total_sectors]
     jae     rw_invalid
+    push    rcx
+    mov     ecx, 1
+    call    map_cache_write
+    pop     rcx
     add     rdi, [rbp + mount_volume.volume_base]
     mov     eax, [rbp + mount_volume.device]
     mov     [rel block_selected], eax
@@ -1410,6 +1461,8 @@ rw_write_data:
     sub     r13, rax
 .block_ready:
     dec     r15d
+    cmp     dword [rbp + mount_volume.device], 1
+    je      .batch
     mov     eax, [rbp + mount_volume.ext_sectors]
     push    rax
     sub     rsp, 8
@@ -1482,6 +1535,37 @@ rw_write_data:
     test    rax, rax
     jz      .block
     jmp     .done
+.batch:
+    cmp     byte [rel create_sparse], 0
+    je      .fill_block
+    lea     rdi, [rel write_block_buffer]
+    xor     eax, eax
+    mov     ecx, EXT_BLOCK / 8
+    rep     stosq
+    mov     rsi, [rel sparse_payload_offset]
+    mov     rdx, [rel sparse_source_size]
+    sub     rdx, rsi
+    jbe     .write_block
+    mov     eax, [rbp + mount_volume.ext_block_size]
+    cmp     rdx, rax
+    cmova   rdx, rax
+    lea     rdi, [rel write_block_buffer]
+    call    ext_read_at
+    test    rax, rax
+    jnz     .done
+    jmp     .write_block
+.fill_block:
+    call    rw_fill_write_block
+    test    rax, rax
+    jnz     .done
+.write_block:
+    mov     rdi, rbx
+    lea     rsi, [rel write_block_buffer]
+    mov     ecx, [rbp + mount_volume.ext_sectors]
+    call    rw_write_range
+    test    rax, rax
+    jz      .block
+    jmp     .done
 .mapping:
     call    rw_write_mapping
 .done:
@@ -1489,6 +1573,55 @@ rw_write_data:
     pop     r14
     pop     r13
     pop     r12
+    pop     rbx
+    ret
+
+rw_fill_write_block:
+    push    rbx
+    sub     rsp, 16
+    mov     eax, [rbp + mount_volume.ext_sectors]
+    mov     [rsp], eax
+    lea     rbx, [rel write_block_buffer]
+.next:
+    mov     rdi, rbx
+    test    r13, r13
+    jz      .zero_sector
+    cmp     qword [rel create_reader], 0
+    je      .memory
+    call    [rel create_reader]
+    test    rax, rax
+    jnz     .done
+    mov     ecx, BLOCK_SIZE
+    cmp     r13, rcx
+    cmovb   rcx, r13
+    sub     r13, rcx
+    lea     rdi, [rbx+rcx]
+    jmp     .pad
+.memory:
+    mov     rsi, r12
+    mov     ecx, BLOCK_SIZE
+    cmp     r13, rcx
+    cmovb   rcx, r13
+    mov     edx, ecx
+    rep     movsb
+    add     r12, rdx
+    sub     r13, rdx
+    mov     ecx, edx
+.pad:
+    neg     ecx
+    add     ecx, BLOCK_SIZE
+    jmp     .zero
+.zero_sector:
+    mov     ecx, BLOCK_SIZE
+.zero:
+    xor     eax, eax
+    rep     stosb
+    add     rbx, BLOCK_SIZE
+    dec     dword [rsp]
+    jnz     .next
+    xor     eax, eax
+.done:
+    add     rsp, 16
     pop     rbx
     ret
 
@@ -1870,6 +2003,7 @@ block_bitmap_group: resd 1
 inode_bitmap_group: resd 1
 group_sector: resb BLOCK_SIZE
 write_sector_buffer: resb BLOCK_SIZE
+write_block_buffer: resb EXT_BLOCK
 block_bitmap: resb EXT_BLOCK
 inode_bitmap: resb EXT_BLOCK
 create_inode_needed: resb 1

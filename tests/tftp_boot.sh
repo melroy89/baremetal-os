@@ -183,7 +183,7 @@ check_disk_tftp() {
     check_disk_copy '/fat/NEST/FILE.BIN' "$hello_size" hello
     check_disk_copy 'local file' 1024 follow
     check_command 'echo hello changed locally > /fat/NEST/FILE.BIN' $'\r?\n'
-    check_command 'echo follow changed locally > /ext/nest/local file' $'\r?\n'
+    check_command 'echo follow changed locally > "/ext/nest/local file"' $'\r?\n'
     check_command "tftp put $server /fat/NEST/FILE.BIN hello-edited-back" 'TFTP sent 22 bytes\.'
     cmp "$files/hello-edited" "$files/hello-edited-back"
     check_command "tftp put $server \"local file\" follow-edited-back" 'TFTP sent 23 bytes\.'
