@@ -267,7 +267,8 @@ __wrap_smp_init:
 section .rodata
 test_map:
     dd 20
-    dq 0x400000, TEST_PAGE_COUNT * PAGE_SIZE
+    ; Keep the synthetic pool clear of the kernel and QEMU-loaded initrd.
+    dq 0x1000000, TEST_PAGE_COUNT * PAGE_SIZE
     dd 1
 test_map_end:
 %endif
