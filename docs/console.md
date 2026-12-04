@@ -3,7 +3,7 @@
 When enabled in menuconfig, USB keyboard (xHCI) supports a HID boot keyboard connected directly to a controller at startup. USB hubs and hotplug are unsupported. Serial-only builds omit this driver.
 
 Type `help` at the `baremetal>` prompt for the full list of default commands.
-`ls` shows size in bytes, modification time, and name. A dash marks an unavailable value or directory size. Ext2 and archive timestamps use UTC. FAT32 displays the calendar time stored on disk.
+`ls` shows size in bytes or binary units (KiB, MiB, and larger), modification time, and name. A dash marks an unavailable value or directory size. Ext2 and archive timestamps use UTC. FAT32 displays the calendar time stored on disk.
 
 The on-screen console uses VGA on BIOS and a supported framebuffer on UEFI. It accepts input from a PS/2 keyboard, including the emulated keyboard in QEMU. If the screen or keyboard is unavailable, use an ANSI-compatible serial terminal at least 80 columns wide.
 

@@ -1194,11 +1194,41 @@ ls_prefix:
     mov     ecx, 42
     mov     al, ' '
     rep     stosb
-    lea     rdi, [rsp + 19]
+    lea     rdi, [rsp + 15]             ; six columns for up to 1023.9
     mov     rax, r8
     mov     byte [rdi], '-'
     cmp     rax, -1
     je      .timestamp
+    xor     ecx, ecx
+.scale:
+    cmp     rax, 1024
+    jb      .unit
+    shr     rax, 10
+    inc     ecx
+    jmp     .scale
+.unit:
+    lea     rdx, [rel ls_size_units]
+    mov     edx, [rdx + rcx*4]
+    mov     [rdi + 1], edx
+    test    ecx, ecx
+    jz      .decimal_size
+    imul    ecx, 10                     ; log2(bytes per selected unit)
+    mov     r11, rax                    ; integer part
+    shl     rax, cl
+    sub     r8, rax                     ; full remainder in bytes
+    mov     rax, r8
+    mov     edx, 10
+    mul     rdx                         ; 128-bit product also handles EiB
+    shrd    rax, rdx, cl
+    test    eax, eax
+    mov     rdx, rax
+    mov     rax, r11
+    jz      .decimal_size
+    add     dl, '0'
+    mov     [rdi], dl
+    mov     byte [rdi - 1], '.'
+    sub     rdi, 2
+.decimal_size:
     mov     r8d, 10
 .size_digit:
     xor     edx, edx
@@ -1331,8 +1361,8 @@ ls_prefix:
     movzx   eax, byte [rsp + 46]
     call    ls_two_digits
 .write:
-    mov     rdi, rsp
-    mov     esi, 41
+    lea     rdi, [rsp + 10]
+    mov     esi, 31
     call    console_write
     add     rsp, 56
     ret
@@ -1370,4 +1400,5 @@ ls_two_digits:
     ret
 
 section .rodata
+ls_size_units: db ' B  ', ' KiB', ' MiB', ' GiB', ' TiB', ' PiB', ' EiB'
 ls_month_days: db 31,28,31,30,31,30,31,31,30,31,30,31
