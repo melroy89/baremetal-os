@@ -770,35 +770,73 @@ console_write_cstr:
 
 %if !CONFIG_SERIAL_ONLY
 ; Return ASCII, a special key event, or -1 if no key was decoded.
+struc keyboard_state
+    .shift: resb 1
+    .ctrl: resb 1
+    .extended: resb 1
+    .pause_bytes: resb 1
+    .alt: resb 1
+endstruc
+
 ps2_try_getc:
+    lea     rdx, [rel ps2_state]
     in      al, PS2_STATUS
+    cmp     al, 0xff
+    je      .usb
     test    al, 0x01                    ; Output buffer full?
-    jz      .none
+    jz      .usb
     test    al, 0x20                    ; Mouse data? Skip
     jnz     .drain_none
 
     xor     eax, eax
     in      al, PS2_DATA
 
+    jmp     .decode
+.usb:
+%if CONFIG_USB_KEYBOARD
+    extern usb2ps2_poll, usb2ps2_kbd_byte
+    push rcx
+    push rsi
+    push rdi
+    push r8
+    push r9
+    push r10
+    push r11
+    call usb2ps2_poll
+    call usb2ps2_kbd_byte
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rdi
+    pop rsi
+    pop rcx
+    test eax, eax
+    js .none
+    lea rdx, [rel usb_state]
+%else
+    jmp .none
+%endif
+.decode:
     ; Consume the remaining bytes of the Pause key sequence.
-    cmp     byte [rel ps2_pause_bytes], 0
+    cmp     byte [rdx + keyboard_state.pause_bytes], 0
     jne     .pause_byte
     cmp     al, 0xE0
     je      .prefix
     cmp     al, 0xE1
     je      .pause
-    cmp     byte [rel ps2_extended], 0
+    cmp     byte [rdx + keyboard_state.extended], 0
     jne     .extended
 
     ; Track Left/Right Shift make & break
     cmp     al, 0x2A                    ; LShift make
     je      .shift_on
     cmp     al, 0x36                    ; RShift make
-    je      .shift_on
+    je      .right_shift_on
     cmp     al, 0xAA                    ; LShift break
     je      .shift_off
     cmp     al, 0xB6                    ; RShift break
-    je      .shift_off
+    je      .right_shift_off
 
     cmp     al, 0x1D
     je      .ctrl_left_on
@@ -815,7 +853,8 @@ ps2_try_getc:
 
     ; Translate scancode -> ASCII
 .translate:
-    cmp     byte [rel ps2_shift], 0
+    push    rdx
+    cmp     byte [rdx + keyboard_state.shift], 0
     jne     .use_shift
     lea     rdx, [rel ps2_tbl_norm]
     jmp     .lookup
@@ -823,9 +862,10 @@ ps2_try_getc:
     lea     rdx, [rel ps2_tbl_shift]
 .lookup:
     movzx   eax, byte [rdx + rax]
+    pop     rdx
     test    eax, eax
     jz      .none
-    cmp     byte [rel ps2_ctrl], 0
+    cmp     byte [rdx + keyboard_state.ctrl], 0
     je      .key
     cmp     al, 0x5c                    ; Ctrl+backslash
     jne     .ctrl_letter
@@ -842,48 +882,64 @@ ps2_try_getc:
 .key:
     cmp     byte [rel terminal_active], 0
     je      .return
-    cmp     byte [rel ps2_alt], 0
+    cmp     byte [rdx + keyboard_state.alt], 0
     je      .return
     or      eax, KEY_ALT
 .return:
     ret
 .alt_on:
-    mov     byte [rel ps2_alt], 1
+    or      byte [rdx + keyboard_state.alt], 1
     jmp     .none
 .alt_off:
-    mov     byte [rel ps2_alt], 0
+    and     byte [rdx + keyboard_state.alt], ~1
+    jmp     .none
+.right_alt_on:
+    or      byte [rdx + keyboard_state.alt], 2
+    jmp     .none
+.right_alt_off:
+    and     byte [rdx + keyboard_state.alt], ~2
     jmp     .none
 
 .ctrl_left_on:
-    or      byte [rel ps2_ctrl], 1
+    or      byte [rdx + keyboard_state.ctrl], 1
     jmp     .none
 .ctrl_left_off:
-    and     byte [rel ps2_ctrl], ~1
+    and     byte [rdx + keyboard_state.ctrl], ~1
     jmp     .none
 .ctrl_right_on:
-    or      byte [rel ps2_ctrl], 2
+    or      byte [rdx + keyboard_state.ctrl], 2
     jmp     .none
 .ctrl_right_off:
-    and     byte [rel ps2_ctrl], ~2
+    and     byte [rdx + keyboard_state.ctrl], ~2
     jmp     .none
 .shift_on:
-    mov     byte [rel ps2_shift], 1
+    or      byte [rdx + keyboard_state.shift], 1
     jmp     .none
 .shift_off:
-    mov     byte [rel ps2_shift], 0
+    and     byte [rdx + keyboard_state.shift], ~1
+    jmp     .none
+.right_shift_on:
+    or      byte [rdx + keyboard_state.shift], 2
+    jmp     .none
+.right_shift_off:
+    and     byte [rdx + keyboard_state.shift], ~2
     jmp     .none
 .prefix:
-    mov     byte [rel ps2_extended], 1
+    mov     byte [rdx + keyboard_state.extended], 1
     jmp     .none
 .pause:
-    mov     byte [rel ps2_extended], 0
-    mov     byte [rel ps2_pause_bytes], 5
+    mov     byte [rdx + keyboard_state.extended], 0
+    mov     byte [rdx + keyboard_state.pause_bytes], 5
     jmp     .none
 .pause_byte:
-    dec     byte [rel ps2_pause_bytes]
+    dec     byte [rdx + keyboard_state.pause_bytes]
     jmp     .none
 .extended:
-    mov     byte [rel ps2_extended], 0
+    mov     byte [rdx + keyboard_state.extended], 0
+    cmp     al, 0x38
+    je      .right_alt_on
+    cmp     al, 0xb8
+    je      .right_alt_off
     cmp     al, 0x1D
     je      .ctrl_right_on
     cmp     al, 0x9D
@@ -936,6 +992,10 @@ console_input_init:
     mov     dx, COM1_IER
     mov     al, 1                       ; Receive data available
     out     dx, al
+%if CONFIG_USB_KEYBOARD
+    cmp byte [rel usb_input_active], 0
+    jne net_timer.fast_timer
+%endif
     ret
 
 ; The handler wakes the reader. The foreground code drains the device.
@@ -948,9 +1008,12 @@ console_input_irq:
 
 ; edi = nonzero to enable the network timer. esi = nonzero for 5 ms.
 net_timer:
+    cmp byte [rel usb_input_active], 0
+    jne .fast_timer
     ; IRQ0 belongs to the scheduler when the LAPIC timer is unavailable.
     cmp     byte [rel scheduler_pit_active], 0
     je      .network
+.fast_timer:
     mov     edi, 1
     mov     esi, 1
 .network:
@@ -1215,6 +1278,9 @@ ps2_tbl_shift:
 ; ============================================================================
 section .bss
 alignb 8
+global usb_input_active
+usb_input_active: resb 1
+alignb 8
 g_tsc_hz:       resq 1
 reboot_tsc_hz:  resq 1                  ; Zero when the measured rate is untrusted.
 %ifdef TEST_REBOOT_NO_RESET
@@ -1233,10 +1299,10 @@ utf8_cp:        resd 1
 utf8_rem:       resd 1
 vga_attr:       resb 1
 vga_cursor_start: resb 1
-ps2_shift:      resb 1
-ps2_ctrl:       resb 1
-ps2_extended:   resb 1
-ps2_pause_bytes: resb 1
+%if CONFIG_USB_KEYBOARD
+usb_state: resb keyboard_state_size
+%endif
+ps2_state: resb keyboard_state_size
 alignb 8
 vga_ram_row:    resq 1
 vga_ring:       resb VGA_RING_BYTES

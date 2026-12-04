@@ -94,6 +94,18 @@ kernel_main:
 .record_handoff:
     call    record_boot_event
     call    timer_init
+%if CONFIG_USB_KEYBOARD
+    extern g_tsc_hz, usb2ps2_init
+    mov rax, [rel g_tsc_hz]
+    xor edx, edx
+    mov ecx, 1000000
+    div rcx
+    mov edi, eax
+    call usb2ps2_init
+    extern usb_input_active
+    test eax, eax
+    setnz byte [rel usb_input_active]
+%endif
     lea     rdi, [rel event_timer]
     call    record_boot_event
     call    cpu_pm_init

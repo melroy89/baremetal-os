@@ -110,7 +110,6 @@ terminal_close:
 
 section .bss
 terminal_active: resb 1
-ps2_alt: resb 1
 %if !CONFIG_SERIAL_ONLY
 terminal_saved_state: resb vga_cursor_start - vga_row + 1
 alignb 8

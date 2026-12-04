@@ -658,6 +658,9 @@ user_enter:
 user_address_space_init:
     mov     rax, [rel pml4_table]
     mov     [rdi], rax
+    ; Share the supervisor-only xHCI register window during console syscalls.
+    mov     rax, [rel pml4_table + 3*8]
+    mov     [rdi + 3*8], rax
     lea     rax, [rdi + PAGE_SIZE + PTE_PRESENT + PTE_WRITE + PTE_USER]
     mov     [rdi + USER_PML4_SLOT * 8], rax
     lea     rax, [rdi + 2 * PAGE_SIZE + PTE_PRESENT + PTE_WRITE + PTE_USER]

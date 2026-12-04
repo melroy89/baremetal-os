@@ -41,6 +41,8 @@ BEGIN {
            "Include /ram/mandelbrot in the ISO. Also applies when running make os-iso directly.")
     option("SERIAL_ONLY", "Boot & image", "Serial-only console", "n",
            "Use COM1 for all kernel console input and output. Disables the display and PS/2 keyboard. Connect at 115200 baud, 8N1.")
+    option("USB_KEYBOARD", "Boot & image", "USB keyboard (xHCI)", "y",
+           "Accept input from a directly connected USB boot keyboard present at startup.")
     option("FRAMEBUFFER_CONSOLE", "Boot & image", "UEFI framebuffer console", "y",
            "Display the text console on supported framebuffers supplied by GRUB. COM1 remains available.")
     option("CPU_FREQUENCY", "CPU & power", "CPU frequency reporting", "y",
@@ -70,6 +72,8 @@ END {
         unavailable["DHCP_BOOT"] = "Requires a network driver"
     if (values["SERIAL_ONLY"] == "y")
         unavailable["FRAMEBUFFER_CONSOLE"] = "Disabled by serial-only console"
+    if (values["SERIAL_ONLY"] == "y")
+        unavailable["USB_KEYBOARD"] = "Disabled by serial-only console"
     for (i = 1; i <= count; i++) {
         key = keys[i]
         effective = unavailable[key] ? "n" : values[key]
