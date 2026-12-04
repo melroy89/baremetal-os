@@ -217,7 +217,7 @@ check_completion() {
     expect_serial 'baremetal> '
     console_check 'pwd' $'\n/ext/Nested\r?\n'
     printf 'ls /ext/Directory-L\t\r' >&"$serial_write"
-    expect_serial $'ls /ext/Directory-Link/\r?\nentry\r?\n'
+    expect_serial $'ls /ext/Directory-Link/\r?\n *[0-9]+ B   [0-9-]+ [0-9:]+ entry\r?\n'
     expect_serial 'baremetal> '
     # Only the directory link qualifies despite sharing a prefix.
     printf 'cd /ext/Link-\t\r' >&"$serial_write"
