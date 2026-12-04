@@ -1,5 +1,5 @@
 section .text
-global fat_output_resume, fat_output_sector
+global fat_output_resume, fat_output_sector, fat_output_stamp_pending
 extern output_key, output_size, output_tail, output_block
 
 ; Reuse the entry and chain verified by fat_stream_begin. A missing entry
@@ -15,6 +15,7 @@ fat_output_resume:
     mov     [rel output_size], rbx
     mov     edi, [rel fat_stream_old_tail]
     mov     [rel output_tail], edi
+    mov     byte [rel fat_output_stamp_pending], 1
     mov     byte [rel fat_output_check_fsinfo], 1
     test    ebx, BLOCK_SIZE - 1
     jz      .ready
@@ -114,6 +115,18 @@ fat_output_sector:
     and     eax, BLOCK_SIZE - 1
     lea     rdi, [rel sector_buffer]
     add     rdi, rax
+    cmp     byte [rel fat_output_stamp_pending], 0
+    je      .publish_size
+    ; Consume the attempt even when the clock is unavailable.
+    mov     byte [rel fat_output_stamp_pending], 0
+    push    rdi
+    call    fat_read_stamp
+    pop     rdi
+    mov     rsi, rax
+    test    rsi, rsi
+    jz      .publish_size
+    call    fat_stamp_write
+.publish_size:
     or      byte [rdi + 11], 0x20      ; Archive bit on a modified file.
     mov     [rdi + 28], r12d
     cmp     dword [rel output_tail], 0
@@ -154,3 +167,4 @@ fat_output_sector:
 
 section .bss
 fat_output_check_fsinfo: resb 1
+fat_output_stamp_pending: resb 1

@@ -79,3 +79,8 @@ umount /disk
 ```
 
 GPT partition numbers start at 1. Use `mount disk0p2 /backup` for a second partition on the same disk. `disk check` and `disk repair` default to `/disk`. To select another volume, pass its mount point, such as `/backup` or `/backup/`.
+
+FAT32 records creation and last-write timestamps using the RTC calendar in UTC.
+FAT stores no timezone. Last-write time has two-second resolution. Writes also
+update the access date. If the clock is unavailable or outside 1980–2107, new
+entries use midnight on 1 January 1980 and replacements keep existing timestamps.

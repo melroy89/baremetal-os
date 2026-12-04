@@ -170,7 +170,7 @@ run_recovery_mounts() {
 }
 
 attach_image() {
-    run_guest "$1" 1 64M "$2" -machine pc -kernel "$3" -initrd "$files/ram.tar" \
+    run_guest "$1" 1 64M "$2" -machine "${ext2_machine:-pc}" -kernel "$3" -initrd "$files/ram.tar" \
         -rtc "base=${ext2_rtc_base:-utc},clock=vm" -drive "file=$disk,format=raw,if=ide,cache=directsync"
 }
 
@@ -712,7 +712,8 @@ check_clock_unavailable() {
 }
 
 cp --sparse=always "$files/base.raw" "$disk"
-ext2_rtc_base=2075-01-01T00:00:00 \
+# Stop the ACPI-disabled guest after the clean unmount.
+QEMU_TEST_POWER_CUT=1 ext2_machine=pc,acpi=off ext2_rtc_base=2075-01-01T00:00:00 \
     attach_image 'ext2 refuses replacement with an unrepresentable hardware clock' check_clock_unavailable "$kernel"
 extract_volume
 clean_check

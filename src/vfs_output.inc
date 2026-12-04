@@ -5,6 +5,7 @@ global vfs_output_open, vfs_output_write, vfs_append
 global output_key, output_size, output_tail, output_block
 extern ramfs_append, ext_output_block, fat_output_sector
 extern ext_output_resume, fat_output_resume, ext_saved, fat_saved
+extern fat_output_stamp_pending
 
 ; rdi = decoded destination, esi = 0 to truncate or 1 to append.
 vfs_output_open:
@@ -17,6 +18,8 @@ vfs_output_open:
     test    rax, rax
     jnz     .done
     mov     rbp, [rel transfer_volume]
+    ; Creating or truncating a FAT entry stamps it in the opening commit.
+    mov     byte [rel fat_output_stamp_pending], 0
     mov     [rel output_volume], rbp
     mov     [rel output_key], rax
     mov     [rel output_size], rax

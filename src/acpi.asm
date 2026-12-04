@@ -179,6 +179,7 @@ find_rsdp_in_range:
 
 ; The PIC has already been remapped. Support the PC fixed-hardware layout
 ; with one 16-bit PM1 status and enable pair and the legacy SCI IRQ.
+extern rtc_century, rtc_absent, rtc_legacy_probe
 acpi_power_init:
     push    rbx
     push    r12
@@ -189,6 +190,17 @@ acpi_power_init:
     mov     rbx, rax
     cmp     dword [rbx + 4], FADT_MIN
     jb      .done
+    mov     al, [rbx + 108]
+    test    al, 0x80
+    jnz     .rtc_flags
+    mov     [rel rtc_century], al
+    mov     byte [rel rtc_legacy_probe], 0
+.rtc_flags:
+    cmp     byte [rbx + 8], 2
+    jb      .power
+    test    word [rbx + 109], 1 << 5
+    setnz   byte [rel rtc_absent]
+.power:
     cmp     word [rbx + 46], ACPI_SCI_IRQ
     jne     .done
     test    dword [rbx + 112], (1 << 4) | (1 << 20) ; Control-method button or HW-reduced.

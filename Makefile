@@ -56,7 +56,7 @@ OBJECTS := $(addprefix $(BUILD)/,acpi.o block.o boot.o cpu.o cpupm.o crc32.o dis
            $(if $(filter y,$(call setting,VIRTIO_BLK) $(call setting,VIRTIO_NET)),virtio_pci.o))
 BUILD_ID_INPUTS := Makefile $(sort $(wildcard apps/stream.asm apps/grep.asm apps/wc.asm src/*.asm src/*.inc src/*.ld))
 SMP_FIXTURES := $(addprefix $(BUILD)/smp-fixture-,missing_map.elf one_page.elf delayed_ap.elf lost_ping.elf crc32_work.elf)
-FAT_FIXTURES := $(addprefix $(BUILD)/fat32-,interrupt.elf mkdir-linked.elf fault.elf overlap.elf)
+FAT_FIXTURES := $(addprefix $(BUILD)/fat32-,interrupt.elf mkdir-linked.elf fault.elf overlap.elf stamp.elf)
 EXT2_FAULTS := $(addprefix $(BUILD)/ext2-fixture-,ALLOC.elf PUBLISH.elf READ.elf FINAL.elf BEFORE.elf AFTER.elf CUT4.elf CUT5.elf CUT6.elf)
 RAM     ?= 64M
 SMP     ?= 1
@@ -533,6 +533,7 @@ test-ramfs: $(KERNEL) $(BUILD)/smp-fixture-one_page.elf
 $(BUILD)/fat32-%.o: tests/fat32_%.asm | $(BUILD)
 	$(NASM) -f elf64 $< -o $@
 
+$(BUILD)/fat32-stamp.elf64: FAT_WRAPPERS := --wrap=rtc_read_calendar
 $(BUILD)/fat32-interrupt.elf64: FAT_WRAPPERS := --wrap=block_flush
 $(BUILD)/fat32-mkdir-linked.elf64: FAT_WRAPPERS := --wrap=block_flush
 $(BUILD)/fat32-mkdir-linked.o: tests/fat32_interrupt.asm | $(BUILD)
@@ -547,7 +548,7 @@ $(BUILD)/fat32-%.elf64: $(BUILD)/fat32-%.o $(OBJECTS) src/linker.ld
 $(BUILD)/fat32-%.elf: $(BUILD)/fat32-%.elf64
 	$(OBJCOPY) --strip-all -O elf32-i386 $< $@
 
-test-storage: $(KERNEL) $(FAT_FIXTURES)
+test-storage: test-rtc $(KERNEL) $(FAT_FIXTURES)
 	bash tests/storage_boot.sh "$(BUILD)"
 	bash tests/df_boot.sh "$(BUILD)"
 	bash tests/df_boot.sh "$(BUILD)" 4096
@@ -555,7 +556,16 @@ test-storage: $(KERNEL) $(FAT_FIXTURES)
 test-ata test-gpt: test-%: $(KERNEL)
 	bash tests/storage_boot.sh "$(BUILD)" "$*"
 
-test-fat32: $(KERNEL) $(FAT_FIXTURES)
+$(BUILD)/rtc-calendar-test: tests/rtc_calendar.asm src/rtc.asm | $(BUILD)
+	$(NASM) -f elf64 -DRTC_TEST src/rtc.asm -o $(BUILD)/rtc-test-reader.o
+	$(NASM) -f elf64 tests/rtc_calendar.asm -o $(BUILD)/rtc-test-main.o
+	$(LD) -o $@ $(BUILD)/rtc-test-main.o $(BUILD)/rtc-test-reader.o
+
+.PHONY: test-rtc
+test-rtc: $(BUILD)/rtc-calendar-test
+	$(BUILD)/rtc-calendar-test
+
+test-fat32: test-rtc $(KERNEL) $(FAT_FIXTURES)
 	bash tests/storage_boot.sh "$(BUILD)" fat32
 
 test-ext2: $(KERNEL) $(EXT2_FAULTS)

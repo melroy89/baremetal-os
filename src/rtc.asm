@@ -7,7 +7,6 @@ default rel
 %define RTC_STATUS_A 0x0A
 %define RTC_STATUS_B 0x0B
 %define RTC_STATUS_D 0x0D
-%define RTC_CENTURY 0x32             ; PC-compatible CMOS century byte.
 %define RTC_UIP 0x80
 %define RTC_VALID 0x80
 %define RTC_FROZEN 0x80
@@ -22,6 +21,52 @@ section .text
 ; Return seconds since 1970 in eax, or CF for invalid/unavailable time or
 ; a date outside ext2's signed 32-bit seconds range.
 rtc_unix_seconds:
+    sub     rsp, 8
+    mov     rdi, rsp
+    call    rtc_read_calendar
+    jc      .done
+    movzx   r8d, word [rsp]
+    movzx   ecx, byte [rsp + 2]
+    movzx   eax, byte [rsp + 3]
+    dec     eax
+    lea     rsi, [rel days_before_month]
+    movzx   edx, word [rsi + rcx * 2 - 2]
+    add     edx, eax
+    cmp     r8d, 1970
+    jb      .invalid
+    cmp     r8d, 2038
+    ja      .invalid
+    test    r8b, 3
+    jnz     .epoch
+    cmp     ecx, 2
+    jbe     .epoch
+    inc     edx
+.epoch:
+    lea     eax, [r8 - 1970]
+    imul    eax, 365
+    add     eax, edx
+    dec     r8d
+    shr     r8d, 2
+    lea     eax, [rax + r8 - (1969 / 4)]
+    imul    rax, 86400
+    add     rax, r10
+    cmp     rax, 0x7FFFFFFF
+    ja      .invalid
+    clc
+    jmp     .done
+.invalid:
+    stc
+.done:
+    lea     rsp, [rsp + 8]
+    ret
+
+; rdi receives year (word), month, day, hour, minute, second (bytes).
+; r10d also returns seconds since midnight for the epoch wrapper.
+global rtc_read_calendar
+rtc_read_calendar:
+    cmp     byte [rel rtc_absent], 0
+    jne     .unavailable
+    push    rdi
     push    rbx
     sub     rsp, 16
     call    timer_ns
@@ -45,13 +90,27 @@ rtc_unix_seconds:
     jmp     .invalid
 .decode:
     ; The hour's top bit is PM in 12-hour mode, including BCD mode.
+    cmp     byte [rel rtc_century], 0
+    jne     .has_century
+    mov     byte [rsp + 6], 0
+    jmp     .calendar_format
+.has_century:
+    cmp     byte [rel rtc_legacy_probe], 0
+    je      .firmware_century
+    ; Legacy CMOS may expose an unused register as zero or all ones.
+    cmp     byte [rsp + 6], 0xff
+    jne     .calendar_format
+    mov     byte [rsp + 6], 0
+    jmp     .calendar_format
+.firmware_century:
+    cmp     byte [rsp + 6], 0
+    je      .invalid
+    cmp     byte [rsp + 6], 0xff
+    je      .invalid
+.calendar_format:
     movzx   r9d, byte [rsp + 2]
     and     r9d, 0x80
     and     byte [rsp + 2], 0x7F
-    cmp     byte [rsp + 6], 0xFF      ; An absent century byte.
-    jne     .format
-    mov     byte [rsp + 6], 0
-.format:
     test    byte [rsp + 7], RTC_BINARY
     jnz     .hour
     xor     ecx, ecx
@@ -120,7 +179,7 @@ rtc_unix_seconds:
 .date:
     cmp     r8d, 1970
     jb      .invalid
-    cmp     r8d, 2038
+    cmp     r8d, 2199
     ja      .invalid
     movzx   ecx, byte [rsp + 4]
     dec     ecx
@@ -132,30 +191,30 @@ rtc_unix_seconds:
     movzx   edx, word [rsi + rcx * 2]
     movzx   eax, word [rsi + rcx * 2 + 2]
     sub     eax, edx
-    ; The decoded year range crosses only the leap century year 2000.
+    cmp     r8d, 2100
+    je      .check_day
     test    r8b, 3
     jnz     .check_day
     cmp     ecx, 1
-    jne     .after_feb
+    jne     .check_day
     inc     eax
-.after_feb:
-    cmp     ecx, 1
-    jbe     .check_day
-    inc     edx
 .check_day:
     cmp     r9d, eax
     jae     .invalid
-    add     edx, r9d
-    lea     eax, [r8 - 1970]
-    imul    eax, 365
-    add     eax, edx
-    dec     r8d
-    shr     r8d, 2
-    lea     eax, [rax + r8 - (1969 / 4)]
-    imul    rax, 86400
-    add     rax, r10
-    cmp     rax, 0x7FFFFFFF
-    ja      .invalid
+    mov     rdi, [rsp + 24]
+    mov     [rdi], r8w
+    inc     ecx
+    mov     [rdi + 2], cl
+    inc     r9d
+    mov     [rdi + 3], r9b
+    mov     eax, [rsp]
+    mov     [rdi + 6], al
+    mov     [rdi + 5], ah
+    mov     eax, r10d
+    xor     edx, edx
+    mov     ecx, 3600
+    div     ecx
+    mov     [rdi + 4], al
     clc
     jmp     .done
 .invalid:
@@ -163,30 +222,41 @@ rtc_unix_seconds:
 .done:
     lea     rsp, [rsp + 16]
     pop     rbx
+    pop     rdi
     ret
+.unavailable:
+    stc
+    ret
+
+; The native regression fixture supplies a register bank and simulated ticks.
+%macro read_cmos 0
+%ifdef RTC_TEST
+    extern rtc_test_cmos
+    call    rtc_test_cmos
+%else
+    out     RTC_INDEX, al
+    in      al, RTC_DATA
+%endif
+%endmacro
 
 ; Capture calendar registers outside the hardware update window.
 rtc_snapshot:
     mov     al, RTC_STATUS_D
-    out     RTC_INDEX, al
-    in      al, RTC_DATA
+    read_cmos
     test    al, RTC_VALID
     jz      .retry
     xor     eax, eax                   ; Seconds, before checking UIP.
-    out     RTC_INDEX, al
-    in      al, RTC_DATA
+    read_cmos
     mov     [rdi], al
     mov     al, RTC_STATUS_A
-    out     RTC_INDEX, al
-    in      al, RTC_DATA
+    read_cmos
     test    al, RTC_UIP
     jnz     .retry
     lea     rsi, [rel rtc_registers]
     mov     ecx, 1
 .next:
     mov     al, [rsi + rcx - 1]
-    out     RTC_INDEX, al
-    in      al, RTC_DATA
+    read_cmos
     mov     [rdi + rcx], al
     inc     ecx
     cmp     ecx, 8
@@ -194,13 +264,11 @@ rtc_snapshot:
     test    byte [rdi + 7], RTC_FROZEN
     jnz     .retry
     mov     al, RTC_STATUS_A
-    out     RTC_INDEX, al
-    in      al, RTC_DATA
+    read_cmos
     test    al, RTC_UIP
     jnz     .retry
     xor     eax, eax
-    out     RTC_INDEX, al
-    in      al, RTC_DATA
+    read_cmos
     cmp     al, [rdi]
     jne     .retry
     clc
@@ -209,6 +277,12 @@ rtc_snapshot:
     stc
     ret
 
+section .data
+global rtc_century, rtc_absent, rtc_legacy_probe
+rtc_registers: db 2, 4, 7, 8, 9
+rtc_century: db 0x32
+    db RTC_STATUS_B
+rtc_absent: db 0
+rtc_legacy_probe: db 1
 section .rodata
-rtc_registers: db 2, 4, 7, 8, 9, RTC_CENTURY, RTC_STATUS_B
 days_before_month: dw 0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334, 365

@@ -177,6 +177,8 @@ fat_stream_commit:
     call    rbx
     test    rax, rax
     jnz     .done
+    call    fat_read_stamp
+    mov     rdx, rax
     xor     esi, esi
     call    fat_publish_store
 .done:

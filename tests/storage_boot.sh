@@ -142,7 +142,27 @@ check_fat_mirror_refusal() {
     console_check 'umount /disk' 'FAT32 unmounted\.'
 }
 
+check_fat_stamp() {
+    expect_serial 'baremetal> '
+    console_check 'mount disk0p1 /disk' 'FAT32 mounted\.'
+    console_check 'echo First >> /disk/peer.txt' 'echo First'
+    console_check 'mkdir /disk/subdir/stamped' 'Directory created\.'
+    console_check 'touch /disk/new.txt' 'touch /disk/new.txt'
+    console_check 'mkdir /disk/subdir/noclock' 'Directory created\.'
+    console_check "echo $append_payload >> /disk/peer.txt" 'Disk file saved\.'
+    console_check 'echo New contents > /disk/host.txt' 'echo New contents'
+    console_check 'touch /disk/probe.txt' 'touch /disk/probe.txt'
+    console_check 'umount /disk' 'FAT32 unmounted\.'
+}
+
+# Compare just the timestamp fields, skipping the upper cluster word.
+stamp_bytes() {
+    dd if="$1" bs=1 skip=$(($2 + 13)) count=7 status=none
+    dd if="$1" bs=1 skip=$(($2 + 22)) count=4 status=none
+}
+
 check_fat_replace() {
+
     expect_serial 'baremetal> '
     console_check 'mount disk0p1 /disk' 'FAT32 mounted\.'
     console_check 'echo Replacement > /ram/msg' 'echo Replacement'
@@ -268,6 +288,41 @@ if [[ $slice == all || $slice == fat32 ]]; then
     subdir_offset=$((data_offset + ((subdir_high << 16) + subdir_low - 2) * 512))
     nested_entry=$(short_entry_offset "$files/disk.raw" "$subdir_offset" 'NESTED  TXT')
 
+    printf -v append_payload '%0600d' 1
+    image="$files/stamps.raw"
+    cp --sparse=always "$files/disk.raw" "$image"
+    stamp_bytes "$image" "$host_entry" > "$files/original-stamp"
+    run_guest 'FAT32 timestamps with a failing RTC' 1 64M check_fat_stamp -machine pc \
+        -kernel "$build_dir/fat32-stamp.elf" -drive "file=$image,format=raw,if=ide,index=0"
+    stamp_bytes "$image" "$host_entry" | cmp - "$files/original-stamp"
+    mtype -i "$image@@1048576" ::HOST.TXT | cmp - <(printf 'New contents\n')
+    # 2040-02-29 = 0x785d, 12:34:56 = 0x645c, odd-second fraction = 100.
+    printf '\x64\x5c\x64\x5d\x78\x5d\x78\x5c\x64\x5d\x78' > "$files/valid-stamp"
+    printf '\x00\x00\x00\x21\x00\x21\x00\x00\x00\x21\x00' > "$files/fallback-stamp"
+    # The first append had a valid sample and the second had none.
+    dd if="$files/disk.raw" bs=1 skip=$((peer_entry + 13)) count=5 status=none > "$files/append-stamp"
+    tail -c 6 "$files/valid-stamp" >> "$files/append-stamp"
+    stamp_bytes "$image" "$peer_entry" | cmp - "$files/append-stamp"
+    mtype -i "$image@@1048576" ::PEER.TXT | cmp - <(printf 'Peer seeded\nFirst\n%s\n' "$append_payload")
+    # Sample seven succeeds only if the failed multi-sector append sampled once.
+    probe_entry=$(short_entry_offset "$image" "$root_offset" 'PROBE   TXT')
+    stamp_bytes "$image" "$probe_entry" | cmp - "$files/valid-stamp"
+    empty_entry=$(short_entry_offset "$image" "$root_offset" 'NEW     TXT')
+    stamp_bytes "$image" "$empty_entry" | cmp - "$files/valid-stamp"
+    for dir_name in STAMPED NOCLOCK; do
+        stamp="$files/valid-stamp"
+        if [[ $dir_name == NOCLOCK ]]; then stamp="$files/fallback-stamp"; fi
+        dir_entry=$(short_entry_offset "$image" "$subdir_offset" "$(printf '%-11s' "$dir_name")")
+        stamp_bytes "$image" "$dir_entry" | cmp - "$stamp"
+        high=$(od -An -tu2 -j $((dir_entry + 20)) -N2 "$image")
+        low=$(od -An -tu2 -j $((dir_entry + 26)) -N2 "$image")
+        dot_offset=$((data_offset + ((high << 16) + low - 2) * 512))
+        stamp_bytes "$image" "$dot_offset" | cmp - "$stamp"
+        stamp_bytes "$image" "$((dot_offset + 32))" | cmp - "$stamp"
+    done
+    dd if="$image" of="$files/stamp-volume" bs=1M skip=1 count=64 status=none
+    fsck.fat -n "$files/stamp-volume"
+
     # Inject a read failure in the first data sector, strictly outside the
     # unaligned range spanning the next two clusters.
     cp --sparse=always "$files/disk.raw" "$files/seek.raw"
@@ -341,8 +396,13 @@ EOF
     truncate -s 34M "$files/large.bin"
     printf 'last sector' | dd of="$files/large.bin" bs=512 seek=$((34 * 2048 - 1)) conv=notrunc status=none
     mcopy -i "$image@@1048576" "$files/large.bin" ::LARGE.BIN
-    run_guest 'FAT32 replacement preserves metadata beside a large file' 1 64M check_fat_replace \
-        -machine pc -kernel "$kernel" -drive "file=$image,format=raw,if=ide,index=0"
+    # ACPI poweroff is unavailable. Stop the guest after the clean unmount.
+    QEMU_TEST_POWER_CUT=1 run_guest 'FAT32 replacement preserves metadata beside a large file' 1 64M check_fat_replace \
+        -rtc base=2084-02-29T12:34:57,clock=vm -machine pc,acpi=off -kernel "$kernel" -drive "file=$image,format=raw,if=ide,index=0"
+    expected_date=$((104 << 9 | 2 << 5 | 29))
+    for offset in 18 24; do
+        (( $(od -An -tu2 -j $((host_entry + offset)) -N2 "$image") == expected_date ))
+    done
     dd if="$image" bs=1 skip=$((host_entry + 11)) count=1 status=none | cmp - <(printf '\046')
     dd if="$image" bs=1 skip=$((host_entry + 13)) count=5 status=none | cmp - "$files/creation-time"
     mdir -b -i "$image@@1048576" :: | grep -Fx '::/lower.txt'

@@ -770,7 +770,7 @@ fat_store:
     push    r13
     push    r14
     push    r15
-    sub     rsp, 16
+    sub     rsp, 32
     mov     [rsp], r8d                ; Create only, with no success message.
     mov     [rsp + 8], r9            ; Optional source reader.
     cmp     rdx, 0x7FFFFFFF
@@ -828,6 +828,8 @@ fat_store:
     call    console_cancel_commit
     test    rax, rax
     jnz     .error
+    call    fat_read_stamp
+    mov     [rsp + 16], rax
     ; FSInfo may change, but the unpublished chain can still be freed.
     call    prepare_mutation
     test    rax, rax
@@ -856,6 +858,7 @@ fat_store:
     cmp     dword [rsp], STORE_DIRECTORY
     jne     .write_cluster
     mov     edi, r15d
+    mov     rsi, [rsp + 16]
     call    init_dot_entries
     jmp     .write_cluster
 .append:
@@ -922,6 +925,7 @@ fat_store:
     xor     esi, esi
     cmp     dword [rsp], STORE_DIRECTORY
     sete    sil
+    mov     rdx, [rsp + 16]
     call    fat_publish_store
     test    rax, rax
     jz      .saved
@@ -986,7 +990,7 @@ fat_store:
     lea     rax, [rel name_is_directory]
     jmp     .error
 .done:
-    add     rsp, 16
+    add     rsp, 32
     pop     r15
     pop     r14
     pop     r13
@@ -999,7 +1003,8 @@ fat_publish_store:
     push    rbx
     push    r14
     sub     rsp, 8
-    mov     [rsp], esi
+    push    rdx
+    mov     [rsp + 8], esi
     xor     r14d, r14d
     cmp     qword [rel slot_lba], 0
     jne     .end_marker
@@ -1040,22 +1045,28 @@ fat_publish_store:
     lea     rsi, [rel name_buf]
     mov     ecx, 11
     rep     movsb
-    mov     word [rbx + 16], 0x21      ; 1980-01-01, since there is no RTC API.
+    mov     rdi, rbx
+    mov     rsi, [rsp]
+    call    fat_stamp_new
+    xor     eax, eax
     jmp     .set_attributes
 .replace_entry:
+    mov     rsi, [rsp]
+    test    rsi, rsi
+    jz      .keep_stamp
+    mov     rdi, rbx
+    call    fat_stamp_write
+.keep_stamp:
     ; Keep the stored name, case flags, and creation timestamp.
     mov     al, [rel slot_attr]
     and     al, 0x06                 ; Keep hidden and system on replacement.
 .set_attributes:
     or      al, 0x20                 ; Mark new or modified files for archiving.
-    cmp     dword [rsp], 0
+    cmp     dword [rsp + 8], 0
     je      .store_attributes
     mov     al, FAT_ATTR_DIRECTORY
 .store_attributes:
     mov     [rbx + 11], al
-    mov     word [rbx + 22], 0
-    mov     word [rbx + 18], 0x21
-    mov     word [rbx + 24], 0x21
     mov     eax, [rel new_head]
     mov     [rbx + 26], ax
     shr     eax, 16
@@ -1094,7 +1105,7 @@ fat_publish_store:
 .io_error:
     mov     byte [rbp + mount_volume.write_error], 1
 .done:
-    add     rsp, 8
+    add     rsp, 16
     pop     r14
     pop     rbx
     ret
@@ -1410,6 +1421,12 @@ verify_file_slot:
 
 ; The common writer pads the rest of the new cluster with zeros.
 init_dot_entries:
+    push    rdi
+    lea     rdi, [rel new_dot_entries]
+    call    fat_stamp_new
+    add     rdi, FAT_ENTRY_SIZE
+    call    fat_stamp_new
+    pop     rdi
     lea     rdx, [rel new_dot_entries]
     mov     eax, edi
     mov     [rdx + 26], ax
@@ -1421,7 +1438,66 @@ init_dot_entries:
     mov     [rdx + FAT_ENTRY_SIZE + 20], ax
     ret
 
+; Return date in bits 0..15, time in 16..31, fine time in 32..39.
+; Zero denotes an unavailable or unrepresentable sample.
+extern rtc_read_calendar
+fat_read_stamp:
+    sub     rsp, 8
+    mov     rdi, rsp
+    call    rtc_read_calendar
+    jc      .invalid
+    movzx   eax, word [rsp]
+    sub     eax, 1980
+    cmp     eax, 127
+    ja      .invalid
+    shl     eax, 9
+    movzx   edx, byte [rsp + 2]
+    shl     edx, 5
+    or      eax, edx
+    or      al, [rsp + 3]
+    movzx   edx, byte [rsp + 4]
+    shl     edx, 11
+    movzx   ecx, byte [rsp + 5]
+    shl     ecx, 5
+    or      edx, ecx
+    movzx   ecx, byte [rsp + 6]
+    shr     ecx, 1
+    or      edx, ecx
+    shl     edx, 16
+    or      eax, edx
+    test    byte [rsp + 6], 1
+    jz      .done
+    mov     edx, 100
+    shl     rdx, 32
+    or      rax, rdx
+    jmp     .done
+.invalid:
+    xor     eax, eax
+.done:
+    add     rsp, 8
+    ret
+
+fat_stamp_new:
+    test    rsi, rsi
+    jnz     .create
+    mov     esi, 0x21
+.create:
+    mov     rax, rsi
+    mov     [rdi + 16], ax
+    shr     rax, 16
+    mov     [rdi + 14], ax
+    shr     eax, 16
+    mov     [rdi + 13], al
+fat_stamp_write:
+    mov     rax, rsi
+    mov     [rdi + 18], ax
+    mov     [rdi + 24], ax
+    shr     rax, 16
+    mov     [rdi + 22], ax
+    ret
+
 prepare_mutation:
+
     sub     rsp, 8
     call    fat_flush
     test    rax, rax
