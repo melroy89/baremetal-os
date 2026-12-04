@@ -39,6 +39,7 @@ struc ext_inode
     .links: resd 1
     .data_sectors: resd 1
     .blocks: resd 15
+    .mtime: resd 1
     alignb 8
 endstruc
 
@@ -371,6 +372,8 @@ load_inode:
     cmp     rdx, rax
     ja      .bad
     mov     [r12 + ext_inode.size], rdx
+    mov     eax, [rsi + 16]
+    mov     [r12 + ext_inode.mtime], eax
     movzx   eax, word [rsi + 26]
     mov     [r12 + ext_inode.links], eax
     lea     rdi, [r12 + ext_inode.blocks]
@@ -651,6 +654,17 @@ scan_dir:
     mov     esi, [rsp]
     cmp     qword [rsp + 8], 0
     jne     .visit
+    extern ls_prefix
+    mov     rdi, [rel entry_inode + ext_inode.size]
+    cmp     dword [rel entry_inode + ext_inode.mode], EXT_DIR
+    jne     .file_size
+    mov     rdi, -1
+.file_size:
+    mov     esi, [rel entry_inode + ext_inode.mtime]
+    xor     edx, edx
+    call    ls_prefix
+    lea     rdi, [rbx + 8]
+    mov     esi, [rsp]
     call    console_write
     cmp     dword [rel entry_inode + ext_inode.mode], EXT_DIR
     jne     .newline

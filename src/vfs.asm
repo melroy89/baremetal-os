@@ -1179,3 +1179,195 @@ component:    resb LINE_BUF_SIZE
 %include "vfs_output.inc"
 %include "vfs_move.inc"
 %include "vfs_namespace.inc"
+
+section .text
+extern console_write
+global ls_prefix
+; rdi = size (-1 for directory), rsi = timestamp (-1 if unavailable),
+; edx = 0 for Unix seconds, 1 for FAT packed last-write date and time.
+ls_prefix:
+    sub     rsp, 56
+    mov     r8, rdi
+    mov     r9, rsi
+    mov     r10d, edx
+    mov     rdi, rsp
+    mov     ecx, 42
+    mov     al, ' '
+    rep     stosb
+    lea     rdi, [rsp + 19]
+    mov     rax, r8
+    mov     byte [rdi], '-'
+    cmp     rax, -1
+    je      .timestamp
+    mov     r8d, 10
+.size_digit:
+    xor     edx, edx
+    div     r8
+    add     dl, '0'
+    mov     [rdi], dl
+    dec     rdi
+    test    rax, rax
+    jnz     .size_digit
+.timestamp:
+    mov     byte [rsp + 21], '-'
+    cmp     r9, -1
+    je      .write
+    test    r10d, r10d
+    jnz     .fat
+    mov     rax, 0x7ffffffff
+    cmp     r9, rax
+    ja      .write
+    mov     rax, r9
+    xor     edx, edx
+    mov     ecx, 86400
+    div     rcx
+    mov     r11d, edx
+    mov     r8d, 1970
+.year:
+    call    ls_leap
+    lea     ecx, [rdx + 365]
+    cmp     eax, ecx
+    jb      .month_start
+    sub     eax, ecx
+    inc     r8d
+    jmp     .year
+.month_start:
+    lea     rdi, [rel ls_month_days]
+    mov     r9d, 1
+.month:
+    movzx   ecx, byte [rdi + r9 - 1]
+    cmp     r9d, 2
+    jne     .month_length
+    add     ecx, edx
+.month_length:
+    cmp     eax, ecx
+    jb      .day
+    sub     eax, ecx
+    inc     r9d
+    jmp     .month
+.day:
+    lea     r10d, [rax + 1]
+    mov     eax, r11d
+    xor     edx, edx
+    mov     ecx, 3600
+    div     ecx
+    mov     [rsp + 44], al
+    mov     eax, edx
+    xor     edx, edx
+    mov     ecx, 60
+    div     ecx
+    mov     [rsp + 45], al
+    mov     [rsp + 46], dl
+    jmp     .calendar
+.fat:
+    mov     r11d, r9d
+    shr     r11d, 16
+    mov     r8d, r11d
+    shr     r8d, 9
+    add     r8d, 1980
+    mov     r10d, r11d
+    and     r10d, 31
+    shr     r11d, 5
+    and     r11d, 15
+    mov     eax, r9d
+    and     eax, 31
+    add     eax, eax
+    mov     [rsp + 46], al
+    shr     r9d, 5
+    mov     eax, r9d
+    and     eax, 63
+    mov     [rsp + 45], al
+    shr     r9d, 6
+    and     r9d, 31
+    mov     [rsp + 44], r9b
+    mov     r9d, r11d
+    lea     eax, [r9 - 1]
+    cmp     eax, 11
+    ja      .write
+    lea     rcx, [rel ls_month_days]
+    movzx   ecx, byte [rcx + rax]
+    cmp     r9d, 2
+    jne     .validate_day
+    call    ls_leap
+    add     ecx, edx
+.validate_day:
+    test    r10d, r10d
+    jz      .write
+    cmp     r10d, ecx
+    ja      .write
+    cmp     byte [rsp + 44], 23
+    ja      .write
+    cmp     byte [rsp + 45], 59
+    ja      .write
+    cmp     byte [rsp + 46], 59
+    ja      .write
+.calendar:
+    lea     rdi, [rsp + 21]
+    mov     eax, r8d
+    xor     edx, edx
+    mov     ecx, 100
+    div     ecx
+    mov     r11d, edx
+    call    ls_two_digits
+    mov     eax, r11d
+    call    ls_two_digits
+    mov     al, '-'
+    stosb
+    mov     eax, r9d
+    call    ls_two_digits
+    mov     al, '-'
+    stosb
+    mov     eax, r10d
+    call    ls_two_digits
+    inc     rdi
+    movzx   eax, byte [rsp + 44]
+    call    ls_two_digits
+    mov     al, ':'
+    stosb
+    movzx   eax, byte [rsp + 45]
+    call    ls_two_digits
+    mov     al, ':'
+    stosb
+    movzx   eax, byte [rsp + 46]
+    call    ls_two_digits
+.write:
+    mov     rdi, rsp
+    mov     esi, 41
+    call    console_write
+    add     rsp, 56
+    ret
+
+; Gregorian leap year for the calendar year in r8d.
+ls_leap:
+    push    rax
+    push    rcx
+    xor     edx, edx
+    test    r8d, 3
+    jnz     .done
+    mov     eax, r8d
+    mov     ecx, 100
+    div     ecx
+    test    edx, edx
+    jnz     .leap
+    test    eax, 3
+    jnz     .done
+.leap:
+    mov     edx, 1
+.done:
+    pop     rcx
+    pop     rax
+    ret
+
+ls_two_digits:
+    xor     edx, edx
+    mov     ecx, 10
+    div     ecx
+    add     al, '0'
+    stosb
+    mov     al, dl
+    add     al, '0'
+    stosb
+    ret
+
+section .rodata
+ls_month_days: db 31,28,31,30,31,30,31,31,30,31,30,31

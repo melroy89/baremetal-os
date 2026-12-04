@@ -48,7 +48,7 @@ check_no_archive() {
     printf 'cat "empty file.txt"\r' >&"$serial_write"
     expect_serial $'cat "empty file\.txt"\r?\nbaremetal> '
     printf 'ls\r' >&"$serial_write"
-    expect_serial $'\r?\nempty file\\.txt\r?\nbaremetal> '
+    expect_serial $'\r?\n +[0-9]+ (- +|[0-9-]+ [0-9:]+ )empty file\\.txt\r?\nbaremetal> '
     printf 'rm "empty file.txt"\r' >&"$serial_write"
     expect_serial 'baremetal> '
     printf 'ls\r' >&"$serial_write"
@@ -66,7 +66,7 @@ check_no_archive() {
     printf 'echo > blank.txt\r' >&"$serial_write"
     expect_serial 'baremetal> '
     printf 'ls\r' >&"$serial_write"
-    expect_serial $'ls\r?\nnote\\.txt\r?\nblank\\.txt\r?\nbaremetal> '
+    expect_serial $'ls\r?\n +[0-9]+ (- +|[0-9-]+ [0-9:]+ )note\\.txt\r?\n +[0-9]+ (- +|[0-9-]+ [0-9:]+ )blank\\.txt\r?\nbaremetal> '
     printf 'cat blank.txt\r' >&"$serial_write"
     expect_serial $'cat blank\\.txt\r?\n\r?\nbaremetal> '
     printf 'echo 123456789 > digits\r' >&"$serial_write"
@@ -92,7 +92,7 @@ check_no_archive() {
     expect_serial 'File not found\.'
     expect_serial 'baremetal> '
     printf 'ls\r' >&"$serial_write"
-    expect_serial $'ls\r?\nblank\\.txt\r?\nbaremetal> '
+    expect_serial $'ls\r?\n +[0-9]+ (- +|[0-9-]+ [0-9:]+ )blank\\.txt\r?\nbaremetal> '
     check_overlong_commands
     printf 'reboot\r' >&"$serial_write"
     expect_serial 'baremetal> '
@@ -141,7 +141,7 @@ check_archive() {
     printf 'touch hello.txt\r' >&"$serial_write"
     expect_serial $'touch hello\\.txt\r?\nbaremetal> '
     printf 'ls\r' >&"$serial_write"
-    expect_serial $'ls\r?\ntwo words\\.txt\r?\nempty\\.txt\r?\nhello\\.txt\r?\nbaremetal> '
+    expect_serial $'ls\r?\n +[0-9]+ (- +|[0-9-]+ [0-9:]+ )two words\\.txt\r?\n +[0-9]+ (- +|[0-9-]+ [0-9:]+ )empty\\.txt\r?\n +[0-9]+ (- +|[0-9-]+ [0-9:]+ )hello\\.txt\r?\nbaremetal> '
     printf 'cat hello.txt\r' >&"$serial_write"
     expect_serial $'\r?\nupdated\r?\nbaremetal> '
     printf 'rm hello.txt\r' >&"$serial_write"
@@ -217,11 +217,11 @@ check_duplicate_archive() {
     printf 'cat hello.txt\r' >&"$serial_write"
     expect_serial $'\r?\nLatest in archive\r?\nbaremetal> '
     printf 'ls\r' >&"$serial_write"
-    expect_serial $'ls\r?\ntwo words\\.txt\r?\nempty\\.txt\r?\nhello\\.txt\r?\nbaremetal> '
+    expect_serial $'ls\r?\n +[0-9]+ (- +|[0-9-]+ [0-9:]+ )two words\\.txt\r?\n +[0-9]+ (- +|[0-9-]+ [0-9:]+ )empty\\.txt\r?\n +[0-9]+ (- +|[0-9-]+ [0-9:]+ )hello\\.txt\r?\nbaremetal> '
     printf 'echo override > hello.txt\r' >&"$serial_write"
     expect_serial 'baremetal> '
     printf 'ls\r' >&"$serial_write"
-    expect_serial $'ls\r?\ntwo words\\.txt\r?\nempty\\.txt\r?\nhello\\.txt\r?\nbaremetal> '
+    expect_serial $'ls\r?\n +[0-9]+ (- +|[0-9-]+ [0-9:]+ )two words\\.txt\r?\n +[0-9]+ (- +|[0-9-]+ [0-9:]+ )empty\\.txt\r?\n +[0-9]+ (- +|[0-9-]+ [0-9:]+ )hello\\.txt\r?\nbaremetal> '
     printf 'rm hello.txt\r' >&"$serial_write"
     expect_serial 'baremetal> '
     printf 'cat hello.txt\r' >&"$serial_write"
@@ -237,7 +237,7 @@ check_one_page() {
     expect_serial 'No free pages for a RAM file\.'
     expect_serial 'baremetal> '
     printf 'ls\r' >&"$serial_write"
-    expect_serial $'ls\r?\nnote\\.txt\r?\nbaremetal> '
+    expect_serial $'ls\r?\n +[0-9]+ (- +|[0-9-]+ [0-9:]+ )note\\.txt\r?\nbaremetal> '
     printf 'echo replaced in place > note.txt\r' >&"$serial_write"
     expect_serial 'baremetal> '
     printf 'cat note.txt\r' >&"$serial_write"
@@ -275,7 +275,7 @@ check_index_pages() {
     expect_serial $'ls\r?\n'
     for ((n = 1; n <= 350; n++)); do
         printf -v name 'file-%03d' "$n"
-        expect_serial "^$name"$'\r?\n'
+        expect_serial "^ +[0-9]+ [0-9-]+ [0-9:]+ $name"$'\r?\n'
     done
     expect_serial '^baremetal> '
     printf 'cat file-350\r' >&"$serial_write"

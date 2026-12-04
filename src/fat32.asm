@@ -538,8 +538,9 @@ short_name:
 ; rdi = directory entry, rsi = optional visitor.
 emit_short_name:
     mov     dl, [rdi + 11]
-    sub     rsp, 24
+    sub     rsp, 40
     mov     [rsp + 16], rsi
+    mov     [rsp + 24], rdi
     mov     rsi, rdi
     mov     rdi, rsp
     mov     ecx, 8
@@ -574,6 +575,18 @@ emit_short_name:
     stosb
     mov     rsi, rdi
     sub     rsi, rsp
+    mov     [rsp + 32], rsi
+    mov     rcx, [rsp + 24]
+    mov     edi, [rcx + 28]
+    test    byte [rcx + 11], 0x10
+    jz      .metadata
+    mov     rdi, -1
+.metadata:
+    mov     esi, [rcx + 22]
+    mov     edx, 1
+    extern ls_prefix
+    call    ls_prefix
+    mov     rsi, [rsp + 32]
     mov     rdi, rsp
     call    console_write
     xor     eax, eax
@@ -598,7 +611,7 @@ emit_short_name:
 .unusable:
     xor     eax, eax
 .done:
-    add     rsp, 24
+    add     rsp, 40
     ret
 
 ; Return zero for invalid clusters, otherwise the volume-relative LBA.

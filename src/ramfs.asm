@@ -446,6 +446,18 @@ ramfs_visit:
     jz      .writable
     cmp     byte [rbx + INDEX_SHADOWED], 0
     jne     .next_archive
+    test    r12, r12
+    jnz     .archive_name
+    mov     edi, [rbx + INDEX_HEADER]
+    add     rdi, 136                    ; tar modification time
+    mov     ecx, 12
+    call    tar_octal
+    mov     rsi, rax
+    mov     edi, [rbx + INDEX_FILE_SIZE]
+    xor     edx, edx
+    extern ls_prefix
+    call    ls_prefix
+.archive_name:
     mov     edi, [rbx + INDEX_HEADER]
     call    .emit
     test    rax, rax
@@ -458,6 +470,13 @@ ramfs_visit:
 .writable_entry:
     test    rbx, rbx
     jz      .success
+    test    r12, r12
+    jnz     .writable_name
+    mov     rdi, [rbx + FILE_SIZE]
+    mov     rsi, -1
+    xor     edx, edx
+    call    ls_prefix
+.writable_name:
     lea     rdi, [rbx + FILE_NAME]
     call    .emit
     test    rax, rax
