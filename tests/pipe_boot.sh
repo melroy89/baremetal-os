@@ -77,7 +77,7 @@ check_bundled() {
 check_archive_wc() {
     expect_serial 'baremetal> '
     command 'ls /ram'
-    expect_serial $'ls /ram\r?\nwc\r?\nbaremetal> '
+    expect_serial $'ls /ram\r?\n *50 B   [0-9-]+ [0-9:]+ wc\r?\nbaremetal> '
     check_result 'cd /ram' 'cd /ram'
     check_result 'wc' 'Program exited with status 1'
     check_result './wc' 'Hello, world!'
