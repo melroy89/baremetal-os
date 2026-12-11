@@ -7,7 +7,7 @@ permissions:
 jobs:
   boot:
     runs-on: macos-15-intel
-    timeout-minutes: 8
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v7
         with:
@@ -17,7 +17,7 @@ jobs:
           support=$(sysctl -n kern.hv_support)
           echo "kern.hv_support=$support"
           test "$support" = 1
-      - name: Install binary MacPorts tools
+      - name: Install the cross toolchain and QEMU build dependencies
         run: |
           curl --fail --location --silent --show-error \
             https://github.com/macports/macports-base/releases/download/v2.12.7/MacPorts-2.12.7-15-Sequoia.pkg \
@@ -25,15 +25,21 @@ jobs:
           pkgutil --check-signature "$RUNNER_TEMP/macports.pkg"
           sudo installer -pkg "$RUNNER_TEMP/macports.pkg" -target /
           sudo /opt/local/bin/port -N sync
-          sudo /opt/local/bin/port -b -N install gmake nasm coreutils x86_64-elf-binutils
-          /opt/local/bin/port -q rdeps --no-build qemu |
-            awk 'NF == 1 && $1 ~ /^[a-zA-Z0-9_.+-]+$/ { print $1 }' > "$RUNNER_TEMP/qemu-runtime"
-          test -s "$RUNNER_TEMP/qemu-runtime"
-          cat "$RUNNER_TEMP/qemu-runtime"
-          tail -r "$RUNNER_TEMP/qemu-runtime" | xargs sudo /opt/local/bin/port -b -n -N install
-          sudo /opt/local/bin/port -b -n -N install qemu
+          sudo /opt/local/bin/port -b -N install gmake nasm coreutils x86_64-elf-binutils glib2 libpixman pkgconfig ninja
           echo /opt/local/bin >> "$GITHUB_PATH"
           echo /opt/local/libexec/gnubin >> "$GITHUB_PATH"
+      - name: Build an x86 QEMU with HVF
+        run: |
+          cd "$RUNNER_TEMP"
+          curl --fail --location --silent --show-error https://download.qemu.org/qemu-11.1.4.tar.xz -o qemu.tar.xz
+          printf '%s\n' '2ec793f6eb71425797906837e05f7539df2ba580810d5bcfcbb06f2dc9b07458  qemu.tar.xz' | shasum -a 256 -c
+          tar -xf qemu.tar.xz
+          mkdir qemu-build
+          cd qemu-build
+          ../qemu-11.1.4/configure --target-list=x86_64-softmmu --without-default-features \
+            --enable-hvf --disable-tcg --enable-pixman --disable-docs -Doptimization=0
+          ninja -j4 qemu-system-x86_64
+          echo "$RUNNER_TEMP/qemu-build" >> "$GITHUB_PATH"
       - name: Boot the kernel with the selected host accelerator
         env:
           EXPECTED_ACCEL: hvf
@@ -45,7 +51,7 @@ jobs:
           cat > "$RUNNER_TEMP/qemu-wrapper" <<'SH'
           #!/bin/sh
           echo "QEMU invocation: $*"
-          exec qemu-system-x86_64 "$@"
+          exec qemu-system-x86_64 -L "$RUNNER_TEMP/qemu-11.1.4/pc-bios" "$@"
           SH
           chmod +x "$RUNNER_TEMP/qemu-wrapper"
           gmake -j4 LD=x86_64-elf-ld OBJCOPY=x86_64-elf-objcopy os
