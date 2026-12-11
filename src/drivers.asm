@@ -1155,32 +1155,33 @@ pit_delay_us:
     ret
 
 ; void timer_init(void)
-; Calibrates RDTSC frequency against PIT Channel 2 using a 20 ms window
+; Calibrates RDTSC frequency against PIT Channel 2 using the median of three 20 ms windows
 ; (23,864 PIT ticks = 20.0003 ms).
 timer_init:
     push    rbx
     push    r12
+    push    r13
+    push    r14
 
     ; Warm up PIT channel 2 briefly (1 ms)
     mov     edi, 1193
     call    pit_wait_ticks
 
-    ; Measure RDTSC across 23,864 PIT ticks (~20.000 ms)
-    lfence
-    rdtsc
-    shl     rdx, 32
-    or      rax, rdx
-    mov     r12, rax                    ; t0
+    call    .measure
+    mov     r13, rax
+    call    .measure
+    mov     r14, rax
+    call    .measure
 
-    mov     edi, 23864
-    call    pit_wait_ticks
-
-    lfence
-    rdtsc
-    shl     rdx, 32
-    or      rax, rdx
-    sub     rax, r12                    ; delta_tsc
-    jbe     .fallback
+    ; Order the first two samples, then clamp the third between them.
+    cmp     r13, r14
+    jbe     .ordered
+    xchg    r13, r14
+.ordered:
+    cmp     rax, r13
+    cmovb   rax, r13
+    cmp     rax, r14
+    cmova   rax, r14
 
     ; tsc_hz = (delta_tsc * 1,193,182) / 23864
     mov     rcx, PIT_FREQ_HZ
@@ -1219,8 +1220,31 @@ timer_init:
 .clock_done:
 
 .done:
+    pop     r14
+    pop     r13
     pop     r12
     pop     rbx
+    ret
+
+.measure:
+    ; Measure RDTSC across 23,864 PIT ticks (~20.000 ms)
+    lfence
+    rdtsc
+    shl     rdx, 32
+    or      rax, rdx
+    mov     r12, rax                    ; t0
+
+    mov     edi, 23864
+    call    pit_wait_ticks
+
+    lfence
+    rdtsc
+    shl     rdx, 32
+    or      rax, rdx
+    sub     rax, r12                    ; delta_tsc
+    ja      .sample_done
+    xor     eax, eax
+.sample_done:
     ret
 
 ; uint64 timer_ns(void) -> rax = nanoseconds since boot (_start)
