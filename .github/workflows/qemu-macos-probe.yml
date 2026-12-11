@@ -1,0 +1,68 @@
+name: QEMU macOS validation
+on:
+  push:
+    branches: [validation/qemu-macos]
+permissions:
+  contents: read
+jobs:
+  boot:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            accel: tcg
+          - runner: macos-15-intel
+            accel: hvf
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: brew install make nasm coreutils x86_64-elf-binutils qemu
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+      - name: Boot the kernel with the selected host accelerator
+        env:
+          EXPECTED_ACCEL: ${{ matrix.accel }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/archive"
+          printf '%s\n' 'macos-archive-ok' > "$RUNNER_TEMP/archive/probe.txt"
+          COPYFILE_DISABLE=1 tar --format ustar -C "$RUNNER_TEMP/archive" -cf "$RUNNER_TEMP/probe.tar" probe.txt
+          export INITRAMFS="$RUNNER_TEMP/probe.tar"
+          cat > "$RUNNER_TEMP/qemu-wrapper" <<'SH'
+          #!/bin/sh
+          echo "QEMU invocation: $*"
+          exec qemu-system-x86_64 "$@"
+          SH
+          chmod +x "$RUNNER_TEMP/qemu-wrapper"
+          gmake -j4 LD=x86_64-elf-ld OBJCOPY=x86_64-elf-objcopy os
+          python3 - <<'PY'
+          import os, select, subprocess, time
+          wrapper = os.path.join(os.environ['RUNNER_TEMP'], 'qemu-wrapper')
+          args = ['gmake', '-s', 'os-run', 'LD=x86_64-elf-ld', 'OBJCOPY=x86_64-elf-objcopy', 'QEMU='+wrapper]
+          with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as guest:
+              try:
+                  output = b''
+                  deadline = time.monotonic() + 30
+                  while b'baremetal> ' not in output:
+                      remain = deadline - time.monotonic()
+                      assert remain > 0 and select.select([guest.stdout], [], [], remain)[0], output
+                      data = os.read(guest.stdout.fileno(), 4096)
+                      assert data, output
+                      output += data
+                  print(output.decode(errors='replace'), flush=True)
+                  assert b'QEMU invocation: -accel '+os.environ['EXPECTED_ACCEL'].encode()+b' ' in output
+                  guest.stdin.write(b'cat /ram/probe.txt\rhalt\r')
+                  guest.stdin.flush()
+                  output = guest.communicate(timeout=20)[0]
+                  print(output.decode(errors='replace'), flush=True)
+                  assert guest.returncode == 0 and b'macos-archive-ok\n' in output
+              finally:
+                  if guest.poll() is None:
+                      try:
+                          guest.terminate()
+                      except ProcessLookupError:
+                          pass
+          PY
