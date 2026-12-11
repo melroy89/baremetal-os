@@ -656,8 +656,8 @@ os-run: $(KERNEL)
 		accel=tcg; \
 		if [ "$$(uname -s):$$(uname -m)" = Linux:x86_64 ] && \
 			[ -r /dev/kvm ] && [ -w /dev/kvm ] && \
-			printf 'quit\n' | $(QEMU) -accel kvm -machine none -nodefaults \
-				-display none -monitor stdio >/dev/null 2>&1; then \
+			printf 'quit\n' | $(QEMU) -accel kvm -cpu host -m $(RAM) -smp $(SMP) \
+				-S -nodefaults -display none -monitor stdio >/dev/null 2>&1; then \
 			accel=kvm; \
 		fi; \
 	fi; \
