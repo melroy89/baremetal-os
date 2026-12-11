@@ -64,6 +64,17 @@ int main(void)
     check_stores(mode, pixels, 4, 640, 0, 1);
     check_stores(mode, pixels, 4, 641, 7, 0);
 
+    // Extended glyphs must draw foreground pixels in the right cell.
+    test_fb_draw(0, 0x07e9, 0);
+    test_fb_draw(1, 0x0780, 0);
+    for (unsigned cell = 0; cell < 2; ++cell) {
+        unsigned lit = 0;
+        for (unsigned y = 0; y < 16; ++y)
+            for (unsigned x = 0; x < 8; ++x)
+                lit += pixels[y * mode->pitch + (cell * 8 + x) * 4] != 0;
+        assert(lit > 0 && lit < 128);
+    }
+
     pixels[0] = SENTINEL;
     unsigned pitch = mode->pitch;
     mode->pitch = 1;

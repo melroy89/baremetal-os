@@ -401,7 +401,7 @@ edit_clear:
     mov     ebx, VGA_ROWS
 .scroll:
     mov     al, 10
-    call    vga_emit_ascii
+    call    vga_emit_glyph
     dec     ebx
     jnz     .scroll
     mov     rax, [rel vga_ram_row]
