@@ -43,7 +43,7 @@ vga_wrap_word:
     rep     stosw
 .next_row:
     mov     al, 10
-    call    vga_emit_ascii
+    call    vga_emit_glyph
     mov     rdi, [rel vga_ram_row]
     lea     rsi, [rel wrap_cells]
     mov     ecx, ebx
@@ -59,7 +59,7 @@ vga_wrap_word:
     jmp     .done
 .newline_only:
     mov     al, 10
-    call    vga_emit_ascii
+    call    vga_emit_glyph
 .done:
     pop     r13
     pop     r12

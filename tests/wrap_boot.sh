@@ -18,7 +18,7 @@ check_row() {
     local ring
     ring=$(nm "$build/baremetal-os.elf64" | awk '$3 == "vga_ring" {print $1}')
     snapshot_row "$((16#$ring + row * 160))"
-    actual=$(od -An -v -tu1 "$files/row" | awk '{for(i=1;i<=NF;i++){if(n++%2==0)printf "%c",$i}}')
+    actual=$(od -An -v -tu1 "$files/row" | LC_ALL=C awk '{for(i=1;i<=NF;i++){if(n++%2==0)printf "%c",$i}}')
     if [[ $actual != "$expected" ]]; then
         printf 'Row %s expected %q, got %q\n' "$row" "$expected" "$actual" >&2
         return 1
@@ -56,6 +56,10 @@ check_wrapping() {
     expect_serial 'baremetal> '
     check_row 1 "${longword:0:80}"
     check_row 2 "$(printf '%-80s' "${longword:80}")"
+    printf 'clear\recho glyph-éëç€-done\r' >&"$serial_write"
+    expect_serial $'\nglyph-éëç€-done\r?\n'
+    expect_serial 'baremetal> '
+    check_row 1 "$(printf '%-80s' $'glyph-\x82\x89\x87?-done')"
     printf 'wrap invalid\r' >&"$serial_write"
     expect_serial 'Usage: wrap \[on\|off\]'
     expect_serial 'baremetal> '

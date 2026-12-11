@@ -153,7 +153,7 @@ terminal_draw_row:
 .fallback:
     mov     al, '?'
 .emit:
-    call    vga_emit_ascii
+    call    vga_emit_glyph
     inc     r13
     dec     ebx
     jnz     .cell

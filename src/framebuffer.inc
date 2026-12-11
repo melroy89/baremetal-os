@@ -287,7 +287,7 @@ framebuffer_draw_cell:
     mov     r9d, [r11 + rax * 4]
     movzx   eax, sil
     sub     eax, 0x20
-    cmp     eax, 0x7e - 0x20
+    cmp     eax, 0xff - 0x20
     jbe     .glyph
     xor     eax, eax
 .glyph:

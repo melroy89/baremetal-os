@@ -351,8 +351,8 @@ vga_scroll:
     pop     rdi
     ret
 
-; Internal: emit a single ASCII byte (al) to VGA text buffer
-vga_emit_ascii:
+; Internal: emit a single display byte (al) to VGA text buffer
+vga_emit_glyph:
     cmp     al, 10                      ; '\n'
     je      .newline
     cmp     al, 13                      ; '\r'
@@ -362,11 +362,11 @@ vga_emit_ascii:
     cmp     al, 9                       ; '\t'
     je      .tab
 
-    ; Printable ASCII 0x20..0x7E
+    ; Printable ASCII and extended glyphs
     cmp     al, 0x20
     jb      .ret
-    cmp     al, 0x7E
-    ja      .ret
+    cmp     al, 0x7F
+    je      .ret
 
     cmp     byte [rel wrap_columns], 0
     jne     .draw
@@ -425,7 +425,7 @@ vga_emit_ascii:
 
 .tab:
     mov     al, ' '
-    call    vga_emit_ascii
+    call    vga_emit_glyph
     mov     eax, [rel vga_col]
     test    eax, 3
     jnz     .tab
@@ -545,6 +545,7 @@ viewport_first_row:
 ;   - ASCII passes straight through
 ;   - Cyrillic (U+0410..U+044F, U+0401, U+0451) transliterates cleanly to ASCII
 ;   - Common Unicode dashes/quotes map to '-', '\'', '"'
+;   - Latin-1 maps to CP437 on VGA and extended glyphs on the framebuffer
 ;   - Other non-ASCII renders as '?' (COM1 serial ALWAYS gets raw UTF-8!)
 vga_putc_utf8:
     movzx   eax, dil
@@ -604,9 +605,44 @@ vga_putc_utf8:
     sub     edx, 0x0410
     lea     rax, [rel cyr_ascii_tbl]
     movzx   eax, byte [rax + rdx]
-    jmp     vga_emit_ascii
+    jmp     vga_emit_glyph
 
 .chk_punct:
+    cmp     edx, 0xA0
+    jb      .extra_glyph
+    cmp     edx, 0xFF
+    ja      .extra_glyph
+%if CONFIG_FRAMEBUFFER_CONSOLE
+    cmp     byte [rel display_backend], 1
+    je      .emit_latin1
+%endif
+    lea     rax, [rel latin1_cp437_tbl]
+    movzx   eax, byte [rax + rdx - 0xA0]
+    jmp     vga_emit_glyph
+%if CONFIG_FRAMEBUFFER_CONSOLE
+.emit_latin1:
+    mov     eax, edx
+    jmp     vga_emit_glyph
+%endif
+
+.extra_glyph:
+%if CONFIG_FRAMEBUFFER_CONSOLE
+    cmp     byte [rel display_backend], 1
+    jne     .common_punct
+    mov     al, 0x80                    ; Euro
+    cmp     edx, 0x20AC
+    je      vga_emit_glyph
+    inc     eax                         ; Uppercase OE
+    cmp     edx, 0x0152
+    je      vga_emit_glyph
+    inc     eax                         ; Lowercase OE
+    cmp     edx, 0x0153
+    je      vga_emit_glyph
+    inc     eax                         ; Uppercase Y with diaeresis
+    cmp     edx, 0x0178
+    je      vga_emit_glyph
+.common_punct:
+%endif
     cmp     edx, 0x2013                 ; en-dash
     je      .emit_dash
     cmp     edx, 0x2014                 ; em-dash
@@ -622,24 +658,24 @@ vga_putc_utf8:
     cmp     edx, 0x2022                 ; bullet
     je      .emit_star
     mov     al, '?'
-    jmp     vga_emit_ascii
+    jmp     vga_emit_glyph
 
 .emit_E:    mov al, 'E'
-            jmp vga_emit_ascii
+            jmp vga_emit_glyph
 .emit_e:    mov al, 'e'
-            jmp vga_emit_ascii
+            jmp vga_emit_glyph
 .emit_dash: mov al, '-'
-            jmp vga_emit_ascii
+            jmp vga_emit_glyph
 .emit_sq:   mov al, "'"
-            jmp vga_emit_ascii
+            jmp vga_emit_glyph
 .emit_dq:   mov al, '"'
-            jmp vga_emit_ascii
+            jmp vga_emit_glyph
 .emit_star: mov al, '*'
-            jmp vga_emit_ascii
+            jmp vga_emit_glyph
 
 .ascii_fast:
     mov     dword [rel utf8_rem], 0
-    jmp     vga_emit_ascii
+    jmp     vga_emit_glyph
 .ret:
     ret
 %endif
@@ -1243,6 +1279,15 @@ section .rodata
 serial_clear: db 27, "[2J", 27, "[H", 0
 
 %if !CONFIG_SERIAL_ONLY
+; Unicode U+00A0..U+00FF in CP437, with ? for unavailable glyphs.
+latin1_cp437_tbl:
+    db 0xFF, 0xAD, 0x9B, 0x9C, 0x3F, 0x9D, 0x3F, 0x3F, 0x3F, 0x3F, 0xA6, 0xAE, 0xAA, 0x3F, 0x3F, 0x3F
+    db 0xF8, 0xF1, 0xFD, 0x3F, 0x3F, 0xE6, 0x3F, 0xFA, 0x3F, 0x3F, 0xA7, 0xAF, 0xAC, 0xAB, 0x3F, 0xA8
+    db 0x3F, 0x3F, 0x3F, 0x3F, 0x8E, 0x8F, 0x92, 0x80, 0x3F, 0x90, 0x3F, 0x3F, 0x3F, 0x3F, 0x3F, 0x3F
+    db 0x3F, 0xA5, 0x3F, 0x3F, 0x3F, 0x3F, 0x99, 0x3F, 0x3F, 0x3F, 0x3F, 0x3F, 0x9A, 0x3F, 0x3F, 0xE1
+    db 0x85, 0xA0, 0x83, 0x3F, 0x84, 0x86, 0x91, 0x87, 0x8A, 0x82, 0x88, 0x89, 0x8D, 0xA1, 0x8C, 0x8B
+    db 0x3F, 0xA4, 0x95, 0xA2, 0x93, 0x3F, 0x94, 0xF6, 0x3F, 0x97, 0xA3, 0x96, 0x81, 0x3F, 0x3F, 0x98
+
 ; Cyrillic U+0410..U+044F (А..Я, а..я) -> single-char ASCII translit for VGA
 cyr_ascii_tbl:
     ; А Б В Г Д Е Ж З И Й К Л М Н О П Р С Т У Ф Х Ц Ч Ш Щ Ъ Ы Ь Э Ю Я
