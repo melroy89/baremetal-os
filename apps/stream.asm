@@ -133,5 +133,6 @@ newline: db 10
 digits: db '0123456789ABCDEF'
 
 %ifdef STREAM_crc32
+%define CRC32_COMPACT_TABLE
 %include "crc32_algorithm.inc"
 %endif
