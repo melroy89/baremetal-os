@@ -1206,7 +1206,10 @@ mod tests {
         app.key(press(KeyCode::Down));
         app.key(press(KeyCode::Enter));
         assert!(app.settings.iter().all(|setting| setting.effective
-            == !matches!(setting.key.as_str(), "SERIAL_ONLY" | "BUNDLE_STARTUP_SH")));
+            == !matches!(
+                setting.key.as_str(),
+                "SERIAL_ONLY" | "BUNDLE_STARTUP_SH" | "RTL8168H"
+            )));
 
         app.key(press(KeyCode::F(2)));
         let review = screen(&mut app, 80, 24);
@@ -1250,6 +1253,28 @@ mod tests {
         assert!(app.screen == Screen::Discard);
         assert!(app.key(press(KeyCode::Enter)));
         assert!(app.original.contains("E1000=y\n"));
+    }
+
+    #[test]
+    fn realtek_is_opt_in_and_supports_dhcp_without_virtual_nics() {
+        for (_, config) in PRESETS {
+            let settings = resolve(config).unwrap();
+            let realtek = settings
+                .iter()
+                .find(|setting| setting.key == "RTL8168H")
+                .unwrap();
+            assert_eq!(realtek.category, "Drivers");
+            assert!(!realtek.effective);
+        }
+
+        for (value, expected) in [("n", false), ("y", true)] {
+            let settings = resolve(&format!("E1000=n\nVIRTIO_NET=n\nRTL8168H={value}\n")).unwrap();
+            let dhcp = settings
+                .iter()
+                .find(|setting| setting.key == "DHCP_BOOT")
+                .unwrap();
+            assert_eq!(dhcp.effective, expected);
+        }
     }
 
     #[test]
