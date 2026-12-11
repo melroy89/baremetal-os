@@ -21,8 +21,10 @@ BEGIN {
            "Start address discovery automatically. Manual net dhcp remains available.")
     option("VIRTIO_NET", "Drivers", "VirtIO network", "y",
            "Include the virtio-net driver for modern virtual network adapters.")
-    option("E1000", "Drivers", "Intel e1000", "y",
+    option("E1000", "Drivers", "Intel E1000", "y",
            "Include the Intel 82540EM Ethernet driver used by QEMU's e1000 adapter.")
+    option("RTL8168H", "Drivers", "Realtek RTL8168H / RTL8111H", "n",
+           "Include the polling Ethernet driver for Realtek MAC revision 0x541.")
     option("ATA", "Drivers", "IDE/ATA storage", "y",
            "Include the legacy IDE/ATA disk driver. The primary IDE disk is disk0.")
     option("VIRTIO_BLK", "Drivers", "VirtIO block storage", "y",
@@ -68,7 +70,7 @@ BEGIN {
 END {
     if (failed)
         exit 1
-    if (values["VIRTIO_NET"] == "n" && values["E1000"] == "n")
+    if (values["VIRTIO_NET"] == "n" && values["E1000"] == "n" && values["RTL8168H"] == "n")
         unavailable["DHCP_BOOT"] = "Requires a network driver"
     if (values["SERIAL_ONLY"] == "y")
         unavailable["FRAMEBUFFER_CONSOLE"] = "Disabled by serial-only console"

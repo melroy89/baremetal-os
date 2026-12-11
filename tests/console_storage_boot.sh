@@ -329,26 +329,51 @@ interrupt_copy() {
     expect_serial 'baremetal> '
 }
 
+wait_typeahead_depth() {
+    local address=$1 expected=$2 read_index write_index
+    local deadline=$((SECONDS + 2))
+    while (( SECONDS <= deadline )); do
+        printf 'pmemsave %s 8 "%s/queue"\n' "$address" "$files" |
+            socat -t 0.05 - UNIX-CONNECT:"$files/monitor" >/dev/null
+        if read -r read_index write_index < <(od -An -N8 -tu4 "$files/queue") &&
+            (( ((write_index - read_index) & 4095) == expected )); then
+            return 0
+        fi
+    done
+    printf 'Typeahead queue did not reach %s entries\n' "$expected" >&2
+    return 1
+}
+
 check_full_typeahead() {
-    local interrupt=$1 padding start=${#transcript}
-    padding=$(printf '%4075s' '' | tr ' ' '\002')
+    local interrupt=$1 queue padding start=${#transcript}
+    queue=$(nm "$build_dir/console-cancel.elf64" | awk '$3 == "input_read" {print "0x" $1}')
+    [[ -n $queue ]]
+    padding=$(printf '%8192s' '' | tr ' ' '\002')
     printf 'echo CANC > "/ext/Full Queue"\r' >&"$serial_write"
     expect_serial 'Test write boundary\.'
-    # Fill all 4,095 slots. Unbound Ctrl+B is silent when the editor drains it.
-    printf 'echo kept\r%secho edge\r' "$padding" >&"$serial_write"
-    sleep 0.5
-    printf 'echo dropped\r' >&"$serial_write"
+    printf 'echo kept\r' >&"$serial_write"
+    wait_typeahead_depth "$queue" 10
+    printf 'echo next\r' >&"$serial_write"
+    wait_typeahead_depth "$queue" 20
+    # Ctrl+B is silent when the editor drains the queue. Send spare bytes
+    # and confirm the guest filled all 4,095 slots before delivering Ctrl+C.
+    printf '%s' "$padding" >&"$serial_write"
+    wait_typeahead_depth "$queue" 4095
     if [[ $interrupt == ps2 ]]; then
         monitor_key ctrl-c
     else
-        printf '\003' >&"$serial_write"
+        # The serial stream orders the overflow command before Ctrl+C.
+        printf 'echo dropped\r\003' >&"$serial_write"
     fi
     expect_serial 'Interrupted\.'
     expect_serial $'\nkept\r?\n'
-    expect_serial $'\nedge\r?\n'
+    expect_serial $'\nnext\r?\n'
     expect_serial 'baremetal> '
     console_check 'cat "/ext/Full Queue"' 'Ext2 entry not found'
-    [[ ${transcript:start} != *dropped* ]]
+    if [[ ${transcript:start} == *dropped* ]]; then
+        printf 'The console accepted input after the typeahead queue filled\n' >&2
+        return 1
+    fi
 }
 
 check_cancellation() {

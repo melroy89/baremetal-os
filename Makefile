@@ -43,7 +43,7 @@ endif
 else
 setting = $(patsubst $(1)=%,%,$(filter $(1)=%,$(resolved_config)))
 KERNEL_CONFIG := $(BUILD)/kernel_config.inc
-KERNEL_OPTIONS := $(foreach key,DHCP_BOOT VIRTIO_NET E1000 ATA VIRTIO_BLK SERIAL_ONLY USB_KEYBOARD FRAMEBUFFER_CONSOLE CPU_FREQUENCY CPU_BOOST,CONFIG_$(key)=$(if $(filter y,$(call setting,$(key))),1,0))
+KERNEL_OPTIONS := $(foreach key,DHCP_BOOT VIRTIO_NET E1000 RTL8168H ATA VIRTIO_BLK SERIAL_ONLY USB_KEYBOARD FRAMEBUFFER_CONSOLE CPU_FREQUENCY CPU_BOOST,CONFIG_$(key)=$(if $(filter y,$(call setting,$(key))),1,0))
 IMAGE_CONFIG := $(BUILD)/image_config
 ISO_STARTUP := $(if $(filter y,$(call setting,BUNDLE_STARTUP_SH)),boot/startup.sh)
 ISO_APPS := $(if $(filter y,$(call setting,APP_HELLO)),hello) \
@@ -142,6 +142,9 @@ $(BUILD)/boot.o $(BUILD)/scheduler-boot.o: src/framebuffer_mapping.inc
 endif
 $(BUILD)/drivers.o: $(DRIVER_INCLUDES)
 $(BUILD)/virtio_pci.o $(BUILD)/virtio_blk.o $(BUILD)/virtio_net.o: src/virtio_pci.inc
+ifeq ($(call setting,RTL8168H),y)
+$(BUILD)/net.o: src/rtl8168h.inc
+endif
 $(BUILD)/ip.o: src/udp.inc src/dhcp.inc src/dns.inc src/tftp.inc
 $(BUILD)/ext2.o: src/ext2_map_cache.inc src/ext2_verify.inc src/ext2_features.inc src/ext2_tree.inc src/ext2_sparse.inc src/ext2_write.inc src/ext2_stream.inc src/ext2_output.inc src/ext2_remove.inc src/ext2_move.inc src/ext2_namespace.inc
 $(BUILD)/fat32.o: src/fat32_check.inc src/fat32_copy.inc src/fat32_stream.inc src/fat32_output.inc src/fat32_move.inc

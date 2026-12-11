@@ -1,9 +1,13 @@
-; Single-interface Ethernet with selectable e1000 and VirtIO backends.
+; Single-interface Ethernet with selectable virtio-net, e1000 and RTL8168H backends.
 bits 64
 default rel
 
 %include "os_constants.inc"
 %include "kernel_config.inc"
+
+%define NET_E1000 1
+%define NET_VIRTIO 2
+%define NET_RTL8168H 3
 
 %define E1000_ID    0x100E8086
 %define PCI_CMD     4
@@ -186,17 +190,22 @@ command_net:
     lea     rdi, [rel link_down]
 .print_info:
     call    console_write_cstr
+%if CONFIG_RTL8168H
+    lea     rdi, [rel rtl8168h_driver]
+    cmp     byte [rel backend], NET_RTL8168H
+    je      .driver
+%endif
 %if CONFIG_E1000
     lea     rdi, [rel e1000_driver]
 %endif
 %if CONFIG_E1000 && CONFIG_VIRTIO_NET
-    cmp     byte [rel backend], 2
+    cmp     byte [rel backend], NET_VIRTIO
     jne     .driver
 %endif
 %if CONFIG_VIRTIO_NET
     lea     rdi, [rel virtio_driver]
 %endif
-%if CONFIG_E1000 || CONFIG_VIRTIO_NET
+%if CONFIG_E1000 || CONFIG_VIRTIO_NET || CONFIG_RTL8168H
 .driver:
     call    console_write_cstr
 %endif
@@ -297,41 +306,43 @@ find_nic:
     ret
 %endif
 
+; Each backend returns zero on success, one when absent, or an error string.
+%macro try_net_backend 2
+    call    %1
+    test    rax, rax
+    jnz     %%failed
+    mov     byte [rel backend], %2
+    jmp     .done
+%%failed:
+    cmp     rax, 1
+    jbe     %%next
+    test    rbx, rbx
+    cmovz   rbx, rax
+%%next:
+%endmacro
+
 net_init:
-%if CONFIG_E1000 || CONFIG_VIRTIO_NET
+%if CONFIG_E1000 || CONFIG_VIRTIO_NET || CONFIG_RTL8168H
     cmp     byte [rel backend], 0
     jne     .ready
     push    rbx
+    xor     ebx, ebx
 %if CONFIG_VIRTIO_NET
-    call    virtio_init
-    test    rax, rax
-    jz      .virtio
-%endif
-%if CONFIG_E1000 && CONFIG_VIRTIO_NET
-    mov     rbx, rax
+    try_net_backend virtio_init, NET_VIRTIO
 %endif
 %if CONFIG_E1000
-    call    e1000_init
-    test    rax, rax
-    jnz     .fallback_error
-    mov     byte [rel backend], 1
-    jmp     .done
-.fallback_error:
-%if CONFIG_VIRTIO_NET
-    cmp     rbx, 1
-    cmovne  rax, rbx
+    try_net_backend e1000_init, NET_E1000
 %endif
-    jmp     .done
-%elif CONFIG_VIRTIO_NET
-    cmp     rax, 1                    ; Driver's no-device sentinel
-    jne     .done
+%if CONFIG_RTL8168H
+    try_net_backend rtl8168h_init, NET_RTL8168H
+%endif
+%if CONFIG_E1000
+    lea     rax, [rel no_nic]
+%else
     lea     rax, [rel no_supported_nic]
-    jmp     .done
 %endif
-%if CONFIG_VIRTIO_NET
-.virtio:
-    mov     byte [rel backend], 2
-%endif
+    test    rbx, rbx
+    cmovnz  rax, rbx
 .done:
     pop     rbx
     ret
@@ -344,8 +355,12 @@ net_init:
 %endif
 
 net_link:
+%if CONFIG_RTL8168H
+    cmp     byte [rel backend], NET_RTL8168H
+    je      rtl8168h_link
+%endif
 %if CONFIG_VIRTIO_NET
-    cmp     byte [rel backend], 2
+    cmp     byte [rel backend], NET_VIRTIO
     je      virtio_link
 %endif
 %if CONFIG_E1000
@@ -362,8 +377,12 @@ net_shutdown:
     sub     rsp, 8
     call    net_irq_disable
     add     rsp, 8
+%if CONFIG_RTL8168H
+    cmp     byte [rel backend], NET_RTL8168H
+    je      rtl8168h_shutdown
+%endif
 %if CONFIG_VIRTIO_NET
-    cmp     byte [rel backend], 2
+    cmp     byte [rel backend], NET_VIRTIO
     je      virtio_shutdown
 %endif
 %if CONFIG_E1000
@@ -534,7 +553,7 @@ e1000_init:
     mov     rax, r13
     jmp     .done
 .missing:
-    lea     rax, [rel no_nic]
+    mov     eax, 1
     jmp     .done
 .bad_bar:
     lea     rax, [rel unsupported_bar]
@@ -605,8 +624,12 @@ receive_frame:
     call    require_link
     test    rax, rax
     jnz     .done
+%if CONFIG_RTL8168H
+    cmp     byte [rel backend], NET_RTL8168H
+    je      .realtek
+%endif
 %if CONFIG_VIRTIO_NET
-    cmp     byte [rel backend], 2
+    cmp     byte [rel backend], NET_VIRTIO
     je      .virtio
 %endif
 %if CONFIG_E1000
@@ -667,14 +690,23 @@ receive_frame:
 %endif
 %if CONFIG_VIRTIO_NET
 .virtio:
+    lea     rdx, [rel virtio_rx_poll]
+    jmp     .poll_backend
+%endif
+%if CONFIG_RTL8168H
+.realtek:
+    lea     rdx, [rel rtl8168h_rx_poll]
+%endif
+%if CONFIG_VIRTIO_NET || CONFIG_RTL8168H
+.poll_backend:
     mov     rdi, r13
     mov     rsi, r14
     test    r15d, r15d
-    jz      .virtio_poll
-    call    wait_virtio_rx
+    jnz     .wait_backend
+    call    rdx
     jmp     .done
-.virtio_poll:
-    call    virtio_rx_poll
+.wait_backend:
+    call    wait_backend_rx
 %endif
 .done:
     pop     r15
@@ -684,11 +716,14 @@ receive_frame:
     pop     rbx
     ret
 
-%if CONFIG_VIRTIO_NET
-wait_virtio_rx:
+%if CONFIG_VIRTIO_NET || CONFIG_RTL8168H
+wait_backend_rx:
     push    rbx
     push    r12
     push    r13
+    push    r14
+    sub     rsp, 8
+    mov     r14, rdx
     mov     rbx, rdi
     mov     r12, rsi
     call    timer_ns
@@ -696,7 +731,7 @@ wait_virtio_rx:
 .next:
     mov     rdi, rbx
     mov     rsi, r12
-    call    virtio_rx_poll
+    call    r14
     test    rax, rax
     jnz     .done
     test    edx, edx
@@ -709,6 +744,8 @@ wait_virtio_rx:
 .timeout:
     lea     rax, [rel rx_timeout]
 .done:
+    add     rsp, 8
+    pop     r14
     pop     r13
     pop     r12
     pop     rbx
@@ -746,8 +783,12 @@ net_frame_send:
     ret
 
 net_tx_complete:
+%if CONFIG_RTL8168H
+    cmp     byte [rel backend], NET_RTL8168H
+    je      rtl8168h_tx_complete
+%endif
 %if CONFIG_VIRTIO_NET
-    cmp     byte [rel backend], 2
+    cmp     byte [rel backend], NET_VIRTIO
     je      virtio_tx_complete
 %endif
 %if CONFIG_E1000
@@ -785,8 +826,12 @@ net_tx_submit:
     call    require_link
     test    rax, rax
     jnz     .done
+%if CONFIG_RTL8168H
+    cmp     byte [rel backend], NET_RTL8168H
+    je      .realtek
+%endif
 %if CONFIG_VIRTIO_NET
-    cmp     byte [rel backend], 2
+    cmp     byte [rel backend], NET_VIRTIO
     je      .virtio
 %endif
 %if CONFIG_E1000
@@ -831,6 +876,13 @@ net_tx_submit:
     mov     rdi, r12
     mov     rsi, r13
     call    virtio_tx_submit
+    jmp     .done
+%endif
+%if CONFIG_RTL8168H
+.realtek:
+    mov     rdi, r12
+    mov     rsi, r13
+    call    rtl8168h_tx_submit
     jmp     .done
 %endif
 .invalid:
@@ -979,8 +1031,12 @@ print_bdf:
 
 ; Snapshot completed descriptors without returning ownership to the NIC.
 net_rx_boundary:
+%if CONFIG_RTL8168H
+    cmp     byte [rel backend], NET_RTL8168H
+    je      rtl8168h_rx_boundary
+%endif
 %if CONFIG_VIRTIO_NET
-    cmp     byte [rel backend], 2
+    cmp     byte [rel backend], NET_VIRTIO
     je      virtio_rx_boundary
 %endif
     xor     eax, eax
@@ -1005,8 +1061,12 @@ net_rx_boundary:
 
 ; edi = count from net_rx_boundary. No dispatch during this operation.
 net_rx_recycle:
+%if CONFIG_RTL8168H
+    cmp     byte [rel backend], NET_RTL8168H
+    je      rtl8168h_rx_recycle
+%endif
 %if CONFIG_VIRTIO_NET
-    cmp     byte [rel backend], 2
+    cmp     byte [rel backend], NET_VIRTIO
     je      virtio_rx_recycle
 %endif
 %if CONFIG_E1000
@@ -1036,6 +1096,10 @@ net_rx_recycle:
 ; Only claim the two level-triggered PCI routes used on our PC target.
 ; The caller owns the boot CPU with interrupts disabled.
 net_irq_enable:
+%if CONFIG_RTL8168H
+    cmp     byte [rel backend], NET_RTL8168H
+    je      .polling
+%endif
     push    rbx
     mov     edi, [rel nic_bdf]
     mov     esi, 0x3c
@@ -1073,6 +1137,7 @@ net_irq_enable:
     out     PIC_MASTER_DATA, al
 .done:
     pop     rbx
+.polling:
     ret
 
 net_irq_disable:
@@ -1120,7 +1185,7 @@ pci_irq_handler:
 
 mask_nic_irq:
 %if CONFIG_VIRTIO_NET
-    cmp     byte [rel backend], 2
+    cmp     byte [rel backend], NET_VIRTIO
     je      virtio_irq_mask
 %endif
 %if CONFIG_E1000
@@ -1141,7 +1206,7 @@ net_irq_rearm:
     jnz     .pending
     mov     byte [rel net_irq_armed], 1
 %if CONFIG_VIRTIO_NET && CONFIG_E1000
-    cmp     byte [rel backend], 2
+    cmp     byte [rel backend], NET_VIRTIO
     jne     .e1000
 %endif
 %if CONFIG_VIRTIO_NET
@@ -1199,13 +1264,13 @@ src_label:       db 10, "Source: ", 0
 type_label:      db 10, "EtherType: ", 0
 sent_label:      db "Sent ", 0
 bytes_label:     db " bytes.", 10, 0
-%if CONFIG_E1000 || CONFIG_VIRTIO_NET
+%if CONFIG_E1000 || CONFIG_VIRTIO_NET || CONFIG_RTL8168H
 rx_timeout:      db "Ethernet receive timed out.", 10, 0
 %endif
 invalid_frame:   db "Invalid Ethernet receive descriptor.", 10, 0
 tx_busy:         db "Previous transmit is still pending.", 10, 0
 tx_timeout:      db "Ethernet transmit timed out.", 10, 0
-%if CONFIG_E1000
+%if CONFIG_E1000 || CONFIG_RTL8168H
 rx_capacity:     db "Ethernet receive buffer is too small.", 10, 0
 %endif
 invalid_tx_size: db "Invalid Ethernet transmit length.", 10, 0
@@ -1236,3 +1301,7 @@ console_frame: resb FRAME_HDR + PAYLOAD_MAX
 
 net_irq_line: resb 1
 net_irq_armed: resb 1
+
+%if CONFIG_RTL8168H
+%include "rtl8168h.inc"
+%endif
