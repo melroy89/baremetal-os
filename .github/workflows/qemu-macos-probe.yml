@@ -25,7 +25,13 @@ jobs:
           pkgutil --check-signature "$RUNNER_TEMP/macports.pkg"
           sudo installer -pkg "$RUNNER_TEMP/macports.pkg" -target /
           sudo /opt/local/bin/port -N sync
-          sudo /opt/local/bin/port -b -N install gmake nasm coreutils x86_64-elf-binutils qemu
+          sudo /opt/local/bin/port -b -N install gmake nasm coreutils x86_64-elf-binutils
+          /opt/local/bin/port -q rdeps --no-build qemu |
+            awk 'NF == 1 && $1 ~ /^[a-zA-Z0-9_.+-]+$/ { print $1 }' > "$RUNNER_TEMP/qemu-runtime"
+          test -s "$RUNNER_TEMP/qemu-runtime"
+          cat "$RUNNER_TEMP/qemu-runtime"
+          tail -r "$RUNNER_TEMP/qemu-runtime" | xargs sudo /opt/local/bin/port -b -n -N install
+          sudo /opt/local/bin/port -b -n -N install qemu
           echo /opt/local/bin >> "$GITHUB_PATH"
           echo /opt/local/libexec/gnubin >> "$GITHUB_PATH"
       - name: Boot the kernel with the selected host accelerator
