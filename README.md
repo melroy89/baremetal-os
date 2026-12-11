@@ -105,7 +105,14 @@ sudo apt install nasm binutils make coreutils
 make
 ```
 
-The kernel is `build/baremetal-os.elf`. With QEMU/KVM set up, use `make os-run` to build and boot it directly, or `make os-run SMP=4` for four vCPUs.
+The kernel is `build/baremetal-os.elf`. Use `make os-run` to build and boot it directly, or `make os-run SMP=4` for four vCPUs. The default uses KVM when available on Linux x86-64 and otherwise uses software emulation. Set `QEMU_ACCEL=tcg` to use software emulation or `QEMU_ACCEL=kvm` to require KVM.
+
+On Apple Silicon, use GNU Make and the x86-64 ELF binutils from Homebrew to build and boot the kernel with software emulation.
+
+```sh
+brew install make nasm coreutils x86_64-elf-binutils qemu
+gmake os-run LD=x86_64-elf-ld OBJCOPY=x86_64-elf-objcopy
+```
 
 ### Optional build configuration
 

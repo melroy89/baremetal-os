@@ -2,6 +2,7 @@ NASM    ?= nasm
 LD      ?= ld
 OBJCOPY ?= objcopy
 QEMU    ?= qemu-system-x86_64
+QEMU_ACCEL ?= auto
 HOSTCC  ?= cc
 CARGO   ?= cargo
 
@@ -649,8 +650,24 @@ test-network-virtio: $(KERNEL) $(BUILD)/virtio-queue.elf $(BUILD)/virtio-retry.e
 	bash tests/network_boot.sh "$(BUILD)" virtio
 
 os-run: $(KERNEL)
-	$(QEMU) -enable-kvm -cpu host -m $(RAM) -smp $(SMP) -nic none \
-		-kernel $(KERNEL) $(if $(INITRAMFS),-initrd "$(INITRAMFS)") \
+	@set -e; \
+	accel=$(call quote,$(QEMU_ACCEL)); \
+	if [ "$$accel" = auto ]; then \
+		accel=tcg; \
+		if [ "$$(uname -s):$$(uname -m)" = Linux:x86_64 ] && \
+			[ -r /dev/kvm ] && [ -w /dev/kvm ] && \
+			printf 'quit\n' | $(QEMU) -accel kvm -machine none -nodefaults \
+				-display none -monitor stdio >/dev/null 2>&1; then \
+			accel=kvm; \
+		fi; \
+	fi; \
+	case "$$accel" in \
+		kvm) cpu=host ;; \
+		tcg) cpu=max ;; \
+		*) printf '%s\n' "Invalid QEMU_ACCEL '$$accel'. Use auto, kvm or tcg." >&2; exit 2 ;; \
+	esac; \
+	exec $(QEMU) -accel "$$accel" -cpu "$$cpu" -m $(RAM) -smp $(SMP) -nic none \
+		-kernel "$(KERNEL)" $(if $(INITRAMFS),-initrd "$(INITRAMFS)") \
 		-display none -serial stdio -monitor none
 
 .PHONY: test-uefi test-uefi-highmem
