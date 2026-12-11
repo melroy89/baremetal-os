@@ -685,7 +685,7 @@ milliseconds_text: db " ms", 10, 0
 poweroff_text:     db "Powering off...", 10, 0
 reboot_text:       db "Rebooting...", 10, 0
 reboot_failed:     db "Reboot failed. Devices have already been shut down.", 10, 0
-version_text:      db "Bare Metal OS 2.7.0 (x86-64)", 10, "Build: ", BUILD_ID, 10, 0
+version_text:      db "Bare Metal OS 2.8.0 (x86-64)", 10, "Build: ", BUILD_ID, 10, 0
 log_text:          db "Boot log", 10, 0
 event_native_uefi: db "Native UEFI handoff accepted.", 10, 0
 event_multiboot:   db "Multiboot handoff accepted.", 10, 0
