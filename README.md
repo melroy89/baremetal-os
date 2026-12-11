@@ -105,7 +105,7 @@ sudo apt install nasm binutils make coreutils
 make
 ```
 
-The kernel is `build/baremetal-os.elf`. With QEMU/KVM set up, use `make os-run` to build and boot it directly, or `make os-run SMP=4` for four vCPUs.
+The kernel is `build/baremetal-os.elf`. Use `make os-run` to build and boot it directly, or `make os-run SMP=4` for four vCPUs. The default selects acceleration for the host. Set `QEMU_ACCEL=tcg` to use software emulation or `QEMU_ACCEL=kvm` to require KVM.
 
 ### Optional build configuration
 
