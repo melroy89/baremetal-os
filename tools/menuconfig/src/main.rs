@@ -21,7 +21,7 @@ const PRESETS: [(&str, &str); 3] = [
     ("QEMU", "E1000=n\nATA=n\nCPU_BOOST=n\n"),
     (
         "Full image",
-        "BUILD_ISO=y\nAPP_HELLO=y\nAPP_HEXDUMP=y\nAPP_MANDELBROT=y\nAPP_EDIT=y\n",
+        "BUILD_ISO=y\nRTL8168H=y\nAPP_HELLO=y\nAPP_HEXDUMP=y\nAPP_MANDELBROT=y\nAPP_EDIT=y\n",
     ),
 ];
 
@@ -1196,7 +1196,7 @@ mod tests {
     }
 
     #[test]
-    fn full_image_preset_bundles_all_apps_and_keeps_the_standard_console() {
+    fn full_image_preset_enables_all_drivers_and_bundles_all_apps() {
         let mut app = App::new(".config".into(), "DHCP_BOOT=n\nE1000=n\nSERIAL_ONLY=y\n").unwrap();
         let press = |code| KeyEvent::new(code, KeyModifiers::NONE);
 
@@ -1206,10 +1206,7 @@ mod tests {
         app.key(press(KeyCode::Down));
         app.key(press(KeyCode::Enter));
         assert!(app.settings.iter().all(|setting| setting.effective
-            == !matches!(
-                setting.key.as_str(),
-                "SERIAL_ONLY" | "BUNDLE_STARTUP_SH" | "RTL8168H"
-            )));
+            == !matches!(setting.key.as_str(), "SERIAL_ONLY" | "BUNDLE_STARTUP_SH")));
 
         app.key(press(KeyCode::F(2)));
         let review = screen(&mut app, 80, 24);
@@ -1256,15 +1253,15 @@ mod tests {
     }
 
     #[test]
-    fn realtek_is_opt_in_and_supports_dhcp_without_virtual_nics() {
-        for (_, config) in PRESETS {
+    fn realtek_defaults_off_outside_full_image_and_supports_dhcp_on_its_own() {
+        for (name, config) in PRESETS {
             let settings = resolve(config).unwrap();
             let realtek = settings
                 .iter()
                 .find(|setting| setting.key == "RTL8168H")
                 .unwrap();
             assert_eq!(realtek.category, "Drivers");
-            assert!(!realtek.effective);
+            assert_eq!(realtek.effective, name == "Full image");
         }
 
         for (value, expected) in [("n", false), ("y", true)] {
