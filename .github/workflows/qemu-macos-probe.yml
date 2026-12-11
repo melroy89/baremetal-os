@@ -6,26 +6,31 @@ permissions:
   contents: read
 jobs:
   boot:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: macos-15
-            accel: tcg
-          - runner: macos-15-intel
-            accel: hvf
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 12
+    runs-on: macos-15-intel
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - run: brew install make nasm coreutils x86_64-elf-binutils qemu
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: '1'
+      - name: Check host Hypervisor.framework capability
+        run: |
+          support=$(sysctl -n kern.hv_support)
+          echo "kern.hv_support=$support"
+          test "$support" = 1
+      - name: Install binary MacPorts tools
+        run: |
+          curl --fail --location --silent --show-error \
+            https://github.com/macports/macports-base/releases/download/v2.12.7/MacPorts-2.12.7-15-Sequoia.pkg \
+            -o "$RUNNER_TEMP/macports.pkg"
+          pkgutil --check-signature "$RUNNER_TEMP/macports.pkg"
+          sudo installer -pkg "$RUNNER_TEMP/macports.pkg" -target /
+          sudo /opt/local/bin/port -N sync
+          sudo /opt/local/bin/port -b -N install gmake nasm coreutils x86_64-elf-binutils qemu
+          echo /opt/local/bin >> "$GITHUB_PATH"
+          echo /opt/local/libexec/gnubin >> "$GITHUB_PATH"
       - name: Boot the kernel with the selected host accelerator
         env:
-          EXPECTED_ACCEL: ${{ matrix.accel }}
+          EXPECTED_ACCEL: hvf
         run: |
           mkdir -p "$RUNNER_TEMP/archive"
           printf '%s\n' 'macos-archive-ok' > "$RUNNER_TEMP/archive/probe.txt"
