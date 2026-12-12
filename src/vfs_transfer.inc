@@ -1,6 +1,6 @@
 ; A synchronous, foreground file transfer. The resolved component and volume
 ; stay valid until the shell regains control.
-extern ramfs_no_free_pages, ramfs_filename_length, ramfs_reserve_write, ramfs_publish_write
+extern ramfs_no_free_pages, ramfs_filename_length, ramfs_stage_append, ramfs_stage_commit, ramfs_stage_abort
 extern console_cancel_commit, interrupted_text
 extern fat_stream_begin, fat_stream_append, fat_stream_commit, fat_stream_abort, fat_stream_no_space
 extern ext_stream_begin, ext_stream_append, ext_stream_commit, ext_stream_abort, ext_stream_no_space
@@ -83,26 +83,32 @@ vfs_transfer_begin:
     call    ext_stream_begin
 .disk:
     mov     edx, -1
-    jmp     .ready
-.ram:
-    call    ramfs_filename_length
-    test    eax, eax
-    jz      .name
-    xor     eax, eax
-    mov     edx, RAMFS_FILE_MAX
-.ready:
     test    rax, rax
     jnz     .done
     mov     [rel transfer_volume], rbp
-    mov     dword [rel transfer_ram_size], 0
+    jmp     .done
+.ram:
+    call    transfer_begin_ram
 .done:
     add     rsp, 8
     pop     rbx
     pop     rbp
     ret
+
+; rdi = resolved RAM component. cp already resolved its destination.
+transfer_begin_ram:
+    sub     rsp, 8
+    call    ramfs_filename_length
+    add     rsp, 8
+    test    eax, eax
+    jz      .name
+    mov     qword [rel transfer_volume], RAM_MOUNT
+    xor     eax, eax
+    mov     edx, RAMFS_FILE_MAX
+    ret
 .name:
     lea     rax, [rel transfer_bad_name]
-    jmp     .done
+    ret
 
 ; rdi = payload, esi = bytes. The last block is shorter than one sector.
 vfs_transfer_append:
@@ -118,14 +124,7 @@ vfs_transfer_append:
     call    ext_stream_append
     jmp     .done
 .ram:
-    mov     ecx, esi
-    mov     rsi, rdi
-    mov     eax, [rel transfer_ram_size]
-    add     [rel transfer_ram_size], ecx
-    lea     rdi, [rel transfer_ram_data]
-    add     rdi, rax
-    rep     movsb
-    xor     eax, eax
+    call    ramfs_stage_append
 .done:
     pop     rbp
     ret
@@ -153,14 +152,7 @@ vfs_transfer_commit:
     test    rax, rax
     jnz     .done
     lea     rdi, [rel component]
-    call    ramfs_reserve_write
-    jc      .done
-    mov     rdi, rax
-    mov     rcx, rdx
-    mov     edx, [rel transfer_ram_size]
-    lea     rsi, [rel transfer_ram_data]
-    call    ramfs_publish_write
-    xor     eax, eax
+    call    ramfs_stage_commit
 .done:
     pop     rbp
     ret
@@ -172,10 +164,14 @@ vfs_transfer_abort:
     mov     qword [rel transfer_volume], 0
     xor     eax, eax
     cmp     rbp, RAM_MOUNT
-    jbe     .done
+    jb      .done
+    je      .ram
     cmp     byte [rbp + mount_volume.type], FS_EXT2
     je      .ext
     call    fat_stream_abort
+    jmp     .done
+.ram:
+    call    ramfs_stage_abort
     jmp     .done
 .ext:
     call    ext_stream_abort
@@ -208,5 +204,3 @@ alignb 8
 transfer_volume:     resq 1
 transfer_ram_source: resq 1
 transfer_parent:     resd 1
-transfer_ram_size:   resd 1
-transfer_ram_data:   resb RAMFS_FILE_MAX

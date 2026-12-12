@@ -801,8 +801,8 @@ command_mount:
     jne     mount_usage
     movzx   ecx, byte [rdi + 4]
     sub     ecx, '0'
-    cmp     ecx, 1
-    ja      mount_usage
+    cmp     ecx, DISK_COUNT
+    jae     mount_usage
     shl     ecx, 16
     or      edx, ecx
     add     rdi, 6

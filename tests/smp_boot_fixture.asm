@@ -5,6 +5,8 @@ default rel
 
 %ifdef TEST_one_page
 %define TEST_PAGE_COUNT 1
+%elifdef TEST_ram_fragmented
+%define TEST_PAGE_COUNT 7
 %elifdef TEST_pipe_low_memory
 %define TEST_PAGE_COUNT 5            ; One job fits, two cannot be published.
 %elifdef TEST_two_pages
@@ -266,10 +268,20 @@ __wrap_smp_init:
 %ifdef TEST_PAGE_COUNT
 section .rodata
 test_map:
+%ifdef TEST_ram_fragmented
+    %assign i 0
+    %rep TEST_PAGE_COUNT
+        dd 20
+        dq 0x1000000 + i * 2 * PAGE_SIZE, PAGE_SIZE
+        dd 1
+        %assign i i + 1
+    %endrep
+%else
     dd 20
     ; Keep the synthetic pool clear of the kernel and QEMU-loaded initrd.
     dq 0x1000000, TEST_PAGE_COUNT * PAGE_SIZE
     dd 1
+%endif
 test_map_end:
 %endif
 %endif

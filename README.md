@@ -7,10 +7,10 @@ Bare Metal OS is a small operating system written in x86-64 assembly and designe
 **Key features**
 
 - Fast direct kernel boot in QEMU/KVM, plus ISO boot on BIOS and UEFI.
-- Preemptive multicore scheduling for ring 3 programs, with job control via `&`, `jobs`, `fg`, and `kill`.
-- IDE and modern virtio-blk storage with GPT partition inspection, with writable ext2, FAT32, and a built-in RAM filesystem.
+- Preemptive multicore scheduling for ring 3 programs up to 64 KiB, with job control via `&`, `jobs`, `fg`, and `kill`.
+- VirtIO Block, NVMe, SATA AHCI and optional legacy IDE/ATA storage with GPT partitions, writable ext2 and FAT32, and a built-in RAM filesystem with files up to 64 MiB.
 - Browse multiple mounted volumes with `cd` and `ls`, read files with `cat`, and copy them between volumes with `cp`.
-- IPv4 networking with `virtio-net` and Intel `e1000` adapters, including ARP, UDP, `ping`, DHCP, DNS, and TFTP file transfers.
+- IPv4 networking with `virtio-net` and Intel `e1000` adapters, including DHCP, DNS, `ping`, TFTP transfers over UDP and HTTP downloads over TCP.
 - Tools to inspect CPUs, effective clock frequency, memory, and PCI devices.
 - Optional `make menuconfig` to select network and storage drivers, set DHCP startup behaviour, and bundle apps into the bootable ISO.
 
@@ -68,6 +68,7 @@ The console starts at `/`. Run `help` for commands or `ls` to see available volu
 | `disk list`                | List disks, GPT partitions, and detected filesystems.    |
 | `df [-h] [PATH]`           | Show space on mounted FAT32 and ext2 volumes.            |
 | `net info`                 | Show the Ethernet adapter and IPv4 configuration.        |
+| `http get URL LOCAL_PATH`  | Download a file over plain HTTP.                         |
 | `tftp get`, `tftp put`     | Transfer files to or from `/ram` and mounted disks.      |
 | `ls [PATH]`                | List a directory or show mounts at `/`.                  |
 | `cd PATH`, `pwd`           | Change or show the current directory.                    |
@@ -90,7 +91,7 @@ The console starts at `/`. Run `help` for commands or `ls` to see available volu
 
 - [Console commands and RAM files](docs/console.md)
 - [Disk setup, GPT, ext2, and FAT32](docs/storage.md)
-- [IPv4 setup, Ethernet commands, and TFTP](docs/networking.md)
+- [IPv4 setup, Ethernet commands, HTTP and TFTP](docs/networking.md)
 - [Optional applications](docs/applications.md)
 - [Run with libvirt or Proxmox VE](docs/virtualization.md)
 
@@ -116,15 +117,21 @@ gmake os-run LD=x86_64-elf-ld OBJCOPY=x86_64-elf-objcopy
 
 ### Optional build configuration
 
-With no saved configuration, `make` builds the standard ELF. And is sufficient for most people.
+With no saved configuration, `make` builds the standard ELF.
 
-Run `make menuconfig`, save to `.config`, and run `make` again. The **QEMU** preset includes VirtIO network and block drivers, omits Intel e1000 and IDE/ATA, and disables physical CPU boost control. Configuration files use one `KEY=y` or `KEY=n` per line. This optional editor requires Rust 1.88 or newer and Cargo.
+Run `make menuconfig`, press **F3** to choose a preset, save to `.config` with **F10**, and run `make` again. This optional editor requires Rust 1.88 or newer and Cargo. Configuration files use one `KEY=y` or `KEY=n` per line.
+
+- **Default** enables VirtIO Block, NVMe and SATA AHCI for storage, plus VirtIO and Intel e1000 for networking.
+- **QEMU** uses VirtIO for storage and networking and disables physical CPU boost control.
+- **Full image** enables every storage and network driver, including IDE/ATA and Realtek RTL8168H, and builds an ISO with all apps. The startup script remains opt-in.
+
+To use a legacy IDE disk, enable **Drivers → IDE/ATA storage** or set `ATA=y` in `.config`. Existing configurations with `ATA=y` keep IDE support.
 
 **CPU & power** offers optional frequency reporting and Intel/AMD boost control, both enabled by default. Boot preserves firmware settings.
 
 Under **Boot & image**, **UEFI framebuffer console** is on by default. Turn it off to omit the framebuffer renderer. For headless builds, enable **Serial-only console** to omit display and PS/2 keyboard support and use COM1 at 115200 baud (8N1).
 
-Once you have `.config` file in place, just use `make` to build the kernel or use `make CONFIG=path/to/config` for a named configuration.
+Use `make CONFIG=path/to/config` for a named configuration.
 
 Run `make size-report` to compare your ELF with a default build from the same checkout.
 
@@ -154,7 +161,9 @@ Configured bundled apps and startup scripts are included as on the ISO. Use `mak
 
 ### Run the tests
 
-Run the CI suite with `make test`, or a focused target such as `make test-fat32`. Tests use an isolated standard build when your configuration differs. Besides the build and ISO tools above, install QEMU, OVMF, `qemu-img`, `sgdisk`, `dosfstools`, `e2fsprogs`, `socat`, and a C compiler with libc headers.
+Run the CI suite with `make test`, or a focused target such as `make test-fat32`. Tests use an isolated standard build when your configuration differs. Tests that attach legacy IDE disks use a separate kernel with `ATA=y`. Besides the build and ISO tools above, install QEMU, OVMF, `qemu-img`, `sgdisk`, `dosfstools`, `e2fsprogs`, `socat`, and a C compiler with libc headers.
+
+Use `make test-pci-mmio-full` for the firmware and device matrix, `make test-native-storage-full` for NVMe and AHCI, `make test-exec` for multi-page programs, and `make test-http-full` for TCP and HTTP failure cases.
 
 Manual benchmarks: `make bench-workspace` measures boot, idle CPU, ext2 copies, and rendering in disposable KVM guests; results go to `build/workspace-benchmark/`. Use `make bench-ext2` or `make bench-network` for focused measurements. Benchmarks are excluded from `make test` and CI.
 

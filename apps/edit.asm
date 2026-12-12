@@ -3,9 +3,7 @@
 bits 64
 default rel
 %include "user_abi.inc"
-org USER_TUI_BASE
-dq USER_TUI_MAGIC
-jmp start
+USER_EXEC USER_EXEC_TERMINAL, start
 
 struc editor
  .capacity: resq 1             ; End of document storage, clipboard follows.
@@ -297,6 +295,6 @@ read_text: db "Cannot read file.",10,0
 encoding_text: db "Invalid UTF-8. File kept unchanged.",10,0
 memory_text: db "Out of memory.",0
 
-%if ($-$$) > USER_TUI_MAX
+%if ($-$$) > USER_EXEC_MAX
     %error Editor exceeds the foreground app image limit
 %endif

@@ -115,11 +115,13 @@ run_writes() {
     check 'cat seed' $'original\nappended'
     check 'rm seed' ''
     check 'cat seed' 'original'
-    check 'echo too-big >> sample' 'File is too large for the RAM filesystem.'
+    check 'echo more >> sample' ''
+    check 'wc -c sample' "$((bytes + 5)) sample"$'\n'"$ok"
+    check 'rm sample' ''
     check 'wc>result' 'Program exited with status 1'
     check 'cat result' ''
-    check 'grep "" sample | grep "" >/ram/full' 'Text is too long for a RAM file.'
-    check 'wc -c full' $'3980 full\n'"$ok"
+    check 'grep "" sample | grep "" >/ram/full' "$ok"
+    check 'wc -c full' "$bytes full"$'\n'"$ok"
     check './app fault-after-write > result' 'Program fault (CPU exception vector) 6'
     check 'cat result' "$marker"
     check 'mount disk0p1 /fat' 'FAT32 mounted.'

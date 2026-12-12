@@ -19,10 +19,6 @@
 ;   int usb2ps2_kbd_byte(void)    eax = set-1 byte or -1
 ;   int usb2ps2_mouse_byte(void)  eax = PS/2 packet byte or -1
 ;
-; Consumer must export pml4_table: the kernel's identity-mapped, writable
-; PML4. Slot 3 must be free; the module uses it for an uncached window onto
-; the xHCI registers (the BAR may be above the identity map).
-;
 ; Assumptions: kernel image virtual address == physical address (the bss
 ; blocks below are used for DMA, so they must be below 4 GiB); no hubs;
 ; no hotplug;
@@ -66,7 +62,6 @@ default rel
 %define S_MAXSLOTS      (CB_STATE+0x24)
 %define S_MAXPORTS      (CB_STATE+0x28)
 %define S_NDEV          (CB_STATE+0x2C)
-%define S_BARHI         (CB_STATE+0x58)
 %define S_CMDR          (CB_STATE+0x30)         ; ring state (16)
 %define S_ETRB          (CB_STATE+0x40)         ; last event TRB (16)
 %define S_EVTIDX        (CB_STATE+0x50)
@@ -113,7 +108,7 @@ global usb2ps2_init
 global usb2ps2_poll
 global usb2ps2_kbd_byte
 global usb2ps2_mouse_byte
-extern pml4_table
+extern pci_memory_bar
 
 section .text
 
@@ -980,66 +975,37 @@ ctrl_bringup:
     mov     esi, 4
     call    pcfg_rd
     mov     r12d, eax                   ; command register
-    mov     edi, r15d
-    mov     esi, 0x10
-    call    pcfg_rd
-    test    eax, 1
-    jnz     .bad
-    mov     r13d, eax                   ; raw BAR0
-    mov     ecx, eax
-    shr     ecx, 1
-    and     ecx, 3
-    cmp     ecx, 2
-    jne     .b32
-    mov     edi, r15d
-    mov     esi, 0x14
-    call    pcfg_rd
-    mov     [rbx + S_BARHI], eax
-.b32:
-    and     r13d, 0xFFFFFFF0
-    mov     eax, r13d
-    or      eax, [rbx + S_BARHI]
-    jz      .bad
-    ; size the BAR (decode off while probing)
     mov     r8d, r12d
     and     r8d, ~7
     mov     edi, r15d
     mov     esi, 4
     call    pcfg_wr
-    mov     r8d, 0xFFFFFFFF
     mov     edi, r15d
-    mov     esi, 0x10
-    call    pcfg_wr
-    mov     edi, r15d
-    mov     esi, 0x10
-    call    pcfg_rd
-    and     eax, 0xFFFFFFF0
-    not     eax
-    inc     eax
-    mov     r14d, eax                   ; BAR size
-    mov     edi, r15d
-    mov     esi, 0x10
-    mov     r8d, r13d
-    call    pcfg_wr
+    shr     edi, 8
+    xor     esi, esi
+    call    pci_memory_bar
+    mov     r13, rax
+    lea     rbp, [rax + rdx]            ; Exclusive end of this BAR.
     mov     r8d, r12d
+    test    rax, rax
+    jz      .restore_command
+    cmp     rdx, 0x20
+    jb      .short_bar
     or      r8d, 6                      ; memory space + bus master
+    jmp     .restore_command
+.short_bar:
+    xor     r13d, r13d
+.restore_command:
     mov     edi, r15d
     mov     esi, 4
     call    pcfg_wr
-    test    r14d, r14d
+    test    r13, r13
     jz      .bad
-    mov     edi, [rbx + S_BARHI]
-    shl     rdi, 32
-    mov     eax, r13d
-    or      rdi, rax
-    mov     esi, r14d
-    call    usb_map_mmio
-    test    rax, rax
-    jz      .bad
-    mov     r13, rax                    ; virtual address of the registers
     mov     [rbx + S_MMIO], r13
     ; ---- capability registers ----
     movzx   eax, byte [r13]
+    cmp     eax, 0x20
+    jb      .bad
     lea     rax, [r13 + rax]
     mov     [rbx + S_OP], rax
     mov     eax, [r13 + 4]              ; HCSPARAMS1
@@ -1048,6 +1014,11 @@ ctrl_bringup:
     mov     [rbx + S_MAXSLOTS], ecx
     shr     eax, 24
     mov     [rbx + S_MAXPORTS], eax
+    shl     eax, 4
+    add     rax, [rbx + S_OP]
+    add     rax, 0x400                  ; End of port register sets.
+    cmp     rax, rbp
+    ja      .bad
     mov     eax, [r13 + 8]              ; HCSPARAMS2: scratchpad count
     mov     ecx, eax
     shr     ecx, 21
@@ -1070,19 +1041,32 @@ ctrl_bringup:
     and     eax, ~3
     lea     rax, [r13 + rax]
     mov     [rbx + S_DB], rax
+    mov     ecx, [rbx + S_MAXSLOTS]
+    lea     rax, [rax + rcx*4 + 4]      ; Doorbells 0..MaxSlots.
+    cmp     rax, rbp
+    ja      .bad
     mov     eax, [r13 + 0x18]
     and     eax, ~0x1F
     lea     rax, [r13 + rax]
     mov     [rbx + S_RT], rax
+    add     rax, 0x40                   ; Interrupter zero only.
+    cmp     rax, rbp
+    ja      .bad
     ; ---- BIOS -> OS handoff (USB Legacy Support capability) ----
     mov     eax, r12d
     shr     eax, 16
     jz      .nohand
     lea     rdx, [r13 + rax*4]
 .xc:
+    lea     rax, [rdx + 4]
+    cmp     rax, rbp
+    ja      .bad
     mov     eax, [rdx]
     cmp     al, 1
     jne     .xn
+    lea     rax, [rdx + 8]
+    cmp     rax, rbp
+    ja      .bad
     or      dword [rdx], 1 << 24        ; OS owned semaphore
     mov     rdi, rdx
     mov     esi, 1 << 16
@@ -1901,61 +1885,6 @@ usb2ps2_mouse_byte:
     mov     eax, -1
     ret
 
-; ---------------------------------------------------------------------------
-; usb_map_mmio: rdi = phys, rsi = len -> rax = uncached virtual address (0 = fail)
-; Maps the range with 2 MiB pages (P|RW|PS|PWT|PCD) in a private window at
-; PML4[3] = 0x180_0000_0000, so a BAR above the kernel's identity map (OVMF
-; puts 64-bit BARs there) is reachable. Needs the consumer's pml4_table.
-; ---------------------------------------------------------------------------
-usb_map_mmio:
-    push    rbx
-    lea     rbx, [rel usbmmio_pd]
-    cmp     byte [rel usbmmio_ready], 0
-    jne     .ready
-    lea     rax, [rel usbmmio_pdpt]
-    or      rax, 0x03
-    lea     rcx, [rel pml4_table]
-    mov     [rcx + 3*8], rax
-    mov     rax, rbx
-    or      rax, 0x03
-    lea     rcx, [rel usbmmio_pdpt]
-    mov     [rcx], rax
-    mov     byte [rel usbmmio_ready], 1
-.ready:
-    mov     rcx, rdi
-    and     rcx, ~0x1FFFFF              ; base of the first 2 MiB page
-    lea     rax, [rdi + rsi + 0x1FFFFF]
-    sub     rax, rcx
-    shr     rax, 21                     ; number of pages
-    mov     rdx, [rel usbmmio_next]
-    lea     r8, [rdx + rax]
-    cmp     r8, 512
-    ja      .fail
-    mov     [rel usbmmio_next], r8
-    mov     r9, rdx
-.lp:
-    mov     r8, rcx
-    or      r8, 0x9B
-    mov     [rbx + rdx*8], r8
-    add     rcx, 0x200000
-    inc     rdx
-    dec     rax
-    jnz     .lp
-    mov     rax, cr3
-    mov     cr3, rax
-    mov     rax, 0x18000000000
-    shl     r9, 21
-    add     rax, r9
-    mov     rcx, rdi
-    and     ecx, 0x1FFFFF
-    add     rax, rcx
-    pop     rbx
-    ret
-.fail:
-    xor     eax, eax
-    pop     rbx
-    ret
-
 section .rodata
 align 4
 ; HID usage (0x00..0x65) -> set-1 code, bit 7 = E0 prefix, 0 = unmapped
@@ -1982,11 +1911,6 @@ g_kbd_tail:     resd 1
 g_ms_head:      resd 1
 g_ms_tail:      resd 1
 g_busy:         resb 1
-alignb 4096
-usbmmio_pdpt:   resb 4096
-usbmmio_pd:     resb 4096
-usbmmio_next:   resq 1
-usbmmio_ready:  resb 1
 alignb 4
 g_tscmhz:       resd 1
 modifier_holders: resb 8                ; keyboards holding each HID modifier

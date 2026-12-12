@@ -25,8 +25,9 @@ cp "$files/test data" "$files/follow"
 cp "$files/test data" "$files/limit"
 truncate -s 3980 "$files/limit"
 printf '\377' | dd of="$files/limit" bs=1 seek=3979 conv=notrunc status=none
-cp "$files/limit" "$files/oversize"
-printf 'x' >> "$files/oversize"
+cp "$files/limit" "$files/multipage"
+truncate -s 16384 "$files/multipage"
+printf 'x' >> "$files/multipage"
 printf 'hello changed locally\n' > "$files/hello-edited"
 printf 'follow changed locally\n' > "$files/follow-edited"
 touch "$files/empty"
@@ -94,10 +95,9 @@ check_tftp() {
 
     check_command "tftp get $server limit /ram/limit" 'TFTP received 3980 bytes\.'
     check_limit_unchanged
-    check_command "tftp get $server oversize /ram/limit" 'exceeds the transfer size limit'
-    check_limit_unchanged
-    check_command "tftp get $server oversize /ram/partial" 'exceeds the transfer size limit'
-    check_command 'cat /ram/partial' 'File not found\.'
+    check_command "tftp get $server multipage /ram/other" 'TFTP received 16385 bytes\.'
+    check_command "tftp put $server /ram/other multipage-back" 'TFTP sent 16385 bytes\.'
+    cmp "$files/multipage" "$files/multipage-back"
     check_command "tftp get $server missing /ram/missing" 'TFTP server error: File not found\?'
 
     cancel_download /ram/limit

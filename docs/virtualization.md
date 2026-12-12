@@ -40,3 +40,15 @@ virsh -c qemu:///system vol-upload --pool default baremetal-os-kernel.elf bareme
 3. Open the VM console. **SeaBIOS** uses VGA. **OVMF** uses the framebuffer when GRUB supplies a supported mode.
 
 For **OVMF**, disable Secure Boot and leave **Pre-Enroll keys** unchecked if you add an EFI disk. Use a socket-backed serial port and connect with `qm terminal VMID` if the display or PS/2 keyboard is unavailable. [Proxmox VM configuration](https://pve.proxmox.com/pve-docs/chapter-qm.html)
+
+## PCI devices under UEFI
+
+Both the ISO and the native loader support firmware-assigned PCI register
+addresses above 4 GiB. The kernel uses uncached mappings for device registers
+and keeps DMA buffers in low memory. Use modern VirtIO devices with
+`disable-legacy=on` when configuring QEMU explicitly.
+
+`make test-pci-mmio` transfers an application to a disposable VirtIO disk,
+remounts the disk and runs the application. `make test-pci-mmio-full` runs
+the same check on PC and Q35 with both network adapters across direct,
+BIOS ISO, UEFI ISO and native UEFI boots.

@@ -267,6 +267,14 @@ resolve_program:
     test    rax, rax
     jz      .done
 .ready:
+    mov     rdi, rax
+    mov     rsi, rdx
+    call    user_image_info
+    mov     rdx, rax
+    test    rax, rax
+    jnz     .file_error
+    mov     rax, rdi
+    mov     rdx, rsi
     mov     qword [r13 + launch_stage.argv + rbx * 8], 0
     mov     ecx, ebx
     mov     r8d, r14d
@@ -299,12 +307,10 @@ launch_program_path:
     jnz     .scheduled
     cmp     qword [rel redirect_target], 0
     jne     .scheduled
-    cmp     rsi, 9
-    jb      .normal
-    mov     rax, USER_TUI_MAGIC
-    cmp     [rdi], rax
+    cmp     r9d, IMAGE_JOB
+    je      .scheduled
+    cmp     r9d, IMAGE_TERMINAL
     je      .legacy
-.normal:
     cmp     byte [rel scheduler_runtime_active], 0
     jne     .scheduled
     cmp     rsi, 10
@@ -379,22 +385,9 @@ user_run:
     push    r13
     push    r14
     push    r15
-    test    rsi, rsi
-    jz      .bad_size
-    mov     byte [rel terminal_app], 0
-    cmp     rsi, 9
-    jb      .flat
-    mov     rax, USER_TUI_MAGIC
-    cmp     [rdi], rax
-    jne     .flat
-    cmp     rsi, USER_TUI_MAX
-    ja      .bad_size
-    mov     byte [rel terminal_app], 1
-    jmp     .size_ok
-.flat:
-    cmp     rsi, PAGE_SIZE
-    ja      .bad_size
-.size_ok:
+    cmp     r9d, IMAGE_TERMINAL
+    sete    [rel terminal_app]
+    mov     [rel program_entry], r10d
     mov     r12, rdi
     mov     r13, rsi
     mov     [rel program_image_size], esi
@@ -426,9 +419,14 @@ user_run:
     rep     movsb
     cmp     byte [rel terminal_app], 0
     je      .image_ready
-    call    terminal_map_image
-    test    eax, eax
+    mov     rdi, [rel main_stage + launch_stage.argv]
+    mov     rsi, r13
+    mov     rdx, r14
+    lea     rcx, [rel user_pt]
+    call    user_map_image
+    test    rax, rax
     jnz     .image_failed
+    call    terminal_map_heap
 .image_ready:
 
     xor     r13d, r13d                  ; Unless a worker still owns the image.
@@ -492,9 +490,6 @@ user_run:
     cmp     dword [rel program_frame_shape], 0
     cmovne  rdi, rax                    ; A frame already ended at a fresh row.
     jmp     .print
-.bad_size:
-    lea     rdi, [rel program_size_error]
-    jmp     .print
 .no_nx:
     lea     rdi, [rel nx_text]
     jmp     .print
@@ -503,15 +498,13 @@ user_run:
     call    page_free
     jmp     .no_memory
 .image_failed:
-    mov     ebx, eax
+    mov     rbx, rax
     call    terminal_release
     mov     rdi, r15
     call    page_free
     mov     rdi, r14
     call    page_free
-    cmp     ebx, -2
-    jne     .no_memory
-    lea     rdi, [rel terminal_image_error]
+    mov     rdi, rbx
     jmp     .print
 .no_memory:
     lea     rdi, [rel memory_text]
@@ -612,6 +605,10 @@ user_enter:
     mov     rsi, rdi
     lea     rdi, [rel user_pml4]
     call    user_address_space_init
+    cmp     byte [rel terminal_app], 0
+    je      .stack
+    mov     qword [rel user_pt], 0      ; Only the versioned image is mapped.
+.stack:
     ; The intervening page stays unmapped as a stack guard.
     or      r8d, PTE_PRESENT | PTE_WRITE | PTE_USER
     bts     r8, 63                      ; NX
@@ -632,7 +629,9 @@ user_enter:
     mov     rax, USER_IMAGE_BASE
     cmp     byte [rel terminal_app], 0
     je      .entry
-    mov     rax, USER_TUI_BASE + 8
+    mov     rax, USER_EXEC_BASE
+    mov     r8d, [rel program_entry]
+    add     rax, r8
 .entry:
     push    rax
 
@@ -658,9 +657,11 @@ user_enter:
 user_address_space_init:
     mov     rax, [rel pml4_table]
     mov     [rdi], rax
-    ; Share the supervisor-only xHCI register window during console syscalls.
-    mov     rax, [rel pml4_table + 3*8]
-    mov     [rdi + 3*8], rax
+    ; Share the supervisor-only PCI register window during console syscalls.
+    mov     rax, [rel pml4_table + MMIO_PML4_SLOT*8]
+    mov     [rdi + MMIO_PML4_SLOT*8], rax
+    mov     rax, [rel pml4_table + RAMFS_PML4_SLOT*8]
+    mov     [rdi + RAMFS_PML4_SLOT*8], rax
     lea     rax, [rdi + PAGE_SIZE + PTE_PRESENT + PTE_WRITE + PTE_USER]
     mov     [rdi + USER_PML4_SLOT * 8], rax
     lea     rax, [rdi + 2 * PAGE_SIZE + PTE_PRESENT + PTE_WRITE + PTE_USER]
@@ -944,7 +945,7 @@ user_syscall:
     mov     eax, RESULT_EXIT
     jmp     user_resume
 
-; Translate a buffer contained in one mapped user page. r8d is nonzero
+; Validate a syscall buffer up to one page long. r8d is nonzero
 ; when the caller needs a writable buffer. Preserve the syscall arguments.
 user_buffer:
     cmp     byte [rel terminal_app], 0
@@ -966,6 +967,8 @@ user_legacy_buffer:
     jnz     .invalid
     mov     rax, USER_IMAGE_BASE
     mov     ecx, [rel user_pt]
+    test    cl, PTE_PRESENT
+    jz      .invalid
 .bounds:
     neg     rax
     add     rax, rdi
@@ -1104,7 +1107,7 @@ section .rodata
 exit_text:   db "Program exited with status ", 0
 fault_text:  db "Program fault (CPU exception vector) ", 0
 stack_text:  db "Program fault: invalid stack pointer.", 10, 0
-program_size_error: db "Program must be between 1 and 4096 bytes.", 10, 0
+program_size_error: db "Program must be between 1 and 4096 bytes in flat format or up to 65536 bytes with a header.", 10, 0
 nx_text:     db "Running programs requires CPU support for NX.", 10, 0
 memory_text: db "Not enough memory to run program.", 10, 0
 args_text:   db "Invalid program path or arguments (maximum 64 words).", 10, 0
@@ -1119,6 +1122,7 @@ saved_tss_rsp: resq 1
 saved_kernel_rsp: resq 1
 redirect_target:  resq 1
 program_image_size: resd 1
+program_entry:      resd 1
 program_frame_shape: resd 1
 program_frame_deadline: resq 1
 main_stage:       resb launch_stage_size
@@ -1129,4 +1133,5 @@ user_read_buffer: resb USER_READ_MAX
 background_operator: resb 1
 redirect_append:  resb 1
 
+%include "user_image.inc"
 %include "user_terminal.inc"

@@ -25,10 +25,14 @@ BEGIN {
            "Include the Intel 82540EM Ethernet driver used by QEMU's e1000 adapter.")
     option("RTL8168H", "Drivers", "Realtek RTL8168H / RTL8111H", "n",
            "Include the polling Ethernet driver for Realtek MAC revision 0x541.")
-    option("ATA", "Drivers", "IDE/ATA storage", "y",
+    option("ATA", "Drivers", "IDE/ATA storage", "n",
            "Include the legacy IDE/ATA disk driver. The primary IDE disk is disk0.")
     option("VIRTIO_BLK", "Drivers", "VirtIO block storage", "y",
            "Include the virtio-blk driver for modern virtual disks. The first VirtIO disk is disk1.")
+    option("NVME", "Drivers", "NVMe storage", "y",
+           "Include PCIe NVM Express storage. The first supported namespace is disk2.")
+    option("AHCI", "Drivers", "SATA AHCI storage", "y",
+           "Include SATA hard disks and SSDs on AHCI controllers. The first supported disk is disk3.")
     option("BUILD_ISO", "Boot & image", "Build an ISO alongside the ELF", "n",
            "Create a bootable ISO you can attach to a VM as a virtual CD.")
     option("BUNDLE_STARTUP_SH", "Boot & image", "Include startup script in ISO", "n",

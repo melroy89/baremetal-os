@@ -167,7 +167,8 @@ static void download(struct transfer *transfer, const char *name)
     if (strcmp(name, "cancel") == 0 || strcmp(name, "timeout") == 0) {
         unsigned char payload[BLOCK_SIZE];
         memset(payload, 'x', sizeof(payload));
-        send_data(transfer, 1, payload, sizeof(payload));
+        for (int i = 1; i <= 10; ++i)
+            send_data(transfer, i, payload, sizeof(payload));
         if (strcmp(name, "cancel") == 0)
             close_file(open_file("cancel.ready", "w"));
         return;
@@ -194,11 +195,6 @@ static void download(struct transfer *transfer, const char *name)
             err(1, "%s", name);
         bool final = transfer->size < BLOCK_SIZE;
 
-        if (final && strcmp(name, "oversize") == 0) {
-            send_packet(transfer, DATA, transfer->block, transfer->payload, transfer->size);
-            expect_reply(transfer, ERROR, 3);
-            break;
-        }
         if (transfer->block == 2 &&
             (strcmp(name, "limit") == 0 || strcmp(name, "disk-large") == 0)) {
             unsigned char duplicate[BLOCK_SIZE];
@@ -276,11 +272,11 @@ static void upload(const struct transfer *transfer, const char *name)
 static bool allowed_name(const char *name, unsigned char opcode)
 {
     static const char *const downloads[] = {
-        "limit", "oversize", "empty", "test data", "missing", "cancel", "timeout", "no-space",
+        "limit", "multipage", "empty", "test data", "missing", "cancel", "timeout", "no-space",
         "disk-large", "disk-full", "disk-fault", "abort-download",
     };
     static const char *const uploads[] = {
-        "hello-back", "hello-edited-back", "follow-edited-back", "limit-back",
+        "hello-back", "hello-edited-back", "follow-edited-back", "limit-back", "multipage-back",
         "ram-back", "ram back", "empty-back", "disk-back", "abort-upload",
     };
     const char *const *names = opcode == RRQ ? downloads : uploads;

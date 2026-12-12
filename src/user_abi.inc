@@ -52,11 +52,25 @@
 %define USER_READ_MAX        512
 %define USER_OFFSET_ERROR    -2
 
-; Version 1 foreground terminal applications use a position-independent image
-; beginning with "BMTEXT01". Execution starts immediately after the marker.
+; Versioned executables use the same read-only layout for ordinary jobs
+; and terminal applications. The entry and thread offsets include the header.
+%define USER_EXEC_MAGIC     'BMEXEC01'
+%define USER_EXEC_BASE      (USER_IMAGE_BASE + 0x10000)
+%define USER_EXEC_SLOT      ((USER_EXEC_BASE - USER_IMAGE_BASE) / 4096)
+%define USER_EXEC_MAX       65536
+%define USER_EXEC_HEADER    16
+%define USER_EXEC_JOB       0
+%define USER_EXEC_TERMINAL  1
+%macro USER_EXEC 2                       ; flags, entry label
+    org USER_EXEC_BASE
+    dq USER_EXEC_MAGIC
+    dd %1, %2 - $$
+%endmacro
+
+; Original terminal-only format. Entry follows the eight-byte signature.
 %define USER_TUI_MAGIC 'BMTEXT01'
-%define USER_TUI_BASE (USER_IMAGE_BASE + 0x10000)
-%define USER_TUI_MAX 65536
+%define USER_TUI_BASE USER_EXEC_BASE
+%define USER_TUI_MAX USER_EXEC_MAX
 %define USER_HEAP_BASE (USER_IMAGE_BASE + 0x40000000)
 %define USER_SYS_GROW 19          ; Map one zeroed page, return address or -1.
 %define USER_SYS_KEY 20           ; Wait for one decoded key.

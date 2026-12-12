@@ -15,7 +15,7 @@ The on-screen console uses VGA on BIOS and a supported framebuffer on UEFI. It a
 | **Ctrl+W**, **Ctrl+U**, **Ctrl+K**     | Erase the preceding word, to the start, or to the end, respectively.                  |
 | **Ctrl+L**                             | Clear the visible screen and redraw the draft. Keeps scrollback.                      |
 | **Ctrl+D**                             | Delete forward in a draft. At an empty prompt, halt cleanly.                          |
-| **Ctrl+C**                             | Discard the draft, stop a program, or interrupt `cat`, `echo`, `cp`, `mv`, or `tftp`. |
+| **Ctrl+C**                             | Cancel a draft, program, `cat`, `echo`, `cp`, `mv`, `http get` or `tftp`.               |
 | **Tab**                                | Complete a command, path, or mount partition using the text before the cursor.        |
 | **Ctrl+R**, serial **BREAK**           | Request a clean reboot after cancelling or finishing the current operation.           |
 | **Page Up**, **Page Down**             | Browse up to 256 rows of on-screen scrollback.                                        |
@@ -64,7 +64,7 @@ See the [storage guide](storage.md) for mount options and disk commands.
 
 DHCP starts automatically when `virtio-net` or `e1000` initializes. Use `net info` to check the address and `ping HOST` to check connectivity. Use `net static` for manual addressing or `net off` for raw Ethernet.
 
-See the [networking guide](networking.md) for setup and examples.
+Use `http get URL LOCAL_PATH` for a plain HTTP download or `tftp get` and `tftp put` for TFTP transfers. See the [networking guide](networking.md) for setup and examples.
 
 ## Files and directories
 
@@ -134,12 +134,18 @@ echo "cd /data" >> /ram/setup.sh
 source /ram/setup.sh
 ```
 
+### Temporary RAM files
+
+Writable files in `/ram` grow on demand up to 64 MiB per file, subject to available memory. Files up to 3,980 bytes use one 4 KiB page including metadata. Larger files use additional pages and page tables. Up to 4,096 multi-page files can be mapped at once, including a pending transfer.
+
+Copies and downloads to `/ram` preserve the old file if the operation fails. Allow enough memory to stage a replacement. Redirection publishes each successful write. Removing or shortening a file releases unused pages. Rebooting discards writable RAM files.
+
 ### Optional boot archive
 
 To run commands before the first prompt, create `boot/startup.sh` on the host,
 enable **Boot & image → Include startup script in ISO** in `make menuconfig`, and rebuild with
-`make os-iso`. For example, put `mount disk0p2 /data` on a line to mount your
-data volume. The option is off by default. A custom boot archive can also
+`make os-iso`. For example, put `mount disk1p2 /data` on a line to mount your
+VirtIO data volume. The option is off by default. A custom boot archive can also
 include a root-level `startup.sh`. The shell runs it once using `source`.
 Edit the host copy and rebuild for persistent changes.
 

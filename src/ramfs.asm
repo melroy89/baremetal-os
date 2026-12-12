@@ -14,12 +14,13 @@ default rel
 %define TAR_PREFIX        345
 
 %define FILE_NEXT 0
-%define FILE_SIZE 8
+%define FILE_SIZE 8                    ; uint32 byte count
+%define FILE_MAP  12                   ; First virtual page, or zero for direct access
 %define FILE_NAME 16
 %define FILE_DATA RAMFS_FILE_DATA
 
 %define INDEX_BUCKETS     2048
-; Archive addresses, file sizes, and allocator pages fit below 4 GiB.
+; The archive and its index pages use low physical addresses.
 %define INDEX_HASH_NEXT   0
 %define INDEX_HEADER      4
 %define INDEX_FILE_SIZE   8
@@ -36,13 +37,16 @@ extern console_putc
 extern str_eq
 extern page_alloc, page_alloc_any
 extern page_free
-extern jobs_invalidate_file
+extern jobs_invalidate_file, pml4_table
+
+%include "ramfs_pages.inc"
 
 section .text
 global ramfs_mount
 global ramfs_ls, ramfs_visit
 global ramfs_cat
-global ramfs_write, ramfs_reserve_write, ramfs_publish_write, ramfs_append
+global ramfs_write, ramfs_append
+global ramfs_stage_append, ramfs_stage_commit, ramfs_stage_abort
 global ramfs_touch
 global ramfs_rm
 global ramfs_lookup
@@ -51,6 +55,8 @@ global ramfs_filename_length
 
 ; rdi = Multiboot info. Publish the archive only after validating every entry.
 ramfs_mount:
+    lea     rax, [rel ramfs_pdpt + TABLE_RW]
+    mov     [rel pml4_table + RAMFS_PML4_SLOT*8], rax
     push    rbx
     push    r12
     push    r13
@@ -472,7 +478,7 @@ ramfs_visit:
     jz      .success
     test    r12, r12
     jnz     .writable_name
-    mov     rdi, [rbx + FILE_SIZE]
+    mov     edi, [rbx + FILE_SIZE]
     mov     rsi, -1
     xor     edx, edx
     call    ls_prefix
@@ -528,15 +534,17 @@ ramfs_cat:
 
 ; Look up a filename in rdi, preferring the writable copy.
 ; Return its data pointer in rax (zero on a miss), size in rdx,
-; and ecx = 1 if writable or 0 if archived.
+; ecx = 1 if writable or 0 if archived, and the stable file identity in r8.
 ramfs_lookup:
     push    r12
     mov     r12, rdi
     call    find_writable
     test    rax, rax
     jz      .archive
-    mov     rdx, [rax + FILE_SIZE]
-    add     rax, FILE_DATA
+    mov     r8, rax
+    mov     edx, [rax + FILE_SIZE]
+    mov     rdi, rax
+    call    file_data
     mov     ecx, 1
     jmp     .done
 .archive:
@@ -548,6 +556,7 @@ ramfs_lookup:
     mov     edx, [rax + INDEX_FILE_SIZE]
     mov     eax, [rax + INDEX_HEADER]
     add     rax, TAR_BLOCK
+    mov     r8, rax
 .done:
     pop     r12
     ret
@@ -566,131 +575,233 @@ ramfs_touch:
 .done:
     ret
 
-; One page holds metadata and the file data. Replacing a file
-; reuses its page. The boot archive stays available underneath the copy.
 ; rdi = flat file name, rsi = bytes, rdx = length. Return zero on success.
 ramfs_write:
+    push    rdi
+    push    rsi
+    push    rdx
+    call    console_cancel_commit
+    pop     rdx
+    pop     rsi
+    pop     rdi
+    test    rax, rax
+    jnz     .error
+    xor     ecx, ecx
+    sub     rsp, 8
+    call    ramfs_replace
+    add     rsp, 8
+    test    rax, rax
+    jz      .done
+.error:
+    mov     rdi, rax
+    sub     rsp, 8
+    call    console_write_cstr
+    add     rsp, 8
+    mov     eax, 1
+.done:
+    ret
+
+new_record:
+    call    page_alloc_any
+    test    rax, rax
+    jz      .out
+    mov     qword [rax + FILE_SIZE], 0 ; Size and virtual page number.
+.out:
+    ret
+
+; rdi = name. Either copy rdx bytes from rsi, or adopt the unlinked
+; record in rcx. All fallible allocation precedes replacing a live file.
+ramfs_replace:
+    push    rbx
+    push    rbp
     push    r12
     push    r13
     push    r14
+    push    r15
+    sub     rsp, 8
     mov     r12, rdi
     mov     r13, rsi
     mov     r14, rdx
+    mov     r15, rcx
     cmp     r14, RAMFS_FILE_MAX
-    ja      .too_long
-    call    console_cancel_commit
-    test    rax, rax
-    jnz     .error
-    mov     rdi, r12
-    call    ramfs_reserve_write
-    jc      .error
-    mov     rdi, rax
-    mov     rsi, r13
-    mov     rcx, rdx
-    mov     rdx, r14
-    call    ramfs_publish_write
-    xor     eax, eax
-    jmp     .done
-.too_long:
-    lea     rax, [rel file_too_long]
-.error:
-    mov     rdi, rax
-    call    console_write_cstr
-    mov     eax, 1
-.done:
-    pop     r14
-    pop     r13
-    pop     r12
-    ret
-
-; rdi = flat name. Return the data page in rax and a publication link in rdx.
-; A zero link means an existing writable file. A new page stays unlinked until
-; publication, and the caller must free it on failure. CF returns an error.
-ramfs_reserve_write:
-    push    rbx
-    push    r12
-    push    r13
-    mov     r12, rdi
+    ja      .large
     call    ramfs_filename_length
     test    eax, eax
     jz      .bad_name
-    mov     ebx, eax
+    inc     eax
+    mov     [rsp], eax
     mov     rdi, r12
     call    find_writable
+    mov     rbx, rax                    ; Old physical record or zero.
+    mov     rbp, rdx                    ; Incoming list link.
+    test    r15, r15
+    jnz     .publish
+    mov     r15, rbx
+    test    rbx, rbx
+    jnz     .reserve
+    call    new_record
     test    rax, rax
-    jnz     .existing
-    mov     r13, rdx
-    call    page_alloc_any
+    jz      .oom
+    mov     r15, rax
+.reserve:
+    mov     rdi, r15
+    mov     esi, r14d
+    call    file_resize
     test    rax, rax
-    jz      .out_of_memory
-    mov     qword [rax + FILE_NEXT], 0
-    lea     rdi, [rax + FILE_NAME]
-    mov     rsi, r12
-    lea     ecx, [rbx + 1]
+    jnz     .failed
+    mov     rdi, r15
+    call    file_data
+    mov     rdi, rax
+    mov     rsi, r13
+    mov     ecx, r14d
     rep     movsb
-    mov     rdx, r13
-    jmp     .success
-.existing:
-    xor     edx, edx
+    mov     [r15 + FILE_SIZE], r14d
+.publish:
+    test    rbx, rbx
+    jz      .new
+    mov     r8d, RAM_MOUNT
+    mov     r9, rbx
+    call    jobs_invalidate_file
+    cmp     rbx, r15
+    je      .success
+    mov     rax, [rbx + FILE_NEXT]
+    mov     [r15 + FILE_NEXT], rax
+    mov     rdi, rbx
+    call    file_free
+    jmp     .link
+.new:
+    mov     qword [r15 + FILE_NEXT], 0
+    mov     rdi, r12
+    call    find_archived
+    test    rax, rax
+    jz      .link
+    mov     byte [rax + INDEX_SHADOWED], 1
+.link:
+    mov     rsi, r12
+    lea     rdi, [r15 + FILE_NAME]
+    mov     ecx, [rsp]
+    rep     movsb
+    mov     [rbp], r15
 .success:
-    clc
+    xor     eax, eax
+    jmp     .done
+.failed:
+    test    rbx, rbx
+    jnz     .done
+    mov     rdi, r15
+    call    page_free                  ; Growth already rolled back.
+.oom:
+    lea     rax, [rel ramfs_no_free_pages]
+    jmp     .done
+.large:
+    lea     rax, [rel file_too_long]
     jmp     .done
 .bad_name:
     lea     rax, [rel invalid_name]
-    jmp     .error
-.out_of_memory:
-    lea     rax, [rel ramfs_no_free_pages]
-.error:
-    stc
+.done:
+    add     rsp, 8
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+
+; rdi = physical record, rsi = bytes, rdx = length. The previous prefix
+; remains readable through handles opened before the append.
+ramfs_append:
+    mov     eax, [rdi + FILE_SIZE]
+    mov     ecx, RAMFS_FILE_MAX
+    sub     ecx, eax
+    cmp     rdx, rcx
+    ja      .large
+    push    rbx
+    push    r12
+    push    r13
+    mov     rbx, rdi
+    mov     r12, rsi
+    lea     r13d, [rax + rdx]
+    mov     esi, r13d
+    call    file_resize
+    test    rax, rax
+    jnz     .done
+    mov     rdi, rbx
+    call    file_data
+    mov     edx, [rbx + FILE_SIZE]
+    lea     rdi, [rax + rdx]
+    mov     rsi, r12
+    mov     ecx, r13d
+    sub     ecx, edx
+    rep     movsb
+    mov     [rbx + FILE_SIZE], r13d
+    xor     eax, eax
 .done:
     pop     r13
     pop     r12
     pop     rbx
     ret
+.large:
+    lea     rax, [rel file_too_long]
+    ret
 
-; rdi = reserved page, rsi = bytes, rdx = validated size, rcx = publication link.
-; No allocation or cancellation after the caller chooses to publish.
-ramfs_publish_write:
-    mov     r8d, RAM_MOUNT
-    lea     r9, [rdi + FILE_DATA]
+; One foreground transfer. A small replacement can still succeed when
+; the old file owns the last free page. Promote the scratch record only
+; when it overflows, and transfer ownership at commit without a second copy.
+; rdi = bytes, esi = length.
+ramfs_stage_append:
+    mov     edx, esi
+    mov     rsi, rdi
+    mov     rdi, [rel staged_record]
+    test    rdi, rdi
+    jnz     ramfs_append
+    lea     rdi, [rel staged_small]
+    mov     eax, [rdi + FILE_SIZE]
+    add     rax, rdx
+    cmp     rax, PAGE_SIZE - FILE_DATA
+    jbe     ramfs_append
+    push    rsi
+    push    rdx
     sub     rsp, 8
-    call    jobs_invalidate_file
+    call    new_record
     add     rsp, 8
-    mov     rax, rdi
-    mov     r8, rcx
-    add     rdi, FILE_DATA
-    mov     rcx, rdx
-    rep     movsb
-    mov     [rax + FILE_SIZE], rdx
-    test    r8, r8
-    jz      .done
-    mov     [r8], rax
-    lea     rdi, [rax + FILE_NAME]
+    pop     rdx
+    pop     rsi
+    test    rax, rax
+    jz      .oom
+    mov     [rel staged_record], rax
+    push    rsi
+    lea     rsi, [rel staged_small]
+    mov     rdi, rax
+    mov     ecx, PAGE_SIZE / 8
+    rep     movsq
+    pop     rsi
+    mov     rdi, rax
+    jmp     ramfs_append
+.oom:
+    lea     rax, [rel ramfs_no_free_pages]
+    ret
+
+ramfs_stage_commit:
+    mov     rcx, [rel staged_record]
+    lea     rsi, [rel staged_small + FILE_DATA]
+    mov     edx, [rel staged_small + FILE_SIZE]
     sub     rsp, 8
-    call    find_archived
+    call    ramfs_replace
     add     rsp, 8
     test    rax, rax
-    jz      .done
-    mov     byte [rax + INDEX_SHADOWED], 1
+    jnz     .done
+    mov     [rel staged_record], rax
 .done:
     ret
 
-; Append to a published writable file. Keep the prefix that fits its page.
-ramfs_append:
-    lea     r8, [rdi - FILE_DATA]      ; Writable record behind the data pointer.
-    mov     rax, [r8 + FILE_SIZE]
-    add     rdi, rax
-    mov     ecx, RAMFS_FILE_MAX
-    sub     rcx, rax
-    cmp     rcx, rdx
-    cmova   rcx, rdx
-    lea     rax, [rax + rcx]           ; Preserve the capacity comparison.
-    rep     movsb
-    mov     [r8 + FILE_SIZE], rax
-    lea     rax, [rel file_too_long]
-    jb      .full
+ramfs_stage_abort:
     xor     eax, eax
-.full:
+    mov     [rel staged_small + FILE_SIZE], eax
+    mov     rdi, [rel staged_record]
+    mov     [rel staged_record], rax
+    test    rdi, rdi
+    jnz     file_free
     ret
 
 ramfs_rm:
@@ -705,9 +816,12 @@ ramfs_rm:
     jz      .archive
     mov     rbx, rdx
     mov     r13, [rax + FILE_NEXT]
-    mov     rdi, rax
-    call    page_free
+    mov     r8d, RAM_MOUNT
+    mov     r9, rax
+    call    jobs_invalidate_file
     mov     [rbx], r13
+    mov     rdi, rax
+    call    file_free
     mov     rdi, r12
     call    find_archived
     test    rax, rax
@@ -778,7 +892,7 @@ cat_usage:    db "Usage: cat FILE", 10, 0
 rm_usage:     db "Usage: rm FILE", 10, 0
 read_only:    db "Archive file is read-only.", 10, 0
 invalid_name: db "Invalid RAM filename.", 10, 0
-file_too_long: db "Text is too long for a RAM file.", 10, 0
+file_too_long: db "RAM file exceeds 64 MiB.", 10, 0
 global ramfs_no_free_pages
 ramfs_no_free_pages: db "No free pages for a RAM file.", 10, 0
 
@@ -786,6 +900,8 @@ section .bss
 alignb 8
 archive_error: resq 1
 writable_head: resq 1
+staged_record: resq 1
+staged_small:  resb PAGE_SIZE
 archive_index_head: resd 1
 archive_index_tail_link: resd 1
 archive_index_page: resd 1

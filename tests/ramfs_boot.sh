@@ -303,6 +303,46 @@ check_truncated_index() {
     check_failed_index 'Invalid RAM filesystem archive\.'
 }
 
+ram_command() {
+    printf '%s\r' "$1" >&"$serial_write"
+    expect_serial "$2"
+    expect_serial 'baremetal> '
+}
+
+check_growth() {
+    expect_serial 'baremetal> '
+    enter_ram
+    ram_command mem '4 KiB pages: [0-9]+ managed, ([0-9]+) used,'
+    # Capture the page count including the AP stack.
+    local used
+    used=$(printf '%s' "$transcript" | sed -n 's/.*managed, \([0-9]*\) used,.*/\1/p')
+    ram_command 'cp large a' $'\r?\n'
+    ram_command 'cp a b' $'\r?\n'
+    ram_command 'crc32 b' "$large_crc"
+    ram_command 'cp boundary a' $'\r?\n'
+    # The reader must keep the original EOF as the append promotes its file.
+    ram_command 'grep "" a >> a' 'Program exited with status 0'
+    ram_command 'wc -c a' '7960 a'
+    ram_command 'rm a' $'\r?\n'
+    ram_command 'crc32 b' "$large_crc"
+    ram_command 'rm b' $'\r?\n'
+    ram_command mem "managed, $used used,"
+}
+
+check_fragmented() {
+    expect_serial 'baremetal> '
+    enter_ram
+    ram_command 'cp boundary keep' $'\r?\n'
+    ram_command 'echo extra >> keep' $'\r?\n'
+    ram_command 'crc32 keep' "$grown_crc"
+    ram_command 'cp large keep' 'No free pages for a RAM file'
+    ram_command 'crc32 keep' "$grown_crc"
+    ram_command 'cp large missing' 'No free pages for a RAM file'
+    ram_command 'cat missing' 'File not found'
+    ram_command 'rm keep' $'\r?\n'
+    ram_command mem '7 managed, 0 used, 7 free'
+}
+
 files=$(mktemp -d)
 trap 'find "$files" -depth -delete' EXIT
 mkdir "$files/root"
@@ -333,6 +373,14 @@ printf 'Last file\n' > "$files/many/file-350"
 tar --format=ustar -C "$files/many" -cf "$files/many.tar" -T "$files/names"
 head -c $((199 * 512 + 1)) "$files/many.tar" > "$files/truncated-index.tar"
 
+# Cross a page-table boundary with a non-sector-aligned final byte.
+head -c 2097153 /dev/urandom > "$files/root/large"
+printf '0123456789abcdef 11\n%.0s' {1..199} > "$files/root/boundary"
+tar --format=ustar -C "$files/root" -cf "$files/grow.tar" boundary large
+crc() { gzip -n | tail -c8 | od -An -N4 -tx4 | tr -d ' ' | tr a-f A-F; }
+large_crc=$(crc < "$files/root/large")
+grown_crc=$({ cat "$files/root/boundary"; printf 'extra\n'; } | crc)
+
 build_dir=${1:-build}
 kernel="$build_dir/baremetal-os.elf"
 one_page="$build_dir/smp-fixture-one_page.elf"
@@ -352,3 +400,7 @@ run_guest 'RAM filesystem index with a late invalid header' 1 64M check_truncate
     -kernel "$one_page" -initrd "$files/truncated-index.tar"
 run_guest 'Truncated RAM filesystem' 1 64M check_bad_archive -kernel "$kernel" -initrd "$files/truncated.tar"
 run_guest 'Corrupt RAM filesystem header' 1 64M check_bad_archive -kernel "$kernel" -initrd "$files/corrupt.tar"
+run_guest 'Growing and shrinking RAM files' 2 64M check_growth \
+    -kernel "$kernel" -initrd "$files/grow.tar"
+run_guest 'RAM allocation rollback across fragmented memory' 1 64M check_fragmented \
+    -kernel "$build_dir/smp-fixture-ram_fragmented.elf" -initrd "$files/grow.tar"

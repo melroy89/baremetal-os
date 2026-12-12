@@ -101,6 +101,7 @@ session() {
     complete 'hexdump -n 4 wor' 'hexdump -n 4 work.txt'
     complete 'wc -c wor' 'wc -c work.txt'
     complete 'grep Hello wor' 'grep Hello work.txt'
+    complete 'http get http://10.0.2.2/file wor' 'http get http://10\.0\.2\.2/file work\.txt'
     complete 'cat ./wor' 'cat ./work.txt'
     complete 'time edit wor' 'time edit work.txt'
     complete 'echo Hello | wc -c wor' 'wc -c work.txt'

@@ -310,9 +310,10 @@ pci_entry:       db "00:"
 pci_entry_len equ $ - pci_entry
 
 section .text
+extern mmio_map
 global pci_memory_bar
 ; edi = BDF, esi = BAR index. Size a memory BAR with PCI decoding off.
-; Return address in rax and size in rdx, or zero in rax.
+; Return mapped UC address in rax and size in rdx, or zero in rax.
 pci_memory_bar:
     mov     r10d, edi
     mov     edi, esi
@@ -339,8 +340,8 @@ pci_memory_bar:
     je      .bad
     lea     esi, [rbx + 4]
     call    .read_cfg
-    test    eax, eax                  ; Current kernel maps only below 4 GiB.
-    jnz     .bad
+    shl     rax, 32
+    or      r12, rax
     mov     r13d, 1
 .probe:
     mov     esi, ebx
@@ -362,17 +363,16 @@ pci_memory_bar:
     call    .read_cfg
     mov     r15d, eax
     lea     esi, [rbx + 4]
-    xor     edx, edx
+    mov     rdx, r12
+    shr     rdx, 32
     call    .write_cfg
 .restore:
     mov     esi, ebx
     mov     edx, r12d
     call    .write_cfg
     and     r14d, -16
-    and     r12d, -16
-    mov     eax, HIGH_MMIO_BASE
-    cmp     r12, rax
-    jb      .bad
+    and     r12, -16
+    jz      .bad
     shl     r15, 32
     or      r14, r15
     neg     r14
@@ -382,10 +382,9 @@ pci_memory_bar:
     jnz     .bad
     test    rax, r12
     jnz     .bad
-    lea     rax, [r12 + r14 - 1]
-    shr     rax, 32
-    jnz     .bad
-    mov     rax, r12
+    mov     rdi, r12
+    mov     rsi, r14
+    call    mmio_map
     mov     rdx, r14
     jmp     .done
 .bad:

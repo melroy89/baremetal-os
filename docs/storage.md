@@ -1,15 +1,40 @@
 # Disk storage
 
-In QEMU, a disk in the first IDE slot (`index=0`) appears as `disk0`. The first supported VirtIO block disk appears as `disk1`, even if it is the only disk. Disk inspection commands default to the first available disk.
+Use `disk list` to see the available drives. Numbers are stable when devices
+are absent or drivers are disabled in `make menuconfig`. Commands without a
+disk argument use the first available drive in the table.
 
-For direct QEMU boot with `-machine pc`, add one of these drives. Use `format=qcow2` for a QCOW2 image.
+VirtIO Block, NVMe and SATA AHCI are enabled by default. For legacy IDE,
+enable **Drivers → IDE/ATA storage** or set `ATA=y` in `.config`.
+
+| Disk | Controller | Supported device |
+| --- | --- | --- |
+| `disk0` | PIIX3 IDE | Primary master |
+| `disk1` | Modern VirtIO block | First supported disk |
+| `disk2` | PCIe NVMe | First supported namespace on the first mapped controller |
+| `disk3` | SATA AHCI | First supported direct ATA disk on the first mapped controller |
+
+The kernel uses 512-byte logical sectors. NVMe transfers use one I/O queue
+and a 4 KiB DMA page. AHCI requires an active SATA link and LBA48 DMA.
+Optical drives, port multipliers, hotplug and 4 KiB logical sectors are
+unsupported. A lost completion takes the disk offline until reboot.
+
+For QEMU, choose one of these examples. Use `format=qcow2` for a QCOW2 image.
 
 ```sh
-# IDE
+# Legacy IDE on the PC machine (requires ATA=y)
 -drive file=disk.raw,if=ide,index=0,format=raw
 # Modern virtio-blk
 -drive file=disk.raw,if=none,id=vd,format=raw -device virtio-blk-pci,drive=vd,disable-legacy=on
+# NVMe
+-drive file=disk.raw,if=none,id=nv,format=raw -device nvme,drive=nv,serial=BMOS01
+# SATA on Q35
+-machine q35 -drive file=disk.raw,if=none,id=sata,format=raw -device ide-hd,drive=sata,bus=ide.0
 ```
+
+`make test-native-storage` checks binary copies between NVMe and AHCI
+ext2 volumes, including a return trip through `/ram`. `make test-native-storage-full` also exercises native UEFI
+boot and FAT32 writes on both, read errors and an unsupported NVMe format.
 
 ## Disk commands
 
@@ -40,10 +65,10 @@ On Linux, create a 64 MiB ext2 filesystem image.
 mke2fs -t ext2 volume.img 64M
 ```
 
-Copy the filesystem image into GPT partition 2 of a disk image, then attach that disk as `disk0`. Run these commands in the guest.
+Copy the filesystem image into GPT partition 2 of a disk image, then attach that disk as a VirtIO block device (`disk1`). Run these commands in the guest.
 
 ```sh
-mount disk0p2 /ext
+mount disk1p2 /ext
 echo "Saved on ext2" > /ext/note.txt
 cat /ext/note.txt
 umount /ext
@@ -59,14 +84,14 @@ Run `make test-ext2` for core checks, `make test-ext2-extended` for more recover
 
 ## FAT32 example
 
-This example assumes GPT partition 1 contains a FAT32 volume.
+This example assumes GPT partition 1 on a VirtIO disk contains a FAT32 volume.
 
 File commands work in existing FAT32 directories with ASCII 8.3 names. You can read and replace files through short aliases such as `LONGFI~1.TXT`. Use `mkdir PATH` to create one directory with an 8.3 name. Use `rm PATH` to remove a file or an empty directory. FAT32 entries with long-name records or the read-only attribute are protected from removal, as are the current directory and its ancestors.
 
 `mv` renames writable files within the same directory. Use an unused 8.3 name in a directory with no live long-name entries.
 
 ```sh
-mount disk0p1 /disk
+mount disk1p1 /disk
 cd /disk
 echo "Saved on disk" > note.txt
 mkdir projects
@@ -78,7 +103,7 @@ cd /
 umount /disk
 ```
 
-GPT partition numbers start at 1. Use `mount disk0p2 /backup` for a second partition on the same disk. `disk check` and `disk repair` default to `/disk`. To select another volume, pass its mount point, such as `/backup` or `/backup/`.
+GPT partition numbers start at 1. Use `mount disk1p2 /backup` for a second partition on the same disk. `disk check` and `disk repair` default to `/disk`. To select another volume, pass its mount point, such as `/backup` or `/backup/`.
 
 FAT32 records creation and last-write timestamps using the RTC calendar in UTC.
 FAT stores no timezone. Last-write time has two-second resolution. Writes also

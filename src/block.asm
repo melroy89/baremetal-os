@@ -1,135 +1,162 @@
-; The boot CPU owns the disk selector and performs one block operation at a time.
+; The BSP serializes disk operations. Slots stay fixed across configurations.
 bits 64
 default rel
-
 %include "kernel_config.inc"
+%include "os_constants.inc"
 
-%if CONFIG_ATA
-extern ata_init, ata_read, ata_write, ata_flush, ata_count, ata_model, ata_writable
-%endif
-%if CONFIG_VIRTIO_BLK
-extern virtio_blk_init, virtio_blk_transfer, virtio_blk_count, virtio_blk_writable
-%endif
 global block_selected, block_init, block_capacity, block_model, block_writable
 global block_read, block_read_range, block_write, block_write_range, block_flush
+global block_shutdown
+
+; init, capacity address, model string, writable, transfer
+%macro device 3
+%if %2
+    extern %1_init, %1_count, %1_writable
+    dq %1_init, %1_count, %1_model, %1_writable, %1_transfer
+%else
+    dq %1_disabled, empty_count, empty_model, unavailable, %1_disabled
+    [section .text]
+%1_disabled:
+    lea     rax, [rel %1_message]
+    ret
+    [section .rodata.strings]
+%1_message: db %3, " driver disabled.", 10, 0
+    [section .rodata]
+%endif
+%endmacro
+
+section .rodata
+align 8
+disks:
+    device ata, CONFIG_ATA, "IDE/ATA"
+    device virtio_blk, CONFIG_VIRTIO_BLK, "VirtIO block"
+    device nvme, CONFIG_NVME, "NVMe"
+    device ahci, CONFIG_AHCI, "AHCI"
+DISK_SIZE equ ($ - disks) / DISK_COUNT
+invalid_slot: dq invalid, empty_count, empty_model, unavailable, invalid
+empty_count: dq 0
+empty_model: db 0
+virtio_blk_model: db "virtio-blk", 0
+no_block_driver: db "No storage drivers enabled.", 10, 0
+%define ENABLED (CONFIG_ATA | CONFIG_VIRTIO_BLK << 1 | CONFIG_NVME << 2 | CONFIG_AHCI << 3)
 
 section .text
+%if CONFIG_ATA
+extern ata_model, ata_read, ata_write, ata_flush
+ata_transfer:
+    cmp     edx, 4
+    je      ata_flush
+    test    edx, edx
+    jnz     ata_write
+    jmp     ata_read
+%endif
+%if CONFIG_VIRTIO_BLK
+extern virtio_blk_transfer, virtio_blk_shutdown
+%endif
+%if CONFIG_NVME
+extern nvme_model, nvme_transfer, nvme_shutdown
+%endif
+%if CONFIG_AHCI
+extern ahci_model, ahci_transfer, ahci_shutdown
+%endif
+
+%macro selected 0
+    mov     eax, [rel block_selected]
+    cmp     eax, DISK_COUNT
+    jb      %%in_range
+    mov     eax, DISK_COUNT
+%%in_range:
+    imul    eax, eax, DISK_SIZE
+    lea     r8, [rel disks]
+    add     rax, r8
+%endmacro
 block_init:
     cmp     dword [rel block_selected], -1
     je      block_default
-    cmp     dword [rel block_selected], 0
-    jne     virtio_blk_init
-    jmp     ata_init
+    selected
+    jmp     [rax]
 
+; Match the old default order, retaining the first enabled driver's error.
 block_default:
-%if CONFIG_ATA && CONFIG_VIRTIO_BLK
     push    rbx
-    mov     dword [rel block_selected], 0
-    call    ata_init
+    push    r12
+    push    r13
+    mov     ebx, ENABLED
+    xor     r12d, r12d
+    lea     r13, [rel no_block_driver]
+.next:
+    test    ebx, ebx
+    jz      .none
+    bsf     eax, ebx
+    mov     [rel block_selected], eax
+    btr     ebx, eax
+    call    block_init
     test    rax, rax
     jz      .done
-    mov     rbx, rax
-    mov     dword [rel block_selected], 1
-    call    virtio_blk_init
-    test    rax, rax
-    jz      .done
-    mov     dword [rel block_selected], 0
-    mov     rax, rbx
+    test    r12d, r12d
+    jnz     .next
+    mov     r13, rax
+    mov     r12d, [rel block_selected]
+    inc     r12d
+    jmp     .next
+.none:
+    dec     r12d
+    mov     [rel block_selected], r12d
+    mov     rax, r13
 .done:
+    pop     r13
+    pop     r12
     pop     rbx
     ret
-%elif CONFIG_ATA
-    mov     dword [rel block_selected], 0
-    jmp     ata_init
-%elif CONFIG_VIRTIO_BLK
-    mov     dword [rel block_selected], 1
-    jmp     virtio_blk_init
-%else
-    lea     rax, [rel no_block_driver]
-    ret
-%endif
 
 block_capacity:
-    mov     rax, [rel ata_count]
-    cmp     dword [rel block_selected], 0
-    cmovne  rax, [rel virtio_blk_count]
+    selected
+    mov     rax, [rax + 8]
+    mov     rax, [rax]
     ret
-
 block_model:
-    lea     rax, [rel ata_model]
-    lea     rdx, [rel virtio_name]
-    cmp     dword [rel block_selected], 0
-    cmovne  rax, rdx
+    selected
+    mov     rax, [rax + 16]
     ret
-
 block_writable:
-    cmp     dword [rel block_selected], 0
-    jne     virtio_blk_writable
-    jmp     ata_writable
-
+    selected
+    jmp     [rax + 24]
+invalid:
+    lea     rax, [rel no_block_driver]
+    ret
+unavailable:
+    xor     eax, eax
+    ret
 block_read:
-    cmp     dword [rel block_selected], 0
-    je      ata_read
     mov     ecx, 1
 block_read_range:
     xor     edx, edx
-    jmp     virtio_blk_transfer
+    jmp     transfer
 block_write:
-    cmp     dword [rel block_selected], 0
-    je      ata_write
     mov     ecx, 1
-; VirtIO-only range, 1..8 sectors, like block_read_range.
 block_write_range:
     mov     edx, 1
-    jmp     virtio_blk_transfer
+    jmp     transfer
 block_flush:
-    cmp     dword [rel block_selected], 0
-    je      ata_flush
     mov     edx, 4
-    jmp     virtio_blk_transfer
+transfer:
+    selected
+    jmp     [rax + 32]
 
-; Disabled devices keep their disk numbers and fail without probing hardware.
-%if !CONFIG_ATA
-ata_init:
-ata_read:
-ata_write:
-ata_flush:
-    lea     rax, [rel ata_disabled]
+block_shutdown:
+    sub     rsp, 8
+%if CONFIG_VIRTIO_BLK
+    call    virtio_blk_shutdown
+%endif
+%if CONFIG_NVME
+    call    nvme_shutdown
+%endif
+%if CONFIG_AHCI
+    call    ahci_shutdown
+%endif
+    add     rsp, 8
     ret
-%endif
-%if !CONFIG_VIRTIO_BLK
-virtio_blk_init:
-virtio_blk_transfer:
-    lea     rax, [rel virtio_blk_disabled]
-    ret
-%endif
-%if !CONFIG_ATA || !CONFIG_VIRTIO_BLK
-%if !CONFIG_ATA
-ata_writable:
-%endif
-%if !CONFIG_VIRTIO_BLK
-virtio_blk_writable:
-%endif
-    xor     eax, eax
-    ret
-%endif
 
-section .rodata
-virtio_name: db "virtio-blk", 0
-%if !CONFIG_ATA
-ata_disabled: db "IDE/ATA driver disabled.", 10, 0
-ata_model: db 0
-align 8
-ata_count: dq 0
-%endif
-%if !CONFIG_VIRTIO_BLK
-virtio_blk_disabled: db "VirtIO block driver disabled.", 10, 0
-align 8
-virtio_blk_count: dq 0
-%endif
-%if !CONFIG_ATA && !CONFIG_VIRTIO_BLK
-no_block_driver: db "No storage drivers enabled.", 10, 0
-%endif
 section .bss
 alignb 4
 block_selected: resd 1

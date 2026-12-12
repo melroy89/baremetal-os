@@ -67,7 +67,7 @@ command_crc32:
     js      .open_error
     cmp     rdx, RAM_MOUNT
     jne     .disk
-    mov     r12, rcx
+    mov     r12, r10
     mov     rbx, r8
     mov     [rsp + 512], r9d
     call    user_file_close

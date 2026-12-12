@@ -30,6 +30,7 @@ extern console_clear, command_wrap
 extern console_write_cstr
 extern console_input_init, acpi_power_init, acpi_power_take
 extern console_readline, console_cancel_end
+extern mmio_init
 extern timer_init
 extern timer_ns
 extern smp_init
@@ -53,12 +54,10 @@ extern command_crc32, command_crc32range
 extern command_lspci
 extern command_disk
 extern command_history
-extern command_net, command_ping, command_tftp
+extern command_net, command_ping, command_tftp, command_http
 extern dhcp_start, net_boot_probe
 extern vfs_shutdown, net_shutdown
-%if CONFIG_VIRTIO_BLK
-extern virtio_blk_shutdown
-%endif
+extern block_shutdown
 extern ramfs_mount, ramfs_lookup
 extern command_ls, command_cat, command_rm, command_cd, command_pwd
 extern command_touch, command_cp, command_mkdir, command_mv, command_ln, command_readlink, command_stat, command_truncate
@@ -94,6 +93,7 @@ kernel_main:
 .record_handoff:
     call    record_boot_event
     call    timer_init
+    call    mmio_init
 %if CONFIG_USB_KEYBOARD
     extern g_tsc_hz, usb2ps2_init
     mov rax, [rel g_tsc_hz]
@@ -523,9 +523,7 @@ command_reboot:
     lea     rdi, [rel reboot_text]
     call    console_write_cstr
     call    net_shutdown
-%if CONFIG_VIRTIO_BLK
-    call    virtio_blk_shutdown
-%endif
+    call    block_shutdown
     call    qemu_reboot
     lea     rdi, [rel reboot_failed]
     add     rsp, 8
@@ -588,9 +586,7 @@ command_halt:
     lea     rdi, [rel poweroff_text]
     call    console_write_cstr
     call    net_shutdown
-%if CONFIG_VIRTIO_BLK
-    call    virtio_blk_shutdown
-%endif
+    call    block_shutdown
     jmp     qemu_shutdown
 
 power_error:
@@ -634,6 +630,7 @@ help_text:
     help_row "disk",     "Inspect a disk or check and repair FAT32"
     help_row "net",      "Configure IPv4 or inspect Ethernet frames"
     help_row "ping HOST", "Send an IPv4 echo request"
+    help_row "http get", "Download an HTTP URL to /ram or a mounted disk"
     help_row "tftp",     "Transfer files to or from /ram and mounted disks"
     help_row "ls [PATH]", "List a directory or show mounts at /"
     help_row "cd PATH", "Change the current directory"
@@ -709,6 +706,7 @@ disk_name:         db "disk", 0
 df_name:           db "df", 0
 net_name:          db "net", 0
 ping_name:         db "ping", 0
+http_name:         db "http", 0
 tftp_name:         db "tftp", 0
 ls_name:           db "ls", 0
 cd_name:           db "cd", 0
@@ -787,6 +785,7 @@ commands:
     dq df_name, command_df, COMMAND_ARGS, 0, complete_df
     dq net_name, command_net, 1, 0, complete_net
     dq ping_name, command_ping, 1, 0, 0
+    dq http_name, command_http, COMMAND_ARGS, 0, complete_http
     dq tftp_name, command_tftp, 1, 0, complete_tftp
     dq ls_name, command_ls, 1 | COMMAND_SINGLE_PATH, 0, complete_ls
     dq cd_name, command_cd, 1 | COMMAND_SINGLE_PATH, 0, complete_directory

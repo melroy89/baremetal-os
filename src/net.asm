@@ -11,7 +11,6 @@ default rel
 
 %define E1000_ID    0x100E8086
 %define PCI_CMD     4
-%define PCI_BAR0    16
 %define REG_CTRL    0x0000
 %define REG_STATUS  0x0008
 %define REG_IMC     0x00D8
@@ -43,7 +42,7 @@ default rel
 %define PAYLOAD_MAX 1500
 %define NET_WAIT_NS 1000000000
 
-extern pci_driver_walk
+extern pci_driver_walk, pci_memory_bar
 extern pci_config_read32
 extern pci_config_write16
 extern page_alloc
@@ -421,22 +420,20 @@ e1000_init:
     cmp     eax, 1
     jne     .missing
     mov     edi, [rel nic_bdf]
-    mov     esi, PCI_BAR0
-    call    pci_config_read32
-    test    eax, 7
-    jnz     .bad_bar
-    and     eax, -16
-    cmp     eax, HIGH_MMIO_BASE
-    jb      .bad_bar
-    cmp     eax, 0xFFFE0000            ; Entire 128 KiB BAR fits below 4 GiB.
-    ja      .bad_bar
-    test    eax, 0x1FFFF
-    jnz     .bad_bar
-    mov     ebx, eax
-    mov     edi, [rel nic_bdf]
     mov     esi, PCI_CMD
     call    pci_config_read32
     movzx   r15d, ax
+    mov     edx, r15d
+    and     edx, ~6
+    call    set_command
+    mov     edi, [rel nic_bdf]
+    xor     esi, esi
+    call    pci_memory_bar
+    test    rax, rax
+    jz      .bad_bar
+    cmp     rdx, 0x20000              ; 82540EM register aperture
+    jb      .bad_bar
+    mov     rbx, rax
     mov     edx, r15d
     or      edx, 2                     ; Memory decoding; defer DMA enable.
     and     edx, ~4
@@ -556,6 +553,8 @@ e1000_init:
     mov     eax, 1
     jmp     .done
 .bad_bar:
+    mov     edx, r15d
+    call    set_command
     lea     rax, [rel unsupported_bar]
 .done:
     pop     r15

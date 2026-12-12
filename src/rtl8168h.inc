@@ -30,7 +30,6 @@
 %define RTL_RX_LEN_MASK  0x3FFF
 %define RTL_FCS_BYTES    4
 
-extern pci_memory_bar
 
 section .text
 rtl8168h_init:

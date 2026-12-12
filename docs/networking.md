@@ -10,6 +10,7 @@ Attach a modern `virtio-net` or QEMU `e1000` adapter. The kernel prefers a usabl
 | `net dns ADDRESS`                     | Set the DNS server for static IPv4.                             |
 | `net resolve NAME`                    | Look up an IPv4 address through the configured resolver.        |
 | `ping HOST`                           | Send one IPv4 echo request to an address or DNS name.           |
+| `http get URL LOCAL_PATH`             | Download a file over plain HTTP.                               |
 | `tftp get SERVER FILE LOCAL_PATH`     | Download a binary file.                                         |
 | `tftp put SERVER LOCAL_PATH FILE`     | Upload a binary file.                                           |
 | `net off`                             | Clear IPv4 configuration and return to raw Ethernet mode.       |
@@ -26,6 +27,24 @@ ping 10.0.2.2
 ```
 
 IPv4 fragmentation is unsupported. DNS uses UDP A queries and requires the guest CPU to expose `RDRAND`.
+
+## Download a file over HTTP
+
+With QEMU user networking, a host HTTP server on port 8080 is reachable at `10.0.2.2:8080`. For example, if it serves `example.bin`, run these commands in the guest.
+
+```sh
+http get http://10.0.2.2:8080/example.bin /ram/example.bin
+wc -c /ram/example.bin
+crc32 /ram/example.bin
+```
+
+Use an IPv4 address or DNS name and an optional port (default 80). Paths can include a query string. Quote URLs containing shell operators such as `&` and use percent escapes for spaces in the URL. Double-quote a local path containing spaces.
+
+The client saves a complete HTTP/1.0 or HTTP/1.1 response with status 200 to `/ram` or a writable FAT32 or ext2 mount. It supports `Content-Length`, chunked transfer coding and bodies delimited by connection close. Each line is limited to 4,096 bytes and the status lines, headers and trailers together to 16 KiB. Downloads are staged so a transfer error or Ctrl+C before publication leaves the previous file intact. Staging requires space for the new file while the old one still exists.
+
+Use a trusted network. Plain HTTP provides no encryption or server authentication. The client rejects HTTPS, redirects and compressed bodies. It uses a single outbound IPv4 TCP connection with an 8 KiB receive window, retransmission and out-of-order reassembly. There is no listening socket or userspace socket API.
+
+`make test-http` downloads binary data into RAM and onto both filesystems. `make test-http-full` also covers cancellation, timeouts, memory pressure, an ext2 flush failure and the isolated packet tests in `make test-tcp`. These tests run against local peers.
 
 ## Transfer files with TFTP
 

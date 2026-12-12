@@ -774,9 +774,9 @@ save_user:
     je      .invalid_locked
     cmp     byte [rdi + sched_process.legacy_started], 0
     jne     .invalid_locked
-    mov     eax, [rdi + sched_process.image_size]
-    cmp     [r12 + SF_RDI], rax
-    jae     .invalid_locked
+    mov     rsi, [r12 + SF_RDI]
+    call    worker_entry_valid
+    jc      .invalid_locked
     cmp     dword [rdi + sched_process.live], 1
     jne     .invalid_locked
     ; Allocate every requested lane before publishing the legacy batch.
@@ -1674,6 +1674,21 @@ scheduler_service_io:
 .none:
     ret
 
+; rdi = process, rsi = file offset. The initial thread and every worker
+; must start after the header. Flat programs may still start at offset 0.
+worker_entry_valid:
+    mov     rax, USER_EXEC_BASE
+    cmp     [rdi + sched_process.image_base], rax
+    jne     .end
+    cmp     rsi, USER_EXEC_HEADER
+    jb      .done
+.end:
+    mov     eax, [rdi + sched_process.image_size]
+    cmp     rsi, rax
+    cmc                                  ; CF set for offset >= image size.
+.done:
+    ret
+
 ; With the queue lock held, initialize and publish a worker thread.
 ; rdi = process, rsi = entry offset, rdx/rcx/r8 = its first three arguments.
 ; Return the selected thread, or zero.
@@ -1685,9 +1700,8 @@ spawn_locked:
     push    r15
     cmp     byte [rdi + sched_process.closing], 0
     jne     .invalid
-    mov     eax, [rdi + sched_process.image_size]
-    cmp     rsi, rax
-    jae     .invalid
+    call    worker_entry_valid
+    jc      .invalid
     mov     r12, rdi
     mov     r13, rsi
     mov     r14, rdx
@@ -1730,7 +1744,7 @@ spawn_locked:
     mov     ecx, PAGE_SIZE / 8
     rep     stosq
     mov     rdi, rbx
-    mov     rsi, USER_IMAGE_BASE
+    mov     rsi, [r12 + sched_process.image_base]
     add     rsi, r13
     mov     rdx, [rbx + sched_thread.stack_limit]
     push    r8

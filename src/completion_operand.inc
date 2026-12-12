@@ -17,6 +17,7 @@ complete_df equ completion_operand.df
 complete_wc equ completion_operand.generic
 complete_grep equ completion_operand.grep
 complete_time equ completion_operand.time
+complete_http equ completion_operand.http
 complete_tftp equ completion_operand.tftp
 complete_net equ completion_operand.net
 
@@ -281,6 +282,7 @@ completion_operand:
     mov     r8d, 3
     cmp     dword [rdi], 'put '
     jne     .tftp_skip
+.http:
     mov     r8d, 2
 .tftp_skip:
     call    completion_word

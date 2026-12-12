@@ -185,8 +185,8 @@ block_transfer rw_write_block_sectors, rw_write_sector
 ; A filesystem block fits the driver's private 4 KiB DMA page. Metadata and
 ; payload stay in their original commit phases; ATA retains sector I/O.
 rw_read_block:
-    cmp     dword [rbp + mount_volume.device], 1
-    jne     rw_read_block_sectors
+    cmp     dword [rbp + mount_volume.device], 0
+    je      rw_read_block_sectors
     call    console_cancel_check
     test    rax, rax
     jnz     .done
@@ -202,8 +202,8 @@ rw_read_block:
 .done:
     ret
 rw_write_block:
-    cmp     dword [rbp + mount_volume.device], 1
-    jne     rw_write_block_sectors
+    cmp     dword [rbp + mount_volume.device], 0
+    je      rw_write_block_sectors
     mov     edi, edi
     mov     ecx, [rbp + mount_volume.ext_sectors]
     imul    rdi, rcx
@@ -225,7 +225,8 @@ rw_range_bounds:
     cmp     rax, rcx
     jb      rw_invalid
     add     rdi, [rbp + mount_volume.volume_base]
-    mov     dword [rel block_selected], 1
+    mov     eax, [rbp + mount_volume.device]
+    mov     [rel block_selected], eax
     xor     eax, eax
     ret
 
@@ -1461,8 +1462,8 @@ rw_write_data:
     sub     r13, rax
 .block_ready:
     dec     r15d
-    cmp     dword [rbp + mount_volume.device], 1
-    je      .batch
+    cmp     dword [rbp + mount_volume.device], 0
+    jne     .batch
     mov     eax, [rbp + mount_volume.ext_sectors]
     push    rax
     sub     rsp, 8

@@ -1,5 +1,7 @@
 ; Ring 3 scheduler interface.
 %define SCHED_CANCELLED 0x201
+%define IMAGE_JOB        1
+%define IMAGE_TERMINAL   2
 %define SCHED_STACK_SLOT 2
 %define SCHED_JOB_THREADS 4
 
@@ -28,6 +30,7 @@ struc sched_process
     .work_page: resq 1
     .wait_refs: resq 1
     .threads:   resq 1
+    .image_base: resq 1
     .image_size: resd 1
     .live:      resd 1
     .io_refs:   resd 1

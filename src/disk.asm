@@ -69,8 +69,8 @@ command_disk:
     jne     .implicit
     movzx   eax, byte [r13 + 4]
     sub     eax, '0'
-    cmp     eax, 1
-    ja      .usage
+    cmp     eax, DISK_COUNT
+    jae     .usage
     mov     [rel block_selected], eax
     add     r13, 5
     cmp     byte [r13], 0
@@ -166,11 +166,8 @@ disk_visit_partitions:
     cmp     qword [rsp], 0
     jne     .load_gpt
     call    .device_name
-    lea     rdi, [rel ata_text]
-    test    r12d, r12d
-    jz      .heading
-    lea     rdi, [rel virtio_text]
-.heading:
+    lea     rax, [rel disk_names]
+    mov     rdi, [rax + r12*8]
     call    console_write_cstr
 .load_gpt:
     call    gpt_load_initialized
@@ -222,8 +219,8 @@ disk_visit_partitions:
     call    console_write_cstr
 .next_device:
     inc     r12d
-    cmp     r12d, 1
-    jbe     .device
+    cmp     r12d, DISK_COUNT
+    jb      .device
     cmp     qword [rsp], 0
     jne     .done
     test    r15d, r15d
@@ -287,11 +284,9 @@ disk_info:
     call    block_init
     test    rax, rax
     jnz     disk_error
-    lea     rdi, [rel model_label]
-    cmp     dword [rel block_selected], 0
-    je      .label
-    lea     rdi, [rel virtio_label]
-.label:
+    mov     eax, [rel block_selected]
+    lea     rdi, [rel model_labels]
+    mov     rdi, [rdi + rax*8]
     call    console_write_cstr
     call    block_model
     mov     rdi, rax
@@ -342,6 +337,13 @@ section .rodata
 disk_name:      db "disk", 0
 list_name:      db "list", 0
 list_indent:    db "    ", 0
+align 8
+disk_names:     dq ata_text, virtio_text, nvme_text, ahci_text
+model_labels:   dq model_label, virtio_label, nvme_label, ahci_label
+nvme_text:      db "  NVMe", 10, 0
+ahci_text:      db "  AHCI", 10, 0
+nvme_label:     db "NVMe disk: ", 0
+ahci_label:     db "AHCI disk: ", 0
 ata_text:       db "  ATA", 10, 0
 virtio_text:    db "  Virtio", 10, 0
 empty_gpt:      db "GPT contains no partitions.", 10, 0

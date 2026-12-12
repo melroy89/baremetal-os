@@ -180,6 +180,7 @@ ip_withdraw:
     mov     [rel arp_request_time], rax
     call    dns_cancel
     call    tftp_withdraw
+    call    tcp_withdraw
     add     rsp, 8
     ret
 
@@ -382,6 +383,30 @@ checksum_sum:
 .done:
     ret
 
+; IPv4 pseudo-header checksum. rdi/esi = segment including its header,
+; edx/ecx = IP endpoints. The protocol is a network-order 16-bit word.
+tcp_checksum:
+    mov     r8d, 0x0600
+    jmp     transport_checksum
+udp_checksum:
+    mov     r8d, 0x1100
+transport_checksum:
+    movzx   eax, dx
+    shr     edx, 16
+    add     eax, edx
+    movzx   edx, cx
+    shr     ecx, 16
+    add     eax, edx
+    add     eax, ecx
+    add     eax, r8d
+    mov     ecx, esi
+    rol     si, 8
+    add     eax, esi
+    sub     rsp, 8
+    call    checksum_sum
+    add     rsp, 8
+    jmp     checksum_finish
+
 checksum:
     xor     eax, eax
     call    checksum_sum
@@ -499,6 +524,7 @@ ip_service:
     call    dhcp_tick
     call    dns_tick
     call    ping_tick
+    call    tcp_tick
     xor     eax, eax
     test    ebx, ebx
     setz    al                       ; The receive budget was exhausted.
@@ -814,6 +840,8 @@ ipv4_receive:
     mov     ecx, [rbx + ETH + 16]
     cmp     byte [rbx + ETH + 9], 17
     je      .udp
+    cmp     byte [rbx + ETH + 9], 6
+    je      .tcp
     cmp     byte [rbx + ETH + 9], 1
     jne     .done
     cmp     dword [rel ip_address], 0
@@ -824,6 +852,9 @@ ipv4_receive:
     shl     r8, 16
     shr     r8, 16
     call    icmp_receive
+    jmp     .done
+.tcp:
+    call    tcp_receive
     jmp     .done
 .udp:
     call    udp_receive
@@ -1043,3 +1074,5 @@ ping_payload: resb 8
 %include "dhcp.inc"
 %include "dns.inc"
 %include "tftp.inc"
+%include "tcp.inc"
+%include "http.inc"

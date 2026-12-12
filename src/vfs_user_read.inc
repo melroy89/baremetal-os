@@ -114,7 +114,8 @@ user_file_open_with_cursor:
     jz      .missing_file
     mov     [rel user_read_ram], rax
     mov     r9d, ecx                   ; RAM mutability for safe SMP snapshots.
-    mov     rcx, rax
+    mov     r10, rax                   ; Current mapped bytes for a RAM checksum.
+    mov     rcx, r8                    ; Stable across small-to-large promotion.
     jmp     .bounds
 .disk:
     mov     rdx, r13
@@ -199,11 +200,11 @@ vfs_program_image:
     mov     rbx, rdi
     mov     r12, [rel user_read_size]
     lea     rax, [r12 - 1]
-    cmp     rax, USER_TUI_MAX - 1
+    cmp     rax, USER_EXEC_MAX - 1
     ja      .bad_size
     cmp     qword [rel user_read_volume], RAM_MOUNT
     je      .ram
-    ; Only stage the first page. The foreground loader streams the rest
+    ; Only stage the first page. The shared loader streams the rest
     ; directly into its allocated image pages after dispatch is resolved.
     mov     esi, PAGE_SIZE
     cmp     r12, rsi
@@ -211,23 +212,12 @@ vfs_program_image:
     mov     [rsp], rsi
     call    user_file_read
     cmp     rax, [rsp]
-    je      .validate
+    je      .close
     lea     r12, [rel program_read_error]
     jmp     .error
 .ram:
     mov     rbx, [rel user_read_ram]
-.validate:
-    cmp     r12, 8
-    jne     .size
-    mov     rax, USER_TUI_MAGIC
-    cmp     [rbx], rax
-    je      .bad_size
-.size:
-    cmp     r12, PAGE_SIZE
-    jbe     .close
-    mov     rax, USER_TUI_MAGIC
-    cmp     [rbx], rax
-    je      .close
+    jmp     .close
 .bad_size:
     lea     r12, [rel program_size_error]
 .error:

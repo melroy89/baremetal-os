@@ -103,24 +103,6 @@ udp_receive:
 .idle:
     ret
 
-; rdi = UDP data including header, esi = length, edx/ecx = IP endpoints.
-udp_checksum:
-    movzx   eax, dx
-    shr     edx, 16
-    add     eax, edx
-    movzx   edx, cx
-    shr     ecx, 16
-    add     eax, edx
-    add     eax, ecx
-    add     eax, 0x1100
-    mov     ecx, esi
-    rol     si, 8
-    add     eax, esi
-    sub     rsp, 8
-    call    checksum_sum
-    add     rsp, 8
-    jmp     checksum_finish
-
 ; edi = destination IP, rsi = data, edx = source port << 16 | destination,
 ; ecx = length, r8d = 1 to allow broadcast. Return nonzero if not submitted.
 udp_send:

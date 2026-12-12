@@ -772,8 +772,8 @@ ext_read_at:
     mov     [rel cached_physical], edx
     mov     [rel cached_logical], rbx
 .cached:
-    cmp     dword [rbp + mount_volume.device], 1
-    je      .read_block
+    cmp     dword [rbp + mount_volume.device], 0
+    jne     .read_block
     mov     rsi, r13
     and     esi, BLOCK_SIZE - 1
     mov     ebx, BLOCK_SIZE
@@ -823,7 +823,8 @@ ext_read_at:
     cmp     rax, [rbp + mount_volume.ext_sectors]
     jb      .bad
     add     rdi, [rbp + mount_volume.volume_base]
-    mov     dword [rel block_selected], 1
+    mov     eax, [rbp + mount_volume.device]
+    mov     [rel block_selected], eax
     lea     rsi, [rel file_block]
     mov     ecx, [rbp + mount_volume.ext_sectors]
     call    block_read_range

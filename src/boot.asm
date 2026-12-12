@@ -591,6 +591,7 @@ alignb 4
 g_mb_magic:     resd 1
 g_mb_info:      resd 1
 
+%include "mmio.inc"
 %if CONFIG_FRAMEBUFFER_CONSOLE
 %include "framebuffer_mapping.inc"
 %endif

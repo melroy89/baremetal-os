@@ -52,6 +52,7 @@ extern scheduler_refill_output_locked
 extern scheduler_lock, scheduler_unlock
 extern scheduler_parallelism
 extern user_cpu_prepare, user_address_space_init, user_stack_args
+extern user_image_info, user_map_image, user_unmap_image
 extern user_file_open_at, user_file_read, user_file_close, user_file_absolute_path
 extern user_file_open_with_cursor, user_file_detach, user_fat_read, fat_range_close
 extern user_file_cwd, user_file_check_cwd
@@ -228,21 +229,17 @@ prepare_job:
     push    r14
     push    r15
     sub     rsp, 32
-    test    rsi, rsi
-    jz      .size
-    cmp     rsi, 8
-    jb      .flat_size
-    mov     rax, USER_TUI_MAGIC
-    cmp     [rdi], rax
-    je      .terminal
-.flat_size:
-    cmp     rsi, PAGE_SIZE
-    ja      .size
-    mov     r12, rdi
-    mov     r13d, esi
     mov     [rsp], rdx
     mov     [rsp + 8], rcx
     mov     [rsp + 16], r9
+    call    user_image_info
+    test    rax, rax
+    jnz     .invalid_image
+    cmp     r9d, IMAGE_TERMINAL
+    je      .terminal
+    mov     [rsp + 24], r10            ; Entry offset, zero for flat images.
+    mov     r12, rdi
+    mov     r13d, esi
     call    user_cpu_prepare
     test    eax, eax
     jz      .nx
@@ -332,11 +329,28 @@ prepare_job:
 
     mov     rdi, [r15]
     mov     rsi, r12
-    mov     ecx, r13d
+    mov     ecx, PAGE_SIZE
+    cmp     r13d, ecx
+    cmovb   ecx, r13d
     rep     movsb
     mov     rdi, [rbx + job.root]
     mov     rsi, [r15]
     call    user_address_space_init
+    mov     rax, USER_IMAGE_BASE
+    cmp     qword [rsp + 24], 0
+    je      .mapped
+    lea     rcx, [rdi + 3 * PAGE_SIZE]
+    mov     qword [rcx], 0              ; No flat alias for a versioned job.
+    mov     rdi, [rsp + 8]
+    mov     esi, r13d
+    mov     rdx, [r15]
+    call    user_map_image
+    test    rax, rax
+    jnz     .load_failed
+    mov     rax, USER_EXEC_BASE
+    mov     rdi, [rbx + job.root]
+.mapped:
+    mov     [rbx + sched_process.image_base], rax
     mov     rax, [r15 + 8]
     mov     [rbx + job.process + sched_process.work_page], rax
     or      eax, 7
@@ -398,7 +412,8 @@ prepare_job:
     mov     edx, [rsp]
     call    user_stack_args
     mov     rdi, r12
-    mov     rsi, USER_IMAGE_BASE
+    mov     rsi, [rbx + sched_process.image_base]
+    add     rsi, [rsp + 24]
     mov     rdx, rax
     call    scheduler_init_frame
     mov     rcx, [rsp]
@@ -408,9 +423,17 @@ prepare_job:
     mov     qword [r12 + sched_thread.id], 1
     mov     qword [rbx + job.process + sched_process.next_tid], 1
 
-mov     qword [rbx + job.id], -1
-mov     rax, rbx
-jmp     .done
+    mov     qword [rbx + job.id], -1
+    mov     rax, rbx
+    jmp     .done
+.load_failed:
+    mov     r12, rax
+    mov     rdi, rbx
+    call    release_job_pages
+    mov     rax, r12
+.invalid_image:
+    mov     rdi, rax
+    jmp     .error
 .release:
     mov     rdi, rbx
     call    release_job_pages
@@ -418,9 +441,6 @@ jmp     .done
     jmp     .error
 .terminal:
     lea     rdi, [rel terminal_text]
-    jmp     .error
-.size:
-    lea     rdi, [rel size_text]
     jmp     .error
 .nx:
     lea     rdi, [rel nx_text]
@@ -451,6 +471,9 @@ release_job_pages:
     mov     rbx, rdi
     lea     rdi, [rbx + job.fat_handle]
     call    fat_range_close
+    mov     rdi, [rbx + job.root]
+    add     rdi, 3 * PAGE_SIZE
+    call    user_unmap_image
     mov     rdi, [rbx + job.root]
     xor     eax, eax
     mov     ecx, JOB_ROOT_BYTES / 8
@@ -1019,14 +1042,8 @@ jobs_file_request:
     cmp     rsi, USER_READ_MAX
     ja      .invalid
     mov     rdx, [r12 + SF_RSI]
-    mov     rax, USER_WORK_PAGE
-    cmp     rdx, rax
-    jae     .read_buffer
-    cmp     rdx, [r13 + sched_thread.stack_base]
-    jb      .invalid
-.read_buffer:
     mov     rdi, r13
-    call    job_buffer
+    call    job_buffer.writable
     test    rax, rax
     jz      .invalid
     mov     r14, rax
@@ -1104,7 +1121,7 @@ jobs_file_request:
     ja      .invalid
     mov     rdx, [r12 + SF_RDI]
     mov     rdi, r13
-    call    job_buffer
+    call    job_io_buffer
     test    rax, rax
     jz      .invalid
     ; Resolve and open on the BSP using a kernel-owned path snapshot.
@@ -1180,7 +1197,7 @@ jobs_file_request:
     jz      .done
     mov     rdx, [r12 + SF_RDI]
     mov     rdi, r13
-    call    job_buffer
+    call    job_io_buffer
     test    rax, rax
     jz      .invalid
     ; A sibling may still be writing to the shared work page.
@@ -1278,11 +1295,11 @@ jobs_syscall:
     mov     rsi, r8
     imul    rsi, r9
     mov     rdx, [r12 + SF_RDI]
+    call    scheduler_lock
     call    job_buffer
     test    rax, rax
-    jz      .invalid
+    jz      .invalid_frame
     mov     rdx, rax
-    call    scheduler_lock
     cmp     byte [rbx + job.foreground], 0
     je      .skip_frame
     lea     rdi, [rbx + job.frame]
@@ -1306,6 +1323,7 @@ jobs_syscall:
     jmp     .done
 .bad_frame:
     mov     dword [rbx + job.frame_shape], 0
+.invalid_frame:
     call    scheduler_unlock
 .invalid:
     mov     rax, -1
@@ -1352,36 +1370,79 @@ jobs_write_locked:
     pop     rbx
     ret
 
-; rdi = thread, rdx = user pointer, rsi = length. Return physical span or 0.
-; Kernel accesses are confined to one already-pinned page.
+; rdi = thread, rbx = job, rdx = user pointer, rsi = length. Resolve the
+; pinned physical pages even if the caller runs under a different CR3.
+; The BSP file request and scheduler-locked paths use separate scratch
+; pages for an image string spanning two pages. Preserve r8, r9 and r11.
+job_io_buffer:
+    lea     r10, [rel file_buffer]
+    jmp     job_buffer.check
 job_buffer:
+    lea     r10, [rel locked_buffer]
+.check:
+    cmp     rsi, PAGE_SIZE
+    ja      .invalid
+    mov     rax, rdx
+    sub     rax, [rbx + sched_process.image_base]
+    mov     ecx, [rbx + sched_process.image_size]
+    cmp     rax, rcx
+    jae     .writable
+    sub     ecx, eax
+    cmp     rsi, rcx
+    ja      .invalid
+    shr     edx, PAGE_SHIFT             ; USER_IMAGE_BASE has zero low 32 bits.
+    mov     rcx, [rbx + job.root]
+    lea     rcx, [rcx + 3 * PAGE_SIZE + rdx*8]
+    mov     edx, [rcx]
+    and     edx, -PAGE_SIZE
+    jz      .invalid
+    and     eax, PAGE_SIZE - 1
+    add     rax, rdx
+    add     rdx, PAGE_SIZE
+    sub     rdx, rax                    ; Bytes left on this page.
+    cmp     rsi, rdx
+    jbe     .done
+    mov     ecx, [rcx + 8]
+    and     ecx, -PAGE_SIZE
+    jz      .invalid
+    push    rdi
+    push    rsi
+    mov     rdi, r10
+    mov     rsi, rax
+    mov     rax, rcx
+    mov     rcx, rdx
+    rep     movsb
+    mov     rsi, rax
+    mov     rcx, [rsp]
+    sub     rcx, rdx
+    rep     movsb
+    pop     rsi
+    pop     rdi
+    mov     rax, r10
+    ret
+
+; READ destinations must never point into the now multi-page code region.
+.writable:
     mov     rax, [rdi + sched_thread.stack_base]
     cmp     rdx, rax
-    jb      .image
+    jb      .work
     cmp     rdx, [rdi + sched_thread.stack_limit]
     jb      .stack
-.image:
-    mov     rax, USER_IMAGE_BASE
-    mov     r10, [rbx + job.pages]
-    mov     ecx, [rbx + job.process + sched_process.image_size]
-    lea     r11, [rax + rcx]
-    cmp     rdx, r11
-    jb      .bounds
+.work:
     mov     rax, USER_WORK_PAGE
-    mov     r10, [rbx + job.process + sched_process.work_page]
+    mov     r10, [rbx + sched_process.work_page]
     jmp     .page
 .stack:
     mov     r10, [rdi + sched_thread.user_page]
 .page:
-    mov     ecx, PAGE_SIZE
-.bounds:
     sub     rdx, rax
-    cmp     rdx, rcx
-    ja      .invalid
+    mov     ecx, PAGE_SIZE
     sub     rcx, rdx
+    jc      .invalid
     cmp     rsi, rcx
     ja      .invalid
     lea     rax, [r10 + rdx]
+.done:
     ret
 .invalid:
     xor     eax, eax
@@ -1399,7 +1460,6 @@ fault_text:   db "Program fault (CPU exception vector) ", 0
 stack_text:   db "Program fault: invalid stack pointer.", 10, 0
 oom_text:     db "Not enough memory to start a job.", 10, 0
 terminal_text: db "This app requires the foreground terminal.", 10, 0
-size_text:    db "Program must be between 1 and 4096 bytes.", 10, 0
 nx_text:      db "Running jobs requires NX support.", 10, 0
 busy_text:    db "All job slots are in use.", 10, 0
 
@@ -1416,6 +1476,7 @@ next_job:      resq 1
 console_buffer: resb JOB_OUTPUT_BYTES
 frame_buffer:   resb JOB_FRAME_BYTES
 request_path:   resb LINE_BUF_SIZE
+locked_buffer:  resb PAGE_SIZE
 file_buffer:    resb PAGE_SIZE         ; One validated read or write span.
 absolute_request: resb LINE_BUF_SIZE
 %include "jobs_io.inc"

@@ -1,4 +1,3 @@
-%define TUI_IMAGE_SLOT ((USER_TUI_BASE - USER_IMAGE_BASE) / PAGE_SIZE)
 %define USER_RO (PTE_PRESENT | PTE_USER)
 %define USER_RW (USER_RO | PTE_WRITE)
 
@@ -16,63 +15,7 @@ extern terminal_key, terminal_cursor, terminal_close, user_read_volume
 extern ext_readonly_error, fat_readonly, vfs_transfer_no_space
 extern vfs_transfer_begin, vfs_transfer_append, vfs_transfer_commit, vfs_transfer_abort
 
-terminal_zero_page:
-    call    page_alloc
-    test    rax, rax
-    jz      .done
-    mov     rdi, rax
-    push    rax
-    xor     eax, eax
-    mov     ecx, PAGE_SIZE / 8
-    rep stosq
-    pop     rax
-.done:
-    ret
-
-; Map the executable read-only. Slot 16 aliases the first ordinary image page.
-terminal_map_image:
-    push    rbx
-    mov     ebx, TUI_IMAGE_SLOT
-    lea     rax, [r14 + USER_RO]
-    lea     r9, [rel user_pt]
-    mov     [r9 + rbx*8], rax
-    cmp     r13, PAGE_SIZE
-    jbe     .done
-    mov     rdi, [rel main_stage + launch_stage.argv]
-    mov     esi, PAGE_SIZE
-    call    user_file_open_at
-    test    rax, rax
-    js      .read_failed
-    cmp     r8, r13
-    jne     .read_failed
-.next:
-    call    terminal_zero_page
-    test    rax, rax
-    jz      .failed
-    inc     ebx
-    lea     r9, [rel user_pt]
-    lea     rcx, [rax + USER_RO]
-    mov     [r9 + rbx*8], rcx
-    mov     rdi, rax
-    mov     esi, ebx
-    sub     esi, TUI_IMAGE_SLOT
-    shl     esi, PAGE_SHIFT
-    neg     rsi
-    add     rsi, r13
-    mov     eax, PAGE_SIZE
-    cmp     rsi, rax
-    cmova   rsi, rax
-    push    rsi
-    call    user_file_read
-    pop     rcx
-    cmp     rax, rcx
-    jne     .read_failed
-    lea     eax, [rbx-TUI_IMAGE_SLOT+1]
-    shl     eax, PAGE_SHIFT
-    cmp     rax, r13
-    jb      .next
-    call    user_file_close
-.done:
+terminal_map_heap:
     lea     rax, [rel terminal_dirs + USER_RW]
     lea     rdi, [rel user_pdpt + 8]
     mov     ecx, 4
@@ -80,18 +23,6 @@ terminal_map_image:
     stosq
     add     rax, PAGE_SIZE
     loop    .dirs
-    xor     eax, eax
-    pop     rbx
-    ret
-.read_failed:
-    call    user_file_close
-    mov     eax, -2
-    pop     rbx
-    ret
-.failed:
-    call    user_file_close
-    mov     eax, -1
-    pop     rbx
     ret
 
 ; Allocate sequential virtual heap pages. Allocate a page table on demand.
@@ -108,7 +39,7 @@ terminal_grow:
     mov     eax, [r12]
     test    eax, eax
     jnz     .table
-    call    terminal_zero_page
+    call    user_zero_page
     test    rax, rax
     jz      .failed
     or      al, USER_RW
@@ -119,7 +50,7 @@ terminal_grow:
     mov     eax, ebx
     and     eax, 511
     lea     r12, [r12 + rax*8]
-    call    terminal_zero_page
+    call    user_zero_page
     test    rax, rax
     jz      .failed
     or      al, USER_RW
@@ -144,19 +75,8 @@ terminal_release:
     push    rbx
     push    r12
     push    r13
-    lea     r12, [rel user_pt + TUI_IMAGE_SLOT*8]
-    mov     qword [r12], 0
-    mov     ebx, 1
-.image:
-    mov     edi, [r12 + rbx*8]
-    and     edi, -PAGE_SIZE
-    jz      .heap
-    mov     qword [r12 + rbx*8], 0
-    call    page_free
-    inc     ebx
-    cmp     ebx, USER_TUI_MAX / PAGE_SIZE
-    jb      .image
-.heap:
+    lea     rdi, [rel user_pt]
+    call    user_unmap_image
     lea     r12, [rel terminal_dirs]
     lea     r13, [rel terminal_dirs + 4*PAGE_SIZE]
 .next_table:
@@ -196,46 +116,32 @@ terminal_release:
 .return:
     ret
 
-; A translated scalar I/O buffer must lie in one mapped page.
+; Terminal calls run synchronously in the foreground address space. The
+; image and heap are contiguous in this CR3, even across physical pages.
 terminal_buffer:
-    mov     rcx, USER_TUI_BASE
+    mov     rcx, USER_EXEC_BASE
     cmp     rdi, rcx
     jb      user_legacy_buffer
+    cmp     rsi, PAGE_SIZE
+    ja      .bad
     mov     rax, USER_HEAP_BASE
     cmp     rdi, rax
     jae     .heap
     test    r8d, r8d
     jnz     .bad
-    mov     rax, rdi
-    sub     rax, rcx
-    cmp     rax, USER_TUI_MAX
-    jae     .bad
-    shr     eax, 12
-    lea     rcx, [rel user_pt + TUI_IMAGE_SLOT*8]
-    jmp     .page
+    mov     eax, [rel program_image_size]
+    jmp     .bounds
 .heap:
-    neg     rax
-    add     rax, rdi
-    shr     rax, 12
-    cmp     rax, [rel terminal_pages]
-    jae     .bad
     mov     rcx, rax
-    shr     rcx, 9
-    lea     r8, [rel terminal_dirs]
-    mov     ecx, [r8 + rcx*8]
-    and     ecx, -PAGE_SIZE
-    and     eax, 511
-.page:
-    mov     ecx, [rcx + rax*8]
-    and     ecx, -PAGE_SIZE
-    jz      .bad
-    mov     eax, edi
-    and     eax, PAGE_SIZE - 1
-    mov     r8d, PAGE_SIZE
-    sub     r8, rax
-    cmp     rsi, r8
+    mov     rax, [rel terminal_pages]
+    shl     rax, PAGE_SHIFT
+.bounds:
+    add     rcx, rax
+    sub     rcx, rdi
+    jbe     .bad
+    cmp     rsi, rcx
     ja      .bad
-    add     rax, rcx
+    mov     rax, rdi
     ret
 .bad:
     xor     eax, eax
@@ -390,9 +296,6 @@ terminal_row:
     pop     r13
     pop     r12
     ret
-
-section .rodata
-terminal_image_error: db "Could not read foreground application.", 10, 0
 
 ; Give background jobs the same BSP service they get at the shell prompt.
 ; Service unrelated job I/O in the kernel address space. A live reader owns scratch

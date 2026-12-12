@@ -20,22 +20,32 @@ $(error Could not load build configuration $(CONFIG_FILE))
 endif
 endif
 
-requested_default_goals := $(filter test test-% bench-ext2 bench-network bench-workspace,$(MAKECMDGOALS))
-ifneq ($(requested_default_goals),)
+# Keep legacy IDE fixtures out of the default kernel and release images.
+ide_suite := test-http test-ext2 test-storage test-console-and-storage test-source \
+             test-acpi-power test-user test-hexdump test-tftp test-redirect
+ide_targets := $(ide_suite) test-http-full test-ata test-gpt test-fat32 test-ext2-extended \
+               test-exec test-tftp-e1000 test-tftp-virtio test-tftp-disk-faults bench-ext2 bench-network
+requested_tests := $(filter test test-% bench-ext2 bench-network bench-workspace,$(MAKECMDGOALS))
+ifneq ($(requested_tests),)
 default_config := $(shell LC_ALL=C awk -f $(CONFIG_RESOLVER) < /dev/null)
+ifneq ($(CONFIG_FILE),tests/ide.config)
+ide_goals := $(filter $(ide_targets),$(requested_tests))
 ifneq ($(resolved_config),$(default_config))
-isolated_goals := $(requested_default_goals)
+default_goals := $(filter-out $(ide_goals),$(requested_tests))
+endif
 endif
 endif
 
+isolated_goals := $(strip $(default_goals) $(ide_goals))
 ifneq ($(isolated_goals),)
-# Tests and benchmarks expect the standard feature set.
-# Build their artifacts separately from the configured kernel.
 configured_goals := $(filter-out $(isolated_goals),$(MAKECMDGOALS))
-.PHONY: $(isolated_goals) $(configured_goals) _build-default _build-configured
-$(isolated_goals): _build-default
+.PHONY: $(isolated_goals) $(configured_goals) _build-default _build-ide _build-configured
+$(default_goals): _build-default
 _build-default: $(if $(configured_goals),_build-configured)
-	+$(MAKE) BUILD="$(BUILD)/default-tests" CONFIG= $(isolated_goals)
+	+$(MAKE) BUILD="$(BUILD)/default-tests" CONFIG= $(default_goals)
+$(ide_goals): _build-ide
+_build-ide: $(if $(configured_goals),_build-configured)
+	+$(MAKE) BUILD="$(BUILD)/ide-tests" CONFIG=tests/ide.config $(ide_goals)
 ifneq ($(configured_goals),)
 $(configured_goals): _build-configured
 _build-configured:
@@ -44,7 +54,7 @@ endif
 else
 setting = $(patsubst $(1)=%,%,$(filter $(1)=%,$(resolved_config)))
 KERNEL_CONFIG := $(BUILD)/kernel_config.inc
-KERNEL_OPTIONS := $(foreach key,DHCP_BOOT VIRTIO_NET E1000 RTL8168H ATA VIRTIO_BLK SERIAL_ONLY USB_KEYBOARD FRAMEBUFFER_CONSOLE CPU_FREQUENCY CPU_BOOST,CONFIG_$(key)=$(if $(filter y,$(call setting,$(key))),1,0))
+KERNEL_OPTIONS := $(foreach key,DHCP_BOOT VIRTIO_NET E1000 RTL8168H ATA VIRTIO_BLK NVME AHCI SERIAL_ONLY USB_KEYBOARD FRAMEBUFFER_CONSOLE CPU_FREQUENCY CPU_BOOST,CONFIG_$(key)=$(if $(filter y,$(call setting,$(key))),1,0))
 IMAGE_CONFIG := $(BUILD)/image_config
 ISO_STARTUP := $(if $(filter y,$(call setting,BUNDLE_STARTUP_SH)),boot/startup.sh)
 ISO_APPS := $(if $(filter y,$(call setting,APP_HELLO)),hello) \
@@ -52,6 +62,9 @@ ISO_APPS := $(if $(filter y,$(call setting,APP_HELLO)),hello) \
             $(if $(filter y,$(call setting,APP_MANDELBROT)),mandelbrot) $(if $(filter y,$(call setting,APP_EDIT)),edit)
 OBJECTS := $(addprefix $(BUILD)/,$(if $(filter y,$(call setting,USB_KEYBOARD)),xhci.o) acpi.o block.o boot.o cpu.o cpupm.o crc32.o disk.o drivers.o echo.o ext2.o fat32.o gpt.o ip.o jobs.o kernel.o net.o msr.o pages.o pci.o pci_cache.o ramfs.o rtc.o runtime.o scheduler.o smp.o user.o vfs.o \
            $(if $(filter y,$(call setting,ATA)),ata.o) \
+           $(if $(filter y,$(call setting,NVME) $(call setting,AHCI)),native_disk.o) \
+           $(if $(filter y,$(call setting,NVME)),nvme.o) \
+           $(if $(filter y,$(call setting,AHCI)),ahci.o) \
            $(if $(filter y,$(call setting,VIRTIO_BLK)),virtio_blk.o) \
            $(if $(filter y,$(call setting,VIRTIO_NET)),virtio_net.o) \
            $(if $(filter y,$(call setting,VIRTIO_BLK) $(call setting,VIRTIO_NET)),virtio_pci.o))
@@ -131,11 +144,12 @@ $(BUILD)/stream-%: apps/stream.asm src/user_abi.inc src/crc32_algorithm.inc | $(
 
 $(BUILD)/kernel.o: $(BUILD)/stream-echo $(BUILD)/stream-cat $(BUILD)/stream-crc32 src/shell_workspace.inc $(BUILD)/build_id.inc $(BUILD)/wc $(BUILD)/grep src/completion.inc src/completion_operand.inc src/source.inc src/user_abi.inc
 $(BUILD)/cpupm.o $(BUILD)/block.o $(BUILD)/boot.o $(BUILD)/drivers.o $(BUILD)/kernel.o $(BUILD)/net.o: $(KERNEL_CONFIG)
-$(BUILD)/boot.o $(BUILD)/scheduler-boot.o: src/uefi_handoff.inc
+$(BUILD)/boot.o $(BUILD)/scheduler-boot.o: src/uefi_handoff.inc src/mmio.inc
 $(BUILD)/boot.o $(BUILD)/user.o: src/user_abi.inc
 $(BUILD)/boot.o $(BUILD)/user.o $(BUILD)/jobs.o: src/scheduler.inc
 $(BUILD)/jobs.o $(BUILD)/jobs-reuse.o: src/jobs_io.inc src/user_abi.inc
-$(BUILD)/user.o: src/user_workers.inc src/user_terminal.inc
+$(BUILD)/ramfs.o: src/ramfs_pages.inc
+$(BUILD)/user.o: src/user_image.inc src/user_workers.inc src/user_terminal.inc
 DRIVER_INCLUDES := src/user_abi.inc src/terminal_console.inc src/console_frame.inc src/console_wrap.inc src/console_edit.inc src/console_input.inc src/history.inc src/reboot.inc src/reboot_wait.inc
 ifeq ($(call setting,FRAMEBUFFER_CONSOLE),y)
 DRIVER_INCLUDES += src/framebuffer.inc src/font8x8.inc
@@ -143,10 +157,12 @@ $(BUILD)/boot.o $(BUILD)/scheduler-boot.o: src/framebuffer_mapping.inc
 endif
 $(BUILD)/drivers.o: $(DRIVER_INCLUDES)
 $(BUILD)/virtio_pci.o $(BUILD)/virtio_blk.o $(BUILD)/virtio_net.o: src/virtio_pci.inc
+$(BUILD)/native_disk.o $(BUILD)/nvme.o $(BUILD)/ahci.o: src/native_disk.inc
 ifeq ($(call setting,RTL8168H),y)
 $(BUILD)/net.o: src/rtl8168h.inc
 endif
-$(BUILD)/ip.o: src/udp.inc src/dhcp.inc src/dns.inc src/tftp.inc
+IP_INCLUDES := src/udp.inc src/dhcp.inc src/dns.inc src/tftp.inc src/tcp.inc src/http.inc
+$(BUILD)/ip.o: $(IP_INCLUDES)
 $(BUILD)/ext2.o: src/ext2_map_cache.inc src/ext2_verify.inc src/ext2_features.inc src/ext2_tree.inc src/ext2_sparse.inc src/ext2_write.inc src/ext2_stream.inc src/ext2_output.inc src/ext2_remove.inc src/ext2_move.inc src/ext2_namespace.inc
 $(BUILD)/fat32.o: src/fat32_check.inc src/fat32_copy.inc src/fat32_stream.inc src/fat32_output.inc src/fat32_move.inc
 $(BUILD)/fat32.o $(BUILD)/vfs.o $(BUILD)/jobs.o $(BUILD)/jobs-reuse.o: src/fat32_cursor.inc
@@ -170,7 +186,11 @@ os-check: $(KERNEL)
 	readelf -l $(KERNEL)
 
 # Start the longer suites first when running with parallel make.
-test: test-map-cache test-pci-cache test-workspace test-cpupm-config test-wrap test-uefi test-cpupm test-edit os-check test-ext2 test-storage test-network test-console-and-storage test-source test-acpi-power test-boot test-pages test-smp test-ramfs test-user test-hexdump test-tftp test-mandelbrot test-scheduler test-jobs test-pipe test-redirect test-virtio-blk test-reboot test-framebuffer
+test: test-ide test-native-storage test-pci-mmio test-map-cache test-pci-cache test-workspace test-cpupm-config test-wrap test-uefi test-cpupm test-edit os-check test-network test-boot test-pages test-smp test-ramfs test-mandelbrot test-scheduler test-jobs test-pipe test-virtio-blk test-reboot test-framebuffer
+
+.PHONY: test-ide
+test-ide:
+	+$(MAKE) BUILD="$(BUILD)/ide-tests" CONFIG=tests/ide.config $(ide_suite)
 
 .PHONY: bench-workspace test-workspace test-pci-cache test-map-cache
 test-map-cache: $(BUILD)/map-cache-test
@@ -457,7 +477,14 @@ $(BUILD)/user-fixture-%: tests/user_fixture.asm src/user_abi.inc src/os_constant
 
 USER_FIXTURES := $(addprefix $(BUILD)/user-fixture-,status fault kernel code stack bad_sp spin long_write argv)
 
-test-user: $(KERNEL) $(BUILD)/hello.tar $(USER_FIXTURES)
+$(BUILD)/exec-fixture: tests/exec_fixture.asm src/user_abi.inc | $(BUILD)
+	$(NASM) -f bin -Isrc/ $< -o $@
+
+.PHONY: test-exec
+test-exec: $(KERNEL) $(BUILD)/hello $(BUILD)/exec-fixture $(BUILD)/smp-fixture-ram_fragmented.elf
+	bash tests/exec_boot.sh "$(BUILD)"
+
+test-user: test-exec $(KERNEL) $(BUILD)/hello.tar $(USER_FIXTURES)
 	bash tests/user_boot.sh "$(BUILD)"
 
 HEXDUMP_FIXTURES := $(addprefix $(BUILD)/user-fixture-,file_api file_fault file_spin)
@@ -467,6 +494,17 @@ $(BUILD)/job-handles: tests/job_handles.asm src/user_abi.inc | $(BUILD)
 
 test-hexdump: $(KERNEL) $(BUILD)/hexdump.tar $(BUILD)/hello $(HEXDUMP_FIXTURES) $(BUILD)/job-handles $(BUILD)/smp-fixture-one_page.elf $(BUILD)/smp-fixture-two_pages.elf
 	bash tests/hexdump_boot.sh "$(BUILD)"
+
+.PHONY: test-http test-http-full test-tcp
+test-tcp: $(KERNEL)
+	bash tests/tcp_wire.sh "$(BUILD)"
+
+test-http-full: test-tcp $(BUILD)/smp-fixture-tftp_low_memory.elf $(BUILD)/ext2-fixture-STREAM_FLUSH.elf
+test-http test-http-full: $(KERNEL) $(BUILD)/http-peer
+	bash tests/http_boot.sh "$(BUILD)" $(if $(filter test-http-full,$@),full,smoke)
+
+$(BUILD)/http-peer: tests/http_peer.c | $(BUILD)
+	$(HOSTCC) $(HOSTCFLAGS) -std=c11 -Wall -Wextra $< -o $@
 
 test-tftp: test-tftp-e1000 test-tftp-virtio test-tftp-disk-faults
 
@@ -515,7 +553,7 @@ test-pages: $(BUILD)/test_pages
 $(BUILD)/smp-fixture-%.o: tests/smp_boot_fixture.asm src/os_constants.inc | $(BUILD)
 	$(NASM) -f elf64 -Isrc/ -DTEST_$* $< -o $@
 
-$(BUILD)/smp-fixture-missing_map.elf64 $(BUILD)/smp-fixture-one_page.elf64 $(BUILD)/smp-fixture-two_pages.elf64: SMP_WRAPPERS := --wrap=smp_init
+$(BUILD)/smp-fixture-missing_map.elf64 $(BUILD)/smp-fixture-one_page.elf64 $(BUILD)/smp-fixture-two_pages.elf64 $(BUILD)/smp-fixture-ram_fragmented.elf64: SMP_WRAPPERS := --wrap=smp_init
 $(BUILD)/smp-fixture-tftp_low_memory.elf64 $(BUILD)/smp-fixture-tftp_disk_memory.elf64 $(BUILD)/smp-fixture-pipe_low_memory.elf64: SMP_WRAPPERS := --wrap=smp_init
 $(BUILD)/smp-fixture-delayed_ap.elf64: SMP_WRAPPERS := --wrap=pit_delay_us --wrap=console_readline --wrap=smp_ping_irq --wrap=apic_send_ipi
 $(BUILD)/smp-fixture-lost_ping.elf64 $(BUILD)/smp-fixture-stop_retry.elf64: SMP_WRAPPERS := --wrap=apic_send_ipi
@@ -531,7 +569,7 @@ $(BUILD)/smp-fixture-%.elf: $(BUILD)/smp-fixture-%.elf64
 test-smp: $(SMP_FIXTURES)
 	bash tests/smp_boot.sh "$(BUILD)"
 
-test-ramfs: $(KERNEL) $(BUILD)/smp-fixture-one_page.elf
+test-ramfs: $(KERNEL) $(BUILD)/smp-fixture-one_page.elf $(BUILD)/smp-fixture-ram_fragmented.elf
 	bash tests/ramfs_boot.sh "$(BUILD)"
 
 $(BUILD)/fat32-%.o: tests/fat32_%.asm | $(BUILD)
@@ -551,6 +589,11 @@ $(BUILD)/fat32-%.elf64: $(BUILD)/fat32-%.o $(OBJECTS) src/linker.ld
 
 $(BUILD)/fat32-%.elf: $(BUILD)/fat32-%.elf64
 	$(OBJCOPY) --strip-all -O elf32-i386 $< $@
+
+.PHONY: test-native-storage test-native-storage-full
+test-native-storage-full: $(BUILD)/baremetal-os-uefi.img
+test-native-storage test-native-storage-full: $(KERNEL)
+	bash tests/native_storage.sh "$(BUILD)" $(if $(filter test-native-storage-full,$@),full)
 
 test-storage: test-rtc $(KERNEL) $(FAT_FIXTURES)
 	bash tests/storage_boot.sh "$(BUILD)"
@@ -670,6 +713,10 @@ os-run: $(KERNEL)
 		-kernel "$(KERNEL)" $(if $(INITRAMFS),-initrd "$(INITRAMFS)") \
 		-display none -serial stdio -monitor none
 
+.PHONY: test-pci-mmio test-pci-mmio-full
+test-pci-mmio test-pci-mmio-full: $(BUILD)/baremetal-os-uefi.img $(BUILD)/baremetal-os.iso $(BUILD)/hello
+	bash tests/pci_mmio.sh "$(BUILD)" $(if $(filter test-pci-mmio-full,$@),full)
+
 .PHONY: test-uefi test-uefi-highmem
 $(BUILD)/framebuffer-native.img: $(BUILD)/BOOTX64.EFI $(BUILD)/baremetal-os.elf64 $(BUILD)/mandelbrot.tar tools/mkuefi.sh
 	bash tools/mkuefi.sh "$@" "$(BUILD)/baremetal-os.elf64" "$(BUILD)/BOOTX64.EFI" "$(BUILD)/mandelbrot.tar"
@@ -734,7 +781,7 @@ $(BUILD)/baremetal-os.iso $(BUILD)/framebuffer-test.iso: $(KERNEL) boot/grub.cfg
 clean:
 	rm -rf $(BUILD)
 
-$(BUILD)/ip-fixture.o: src/ip.asm src/os_constants.inc src/udp.inc src/dhcp.inc src/dns.inc src/tftp.inc | $(BUILD)
+$(BUILD)/ip-fixture.o: src/ip.asm src/os_constants.inc $(IP_INCLUDES) | $(BUILD)
 	$(NASM) -f elf64 -Isrc/ -DTEST_UDP_ECHO=49152 $< -o $@
 
 $(BUILD)/net-dma-fault.o: tests/net_dma_fault.asm | $(BUILD)
@@ -755,7 +802,7 @@ $(BUILD)/virtio-retry.elf64: $(OBJECTS) $(BUILD)/virtio-dma-fault.o src/linker.l
 $(BUILD)/virtio-retry.elf: $(BUILD)/virtio-retry.elf64
 	$(OBJCOPY) --strip-all -O elf32-i386 $< $@
 
-$(BUILD)/ip-dns-fault.o: src/ip.asm src/os_constants.inc src/udp.inc src/dhcp.inc src/dns.inc src/tftp.inc | $(BUILD)
+$(BUILD)/ip-dns-fault.o: src/ip.asm src/os_constants.inc $(IP_INCLUDES) | $(BUILD)
 	$(NASM) -f elf64 -Isrc/ -DTEST_UDP_ECHO=49152 -DTEST_DNS_RNG $< -o $@
 
 $(BUILD)/dns-fault.o: tests/dns_fault.asm | $(BUILD)

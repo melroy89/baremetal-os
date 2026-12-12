@@ -1,12 +1,5 @@
 ; Framebuffer cache attributes for the bootstrap identity map.
 
-%define LARGE_PAGE_SIZE (2 * 1024 * 1024)
-%define PAGE_PRESENT_RW 3
-%define PAGE_PWT_PCD    ((1 << 3) | (1 << 4))
-%define PAGE_PAT_4K     (1 << 7)
-%define PAGE_PAT_2M     (1 << 12)
-%define MSR_IA32_PAT    0x277
-
 section .text
 bits 64
 default rel
@@ -27,7 +20,7 @@ framebuffer_map_uc:
     lea     r13, [rsi + PAGE_SIZE - 1]
     and     r13, -PAGE_SIZE
 
-    call    framebuffer_uc_bits
+    call    mmio_uc_bits
     test    eax, eax
     js      .unavailable
     mov     r11d, eax
@@ -108,41 +101,6 @@ framebuffer_map_uc:
     pop     r13
     pop     r12
     pop     rbx
-    ret
-
-; Return the PTE cache bits for strict UC, or -1. Firmware can change PAT.
-; On processors without PAT, PCD+PWT selects UC directly.
-framebuffer_uc_bits:
-    mov     eax, 1
-    cpuid
-    test    edx, 1 << 16               ; PAT
-    jz      .legacy_uc
-    mov     ecx, MSR_IA32_PAT
-    rdmsr
-    test    eax, 0xff000000             ; Prefer the architectural default.
-    jz      .legacy_uc
-    shl     rdx, 32
-    or      rax, rdx
-    xor     ecx, ecx
-.find_uc:
-    test    al, al                     ; Memory type 0 is strict UC.
-    jz      .found_uc
-    shr     rax, 8
-    inc     ecx
-    cmp     ecx, 8
-    jb      .find_uc
-    mov     eax, -1
-    ret
-.found_uc:
-    mov     eax, ecx
-    and     eax, 3
-    shl     eax, 3                     ; Index bits 0..1 -> PWT and PCD.
-    and     ecx, 4
-    shl     ecx, 5                     ; Index bit 2 -> PAT in a 4 KiB PTE.
-    or      eax, ecx
-    ret
-.legacy_uc:
-    mov     eax, PAGE_PWT_PCD
     ret
 
 section .bss

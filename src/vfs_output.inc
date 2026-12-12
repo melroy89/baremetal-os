@@ -47,7 +47,7 @@ vfs_output_open:
     jz      .publish
     test    ecx, ecx
     jz      .archive
-    mov     [rel output_key], rax
+    mov     [rel output_key], r8
     xor     eax, eax
     jmp     .release
 .archive:
@@ -57,6 +57,8 @@ vfs_output_open:
     mov     rdi, rax
     mov     esi, edx
     call    vfs_transfer_append
+    test    rax, rax
+    jnz     .release
 .publish:
     lea     rsi, [rel console_cancel_check]
     xor     edx, edx
@@ -201,7 +203,7 @@ vfs_output_write:
 section .bss
 alignb 8
 output_volume: resq 1
-output_key:    resq 1                  ; RAM data, ext2 inode, or FAT entry position.
+output_key:    resq 1                  ; RAM record, ext2 inode, or FAT entry position.
 output_size:   resq 1
 output_tail:   resd 1                  ; Last ext2 block or FAT cluster.
 alignb 16

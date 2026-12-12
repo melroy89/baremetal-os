@@ -84,20 +84,42 @@ command_cp:
     je      .same_file
     jmp     .write_ram
 .stage_disk:
-    cmp     r14, PAGE_SIZE
+    cmp     r14, RAMFS_FILE_MAX
     ja      .too_large
-    lea     rbx, [rel copy_ram_buffer]
-    mov     r12, rbx
-    lea     r13, [rbx + r14]
-.stage_sector:
-    cmp     r12, r13
-    jae     .write_ram
-    mov     rdi, r12
-    call    [rel reader_chunk]
+    call    transfer_begin_ram
     test    rax, rax
     jnz     .error
-    add     r12, BLOCK_SIZE
-    jmp     .stage_sector
+    mov     r12, r14
+.stage_sector:
+    test    r12, r12
+    jz      .publish
+    call    console_cancel_check
+    test    rax, rax
+    jnz     .release
+    lea     rdi, [rel read_buffer]
+    call    [rel reader_chunk]
+    test    rax, rax
+    jnz     .release
+    lea     rdi, [rel read_buffer]
+    mov     esi, BLOCK_SIZE
+    cmp     r12, rsi
+    cmovb   rsi, r12
+    sub     r12, rsi
+    call    vfs_transfer_append
+    test    rax, rax
+    jz      .stage_sector
+    jmp     .release
+.publish:
+    mov     edx, r14d
+    lea     rsi, [rel console_cancel_check]
+    call    vfs_transfer_commit
+.release:
+    mov     rbx, rax
+    call    vfs_transfer_abort
+    mov     rax, rbx
+    test    rax, rax
+    jnz     .error
+    jmp     .done
 .write_ram:
     lea     rdi, [rel component]
     mov     rsi, rbx
@@ -228,7 +250,3 @@ section .rodata
 copy_usage:     db "Usage: cp SOURCE DEST", 10, 0
 copy_same_ram:  db "Source and destination are the same file.", 10, 0
 copy_large_ram: db "File is too large for the RAM filesystem.", 10, 0
-
-section .bss
-alignb 16
-copy_ram_buffer: resb PAGE_SIZE
