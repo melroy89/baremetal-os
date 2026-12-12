@@ -4,8 +4,8 @@ Use `disk list` to see the available drives. Numbers are stable when devices
 are absent or drivers are disabled in `make menuconfig`. Commands without a
 disk argument use the first available drive in the table.
 
-VirtIO Block, NVMe and SATA AHCI are enabled by default. For legacy IDE,
-enable **Drivers → IDE/ATA storage** or set `ATA=y` in `.config`.
+IDE/ATA, VirtIO Block, NVMe and SATA AHCI are enabled by default. The QEMU
+preset includes only VirtIO Block. Each driver can be configured individually.
 
 | Disk | Controller | Supported device |
 | --- | --- | --- |
@@ -22,7 +22,7 @@ unsupported. A lost completion takes the disk offline until reboot.
 For QEMU, choose one of these examples. Use `format=qcow2` for a QCOW2 image.
 
 ```sh
-# Legacy IDE on the PC machine (requires ATA=y)
+# IDE on the PC machine
 -drive file=disk.raw,if=ide,index=0,format=raw
 # Modern virtio-blk
 -drive file=disk.raw,if=none,id=vd,format=raw -device virtio-blk-pci,drive=vd,disable-legacy=on

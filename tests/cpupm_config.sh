@@ -46,7 +46,7 @@ for variant in frequency-only boost-only neither qemu; do
     esac
     printf 'CPU_FREQUENCY=%s\nCPU_BOOST=%s\n' "$frequency" "$boost" > "$directory/config"
     if [[ $variant == qemu ]]; then
-        printf 'E1000=n\nNVME=n\nAHCI=n\n' >> "$directory/config"
+        printf 'E1000=n\nATA=n\nNVME=n\nAHCI=n\n' >> "$directory/config"
     fi
     make --no-print-directory -j4 BUILD="$directory" CONFIG="$directory/config" os > "$directory/build.log" 2>&1 || {
         cat "$directory/build.log" >&2

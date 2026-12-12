@@ -8,7 +8,7 @@ Bare Metal OS is a small operating system written in x86-64 assembly and designe
 
 - Fast direct kernel boot in QEMU/KVM, plus ISO boot on BIOS and UEFI.
 - Preemptive multicore scheduling for ring 3 programs up to 64 KiB, with job control via `&`, `jobs`, `fg`, and `kill`.
-- VirtIO Block, NVMe, SATA AHCI and optional legacy IDE/ATA storage with GPT partitions, writable ext2 and FAT32, and a built-in RAM filesystem with files up to 64 MiB.
+- VirtIO Block, NVMe, SATA AHCI and IDE/ATA storage with GPT partitions, writable ext2 and FAT32, and a built-in RAM filesystem with files up to 64 MiB.
 - Browse multiple mounted volumes with `cd` and `ls`, read files with `cat`, and copy them between volumes with `cp`.
 - IPv4 networking with `virtio-net` and Intel `e1000` adapters, including DHCP, DNS, `ping`, TFTP transfers over UDP and HTTP downloads over TCP.
 - Tools to inspect CPUs, effective clock frequency, memory, and PCI devices.
@@ -122,11 +122,11 @@ With no saved configuration, `make` builds the standard ELF.
 
 Run `make menuconfig`, press **F3** to choose a preset, save to `.config` with **F10**, and run `make` again. This optional editor requires Rust 1.88 or newer and Cargo. Configuration files use one `KEY=y` or `KEY=n` per line.
 
-- **Default** enables VirtIO Block, NVMe and SATA AHCI for storage, plus VirtIO and Intel e1000 for networking.
+- **Default** enables IDE/ATA, VirtIO Block, NVMe and SATA AHCI for storage, plus VirtIO and Intel e1000 for networking.
 - **QEMU** uses VirtIO for storage and networking and disables physical CPU boost control.
 - **Full image** enables every storage and network driver, including IDE/ATA and Realtek RTL8168H, and builds an ISO with all apps. The startup script remains opt-in.
 
-To use a legacy IDE disk, enable **Drivers → IDE/ATA storage** or set `ATA=y` in `.config`. Existing configurations with `ATA=y` keep IDE support.
+IDE/ATA is enabled by default for compatibility. Saved configurations with `ATA=n` keep it disabled. Enable **Drivers → IDE/ATA storage** to restore it.
 
 **CPU & power** offers optional frequency reporting and Intel/AMD boost control, both enabled by default. Boot preserves firmware settings.
 
@@ -162,7 +162,7 @@ Configured bundled apps and startup scripts are included as on the ISO. Use `mak
 
 ### Run the tests
 
-Run the CI suite with `make test`, or a focused target such as `make test-fat32`. Tests use an isolated standard build when your configuration differs. Tests that attach legacy IDE disks use a separate kernel with `ATA=y`. Besides the build and ISO tools above, install QEMU, OVMF, `qemu-img`, `sgdisk`, `dosfstools`, `e2fsprogs`, `socat`, and a C compiler with libc headers.
+Run the CI suite with `make test`, or a focused target such as `make test-fat32`. Tests use an isolated standard build when your configuration differs. Besides the build and ISO tools above, install QEMU, OVMF, `qemu-img`, `sgdisk`, `dosfstools`, `e2fsprogs`, `socat`, and a C compiler with libc headers.
 
 Use `make test-pci-mmio-full` for the firmware and device matrix, `make test-native-storage-full` for NVMe and AHCI, `make test-exec` for multi-page programs, and `make test-http-full` for TCP and HTTP failure cases.
 

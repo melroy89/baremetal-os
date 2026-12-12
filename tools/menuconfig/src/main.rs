@@ -18,7 +18,7 @@ use ratatui::widgets::{Block, List, ListItem, ListState, Paragraph, Wrap};
 const RESOLVER: &str = include_str!("../../config.awk");
 const PRESETS: [(&str, &str); 3] = [
     ("Default", ""),
-    ("QEMU", "E1000=n\nNVME=n\nAHCI=n\nCPU_BOOST=n\n"),
+    ("QEMU", "E1000=n\nATA=n\nNVME=n\nAHCI=n\nCPU_BOOST=n\n"),
     (
         "Full image",
         concat!(
@@ -1206,7 +1206,7 @@ mod tests {
             for key in ["ATA", "VIRTIO_BLK", "NVME", "AHCI"] {
                 let enabled = settings.iter().find(|s| s.key == key).unwrap().effective;
                 let expected = match key {
-                    "ATA" => name == "Full image",
+                    "ATA" => name != "QEMU",
                     "VIRTIO_BLK" => true,
                     _ => name != "QEMU",
                 };

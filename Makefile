@@ -20,32 +20,22 @@ $(error Could not load build configuration $(CONFIG_FILE))
 endif
 endif
 
-# Keep legacy IDE fixtures out of the default kernel and release images.
-ide_suite := test-http test-ext2 test-storage test-console-and-storage test-source \
-             test-acpi-power test-user test-hexdump test-tftp test-redirect
-ide_targets := $(ide_suite) test-http-full test-ata test-gpt test-fat32 test-ext2-extended \
-               test-exec test-tftp-e1000 test-tftp-virtio test-tftp-disk-faults bench-ext2 bench-network
-requested_tests := $(filter test test-% bench-ext2 bench-network bench-workspace,$(MAKECMDGOALS))
-ifneq ($(requested_tests),)
+requested_default_goals := $(filter test test-% bench-ext2 bench-network bench-workspace,$(MAKECMDGOALS))
+ifneq ($(requested_default_goals),)
 default_config := $(shell LC_ALL=C awk -f $(CONFIG_RESOLVER) < /dev/null)
-ifneq ($(CONFIG_FILE),tests/ide.config)
-ide_goals := $(filter $(ide_targets),$(requested_tests))
 ifneq ($(resolved_config),$(default_config))
-default_goals := $(filter-out $(ide_goals),$(requested_tests))
-endif
+isolated_goals := $(requested_default_goals)
 endif
 endif
 
-isolated_goals := $(strip $(default_goals) $(ide_goals))
 ifneq ($(isolated_goals),)
+# Tests and benchmarks expect the standard feature set.
+# Build their artifacts separately from the configured kernel.
 configured_goals := $(filter-out $(isolated_goals),$(MAKECMDGOALS))
-.PHONY: $(isolated_goals) $(configured_goals) _build-default _build-ide _build-configured
-$(default_goals): _build-default
+.PHONY: $(isolated_goals) $(configured_goals) _build-default _build-configured
+$(isolated_goals): _build-default
 _build-default: $(if $(configured_goals),_build-configured)
-	+$(MAKE) BUILD="$(BUILD)/default-tests" CONFIG= $(default_goals)
-$(ide_goals): _build-ide
-_build-ide: $(if $(configured_goals),_build-configured)
-	+$(MAKE) BUILD="$(BUILD)/ide-tests" CONFIG=tests/ide.config $(ide_goals)
+	+$(MAKE) BUILD="$(BUILD)/default-tests" CONFIG= $(isolated_goals)
 ifneq ($(configured_goals),)
 $(configured_goals): _build-configured
 _build-configured:
@@ -186,11 +176,7 @@ os-check: $(KERNEL)
 	readelf -l $(KERNEL)
 
 # Start the longer suites first when running with parallel make.
-test: test-ide test-native-storage test-pci-mmio test-map-cache test-pci-cache test-workspace test-cpupm-config test-wrap test-uefi test-cpupm test-edit os-check test-network test-boot test-pages test-smp test-ramfs test-mandelbrot test-scheduler test-jobs test-pipe test-virtio-blk test-reboot test-framebuffer
-
-.PHONY: test-ide
-test-ide:
-	+$(MAKE) BUILD="$(BUILD)/ide-tests" CONFIG=tests/ide.config $(ide_suite)
+test: test-http test-native-storage test-pci-mmio test-map-cache test-pci-cache test-workspace test-cpupm-config test-wrap test-uefi test-cpupm test-edit os-check test-ext2 test-storage test-network test-console-and-storage test-source test-acpi-power test-boot test-pages test-smp test-ramfs test-user test-hexdump test-tftp test-mandelbrot test-scheduler test-jobs test-pipe test-redirect test-virtio-blk test-reboot test-framebuffer
 
 .PHONY: bench-workspace test-workspace test-pci-cache test-map-cache
 test-map-cache: $(BUILD)/map-cache-test

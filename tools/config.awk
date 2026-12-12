@@ -25,7 +25,7 @@ BEGIN {
            "Include the Intel 82540EM Ethernet driver used by QEMU's e1000 adapter.")
     option("RTL8168H", "Drivers", "Realtek RTL8168H / RTL8111H", "n",
            "Include the polling Ethernet driver for Realtek MAC revision 0x541.")
-    option("ATA", "Drivers", "IDE/ATA storage", "n",
+    option("ATA", "Drivers", "IDE/ATA storage", "y",
            "Include the legacy IDE/ATA disk driver. The primary IDE disk is disk0.")
     option("VIRTIO_BLK", "Drivers", "VirtIO block storage", "y",
            "Include the virtio-blk driver for modern virtual disks. The first VirtIO disk is disk1.")
