@@ -94,6 +94,7 @@ The console starts at `/`. Run `help` for commands or `ls` to see available volu
 - [IPv4 setup, Ethernet commands, HTTP and TFTP](docs/networking.md)
 - [Optional applications](docs/applications.md)
 - [Run with libvirt or Proxmox VE](docs/virtualization.md)
+- [Developer guide](docs/developers.md)
 
 ---
 

@@ -109,7 +109,7 @@ Quote paths containing spaces or shell operators such as `|`, `>`, and `&`. This
 
 ### Foreground pipelines and output redirection
 
-Use `|` between two foreground text tools: `echo`, `cat`, `crc32`, `wc`, `grep`, and optional `hexdump`. `cat`, `crc32`, and `hexdump` accept connected stdin when their file operand is omitted or `-`. On `/ram`, ext2, and FAT32, `> FILE` replaces the contents and `>> FILE` appends at the end. Both create a missing file. A foreground app, a core text tool, or the final pipeline stage can use either operator. Editing and filesystem-changing commands do not support pipes.
+Use `|` between two foreground jobs, including [your own programs](developers.md). The bundled text tools include `echo`, `cat`, `crc32`, `wc`, `grep`, and optional `hexdump`. `cat`, `crc32`, and `hexdump` accept connected stdin when their file operand is omitted or `-`. On `/ram`, ext2, and FAT32, `> FILE` replaces the contents and `>> FILE` appends at the end. Both create a missing file. A foreground app, a core text tool, or the final pipeline stage can use either operator. Editing and filesystem-changing commands do not support pipes.
 
 ```sh
 echo "Hello" | wc

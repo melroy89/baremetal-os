@@ -1,0 +1,80 @@
+# Developer guide
+
+You can write x86-64 applications in C or assembly. Run the host commands below from the repository root. See the [build instructions](../README.md#build-from-source) for prerequisites.
+
+## Write a pipe filter in C
+
+The [upper example](../examples/c/upper.c) reads from a pipe, converts ASCII letters to uppercase and writes the result. To try it on Linux with x86-64 GCC, NASM and GNU binutils, run these commands on the host.
+
+```sh
+sh examples/c/build.sh
+make os-run INITRAMFS=build/examples/c/upper.tar
+```
+
+At the guest prompt, try both direct output and redirection.
+
+```sh
+echo Hello | /ram/upper
+echo Hello | /ram/upper > /ram/out
+cat /ram/out
+```
+
+Both the first and last commands print `HELLO`. Edit `upper.c` to change the transformation, then rebuild the archive and boot again.
+
+### How C reaches the kernel
+
+- [The build script](../examples/c/build.sh) compiles freestanding C. There is no hosted C library. Use `write_stdout` for output and `read_stdin` for piped input. A read returns a byte count, zero at EOF or a negative value on failure. Process only the returned bytes.
+- [The startup code](../examples/c/start.asm) aligns the stack, calls `main` and passes its return value to the kernel as the exit status. You can also declare `int main(int argc, char **argv)`. The first argument is the program path.
+- [The linker script](../examples/c/app.ld) puts the executable header first and links at the address expected by the loader. The guest runs the resulting `upper` binary. The intermediate ELF objects stay on the host.
+
+### Common pitfalls
+
+- Keep local buffers small. The main thread has a 4 KiB stack shared with arguments and call frames. Reads accept up to 512 bytes per call. The image is read-only, so the example rejects mutable global and static data at link time.
+- Use `/ram/upper` or `./upper` to avoid name collisions. The shell checks built-in commands before searching the current directory and `/ram`.
+- For a custom kernel configuration, boot the actual image with `make os-run`. Test targets can build separate kernels with default options or legacy IDE enabled.
+- Check [user_abi.inc](../src/user_abi.inc) for register assignments and return values before adding a syscall wrapper. Bare Metal OS uses its own syscall numbers with `int 0x80`.
+
+## Build a versioned program in assembly
+
+Save this minimal program as `program.asm` in the repository root. It exits with status 0.
+
+```nasm
+bits 64
+default rel
+%include "user_abi.inc"
+USER_EXEC USER_EXEC_JOB, start
+
+start:
+    xor edi, edi
+    mov eax, USER_SYS_EXIT
+    int USER_SYSCALL_VECTOR
+```
+
+Assemble it, package it in a boot archive and start QEMU.
+
+```sh
+nasm -f bin -Isrc/ program.asm -o program
+tar --format=ustar -cf program.tar program
+make os-run INITRAMFS=program.tar
+```
+
+At the guest prompt, run `/ram/program`. The console should print `Program exited with status 0`.
+
+### Choose a mode
+
+- `USER_EXEC_JOB` (0) supports pipes, redirection and background jobs. Each write can span image pages and carry up to 4 KiB.
+- `USER_EXEC_TERMINAL` (1) gives a foreground app access to the keyboard, display and growing heap used by the editor.
+
+### Executable layout
+
+The `USER_EXEC` macro emits a 16-byte header. The complete file, including the header, can be up to 64 KiB.
+
+| Byte offset | Size | Value |
+| --- | --- | --- |
+| 0 | 8 bytes | ASCII signature `BMEXEC01` |
+| 8 | 4 bytes | Mode, little-endian |
+| 12 | 4 bytes | Entry offset, little-endian |
+
+Entry and worker offsets count from the start of the file and must point past the header into the image. The loader maps the image read-only at `USER_EXEC_BASE`. Stack and work pages are writable and non-executable.
+
+The kernel also accepts flat binaries up to 4 KiB and the original `BMTEXT01` terminal images. See [the application ABI](../src/user_abi.inc) and [a multi-page program](../tests/exec_fixture.asm).

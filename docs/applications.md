@@ -11,26 +11,6 @@ Run available apps by name: `edit hello.txt`, `hello`, or `hexdump hello.txt`. R
 | `hexdump`    | Shows file bytes as hexadecimal and ASCII. |
 | `mandelbrot` | Draws an ASCII Mandelbrot fractal.         |
 
-## Build a versioned program
-
-Ordinary jobs and foreground terminal apps share a 64 KiB executable format, including the header. The kernel also accepts flat binaries up to 4 KiB and the original `BMTEXT01` terminal images.
-
-```nasm
-bits 64
-default rel
-%include "user_abi.inc"
-USER_EXEC USER_EXEC_JOB, start
-
-start:
-    xor edi, edi
-    mov eax, USER_SYS_EXIT
-    int USER_SYSCALL_VECTOR
-```
-
-Assemble with `nasm -f bin -Isrc/ program.asm -o program`. The 16-byte header contains the eight bytes `BMEXEC01`, a 32-bit mode and a 32-bit entry offset, both little-endian. The entry and worker offsets count from the start of the file and must point past the header into the image. The loader maps the image read-only at `USER_EXEC_BASE`. Stack and work pages are writable and non-executable.
-
-Use mode `USER_EXEC_JOB` (0) for ordinary programs, including pipes, redirection and background jobs. Each write can span image pages and carry up to 4 KiB. Mode `USER_EXEC_TERMINAL` (1) provides the foreground keyboard, display and growing heap used by the editor. See [the ABI](../src/user_abi.inc) and [a multi-page program](../tests/exec_fixture.asm).
-
 ## Edit a text file
 
 Build with `make edit`, then boot with `make os-run INITRAMFS=build/edit.tar`. For an ISO, select **Bundle edit** under **Boot & image** in menuconfig. Run `edit PATH` to open a file or start a new one. To install on a mounted disk, use `cp /ram/edit /apps/edit`.
@@ -115,3 +95,5 @@ fg 1
 ```
 
 Use the job ID shown by `jobs` in the `fg` command. Bring Mandelbrot to the foreground to display its animation, or use `kill 1` to cancel it from the shell.
+
+For details on writing your own programs, see the [developer guide](developers.md).
