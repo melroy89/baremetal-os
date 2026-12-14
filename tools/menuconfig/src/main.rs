@@ -25,6 +25,7 @@ const PRESETS: [(&str, &str); 3] = [
             "VIRTIO_NET=y\nE1000=y\nRTL8168H=y\n",
             "ATA=y\nVIRTIO_BLK=y\nNVME=y\nAHCI=y\n",
             "BUILD_ISO=y\nAPP_HELLO=y\nAPP_HEXDUMP=y\nAPP_MANDELBROT=y\nAPP_EDIT=y\n",
+            "TINY_C=y\n",
         ),
     ),
 ];
@@ -1279,6 +1280,19 @@ mod tests {
         assert!(app.screen == Screen::Discard);
         assert!(app.key(press(KeyCode::Enter)));
         assert!(app.original.contains("E1000=y\n"));
+    }
+
+    #[test]
+    fn tiny_c_is_enabled_only_in_full_image() {
+        for (name, config) in PRESETS {
+            let settings = resolve(config).unwrap();
+            let tiny_c = settings
+                .iter()
+                .find(|setting| setting.key == "TINY_C")
+                .unwrap();
+            assert_eq!(tiny_c.category, "Boot & image");
+            assert_eq!(tiny_c.effective, name == "Full image");
+        }
     }
 
     #[test]

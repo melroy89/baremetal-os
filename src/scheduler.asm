@@ -4,6 +4,7 @@ default rel
 
 %include "os_constants.inc"
 %include "user_abi.inc"
+%include "tinyc_abi.inc"
 %include "scheduler.inc"
 
 %define LAPIC_LVT_TIMER  0x320
@@ -44,7 +45,7 @@ extern g_smp_online_cpus
 extern user_cpu_prepare
 extern pit_delay_us, timer_ns, net_timer, console_input_irq
 extern jobs_syscall, jobs_file_request, jobs_roots, jobs_roots_end, user_ap_irq_return
-extern jobs_write_locked, jobs_worker_stack, job_buffer
+extern jobs_write_locked, jobs_worker_stack, job_buffer, jobs_pipe_read_buffer
 extern jobs_io_active
 %ifdef TEST_SCHEDULER_RETIREMENT
 extern scheduler_fixture_retirement
@@ -695,6 +696,8 @@ save_user:
     je      .pipe_read
     cmp     rax, USER_SYS_WRITE
     je      .write
+    cmp     rax, TINYC_SYS_PUBLISH
+    je      .defer_io
     cmp     rax, USER_SYS_OPEN_READ
     jb      .console_call
     cmp     rax, USER_SYS_CLOSE

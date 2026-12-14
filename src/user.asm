@@ -4,6 +4,7 @@ default rel
 
 %include "os_constants.inc"
 %include "user_abi.inc"
+%include "tinyc_abi.inc"
 %include "scheduler.inc"
 
 %define USER_STACK_BASE (USER_IMAGE_BASE + 2 * PAGE_SIZE)
@@ -307,6 +308,8 @@ launch_program_path:
     jnz     .scheduled
     cmp     qword [rel redirect_target], 0
     jne     .scheduled
+    cmp     r9d, IMAGE_TINYC
+    je      .scheduled
     cmp     r9d, IMAGE_JOB
     je      .scheduled
     cmp     r9d, IMAGE_TERMINAL
@@ -547,8 +550,12 @@ user_cpu_prepare:
 
 ; rdi = physical stack, rsi = argv, edx = argc. Copy the strings
 ; downward and write their user addresses directly to the new stack.
+global user_stack_args_at
 user_stack_args:
-    mov     r11, USER_STACK_BASE
+    mov     rcx, USER_STACK_BASE
+; rcx = virtual address of the physical stack page in rdi.
+user_stack_args_at:
+    mov     r11, rcx
     sub     r11, rdi
     lea     r9, [rdi + PAGE_SIZE]
     lea     r8, [rsi + rdx * 8]

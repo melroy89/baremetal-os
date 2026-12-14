@@ -44,7 +44,7 @@ endif
 else
 setting = $(patsubst $(1)=%,%,$(filter $(1)=%,$(resolved_config)))
 KERNEL_CONFIG := $(BUILD)/kernel_config.inc
-KERNEL_OPTIONS := $(foreach key,DHCP_BOOT VIRTIO_NET E1000 RTL8168H ATA VIRTIO_BLK NVME AHCI SERIAL_ONLY USB_KEYBOARD FRAMEBUFFER_CONSOLE CPU_FREQUENCY CPU_BOOST,CONFIG_$(key)=$(if $(filter y,$(call setting,$(key))),1,0))
+KERNEL_OPTIONS := $(foreach key,DHCP_BOOT VIRTIO_NET E1000 RTL8168H ATA VIRTIO_BLK NVME AHCI SERIAL_ONLY USB_KEYBOARD FRAMEBUFFER_CONSOLE CPU_FREQUENCY CPU_BOOST TINY_C,CONFIG_$(key)=$(if $(filter y,$(call setting,$(key))),1,0))
 IMAGE_CONFIG := $(BUILD)/image_config
 ISO_STARTUP := $(if $(filter y,$(call setting,BUNDLE_STARTUP_SH)),boot/startup.sh)
 ISO_APPS := $(if $(filter y,$(call setting,APP_HELLO)),hello) \
@@ -58,7 +58,7 @@ OBJECTS := $(addprefix $(BUILD)/,$(if $(filter y,$(call setting,USB_KEYBOARD)),x
            $(if $(filter y,$(call setting,VIRTIO_BLK)),virtio_blk.o) \
            $(if $(filter y,$(call setting,VIRTIO_NET)),virtio_net.o) \
            $(if $(filter y,$(call setting,VIRTIO_BLK) $(call setting,VIRTIO_NET)),virtio_pci.o))
-BUILD_ID_INPUTS := Makefile $(sort $(wildcard apps/stream.asm apps/grep.asm apps/wc.asm src/*.asm src/*.inc src/*.ld))
+BUILD_ID_INPUTS := Makefile $(sort $(wildcard apps/stream.asm apps/grep.asm apps/wc.asm apps/tinyc.asm apps/tinyc/*.inc src/*.asm src/*.inc src/*.ld))
 SMP_FIXTURES := $(addprefix $(BUILD)/smp-fixture-,missing_map.elf one_page.elf delayed_ap.elf lost_ping.elf crc32_work.elf)
 FAT_FIXTURES := $(addprefix $(BUILD)/fat32-,interrupt.elf mkdir-linked.elf fault.elf overlap.elf stamp.elf)
 EXT2_FAULTS := $(addprefix $(BUILD)/ext2-fixture-,ALLOC.elf PUBLISH.elf READ.elf FINAL.elf BEFORE.elf AFTER.elf CUT4.elf CUT5.elf CUT6.elf)
@@ -139,6 +139,15 @@ $(BUILD)/boot.o $(BUILD)/user.o: src/user_abi.inc
 $(BUILD)/boot.o $(BUILD)/user.o $(BUILD)/jobs.o: src/scheduler.inc
 $(BUILD)/jobs.o $(BUILD)/jobs-reuse.o: src/jobs_io.inc src/user_abi.inc
 $(BUILD)/ramfs.o: src/ramfs_pages.inc
+ifeq ($(call setting,TINY_C),y)
+$(BUILD)/kernel.o: $(BUILD)/tinyc
+endif
+
+$(BUILD)/tinyc: apps/tinyc.asm $(wildcard apps/tinyc/*.inc) src/user_abi.inc src/tinyc_abi.inc | $(BUILD)
+	$(NASM) -f bin -Isrc/ -Iapps/ $< -o $@
+
+$(BUILD)/user.o $(BUILD)/kernel.o $(BUILD)/jobs.o $(BUILD)/jobs-reuse.o $(BUILD)/jobs-cancel-copy.o $(BUILD)/scheduler.o $(BUILD)/scheduler-fixture-core.o $(BUILD)/scheduler-pit.o $(BUILD)/jobs-pit.o $(BUILD)/jobs-startup-retry.o: src/tinyc_abi.inc
+$(BUILD)/jobs.o $(BUILD)/jobs-reuse.o $(BUILD)/jobs-cancel-copy.o: src/jobs_tinyc.inc
 $(BUILD)/user.o: src/user_image.inc src/user_workers.inc src/user_terminal.inc
 DRIVER_INCLUDES := src/user_abi.inc src/terminal_console.inc src/console_frame.inc src/console_wrap.inc src/console_edit.inc src/console_input.inc src/history.inc src/reboot.inc src/reboot_wait.inc
 ifeq ($(call setting,FRAMEBUFFER_CONSOLE),y)
@@ -176,7 +185,7 @@ os-check: $(KERNEL)
 	readelf -l $(KERNEL)
 
 # Start the longer suites first when running with parallel make.
-test: test-http test-native-storage test-pci-mmio test-map-cache test-pci-cache test-workspace test-cpupm-config test-wrap test-uefi test-cpupm test-edit os-check test-ext2 test-storage test-network test-console-and-storage test-source test-acpi-power test-boot test-pages test-smp test-ramfs test-user test-hexdump test-tftp test-mandelbrot test-scheduler test-jobs test-pipe test-redirect test-virtio-blk test-reboot test-framebuffer
+test: test-tinyc test-http test-native-storage test-pci-mmio test-map-cache test-pci-cache test-workspace test-cpupm-config test-wrap test-uefi test-cpupm test-edit os-check test-ext2 test-storage test-network test-console-and-storage test-source test-acpi-power test-boot test-pages test-smp test-ramfs test-user test-hexdump test-tftp test-mandelbrot test-scheduler test-jobs test-pipe test-redirect test-virtio-blk test-reboot test-framebuffer
 
 .PHONY: bench-workspace test-workspace test-pci-cache test-map-cache
 test-map-cache: $(BUILD)/map-cache-test
@@ -305,6 +314,15 @@ $(BUILD)/framebuffer-cursor: tests/framebuffer_cursor.c | $(BUILD)
 .PHONY: test-wrap
 test-wrap: $(KERNEL)
 	bash tests/wrap_boot.sh "$(BUILD)"
+
+TINYC_TEST_BUILD := $(BUILD)/tinyc-tests
+
+.PHONY: test-tinyc
+test-tinyc: $(KERNEL) $(BUILD)/edit $(BUILD)/user-fixture-spin
+	mkdir -p "$(TINYC_TEST_BUILD)"
+	printf 'TINY_C=y\n' > "$(TINYC_TEST_BUILD)/config"
+	+$(MAKE) BUILD="$(TINYC_TEST_BUILD)" CONFIG="$(TINYC_TEST_BUILD)/config" os
+	bash tests/tinyc_boot.sh "$(TINYC_TEST_BUILD)" "$(BUILD)"
 
 test-edit: $(KERNEL) $(BUILD)/edit.tar
 	bash tests/edit_boot.sh "$(BUILD)"

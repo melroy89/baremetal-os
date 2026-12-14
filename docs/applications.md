@@ -97,3 +97,55 @@ fg 1
 Use the job ID shown by `jobs` in the `fg` command. Bring Mandelbrot to the foreground to display its animation, or use `kill 1` to cancel it from the shell.
 
 For details on writing your own programs, see the [developer guide](developers.md).
+
+## Compile C inside Bare Metal OS
+
+Enable **Tiny C** under **Boot & image** in menuconfig. To write source in
+the guest, also bundle **edit** or supply the editor in an initramfs.
+Open a file with `edit /ram/upper.c`, save with **Ctrl+O** and **Enter**,
+then exit with **Ctrl+X**.
+
+```c
+int main(void) {
+    char buf[64];
+    int n;
+    while ((n = read_stdin(buf, 64)) > 0) {
+        for (int i = 0; i < n; i++) {
+            if (buf[i] >= 'a' && buf[i] <= 'z') buf[i] -= 'a' - 'A';
+        }
+        if (write_stdout(buf, n) != n) return 1;
+    }
+    return n < 0;
+}
+```
+
+```sh
+echo hello | tinyc /ram/upper.c
+tinyc /ram/upper.c -o /ram/upper
+echo hello | /ram/upper > /ram/out
+cat /ram/out
+```
+
+`tinyc SOURCE` compiles and runs the saved source immediately.
+`tinyc SOURCE -o OUTPUT` saves a Tiny C bytecode executable. It can be
+launched by name or path like a native app, using its versioned file
+header to select the VM. Save it on a writable mounted volume to keep
+it across boots. The destination is replaced only after successful
+compilation and publication. Use `-o` from a foreground command without
+a pipe or redirection. Use `--` before a source path beginning with a dash.
+
+Tiny C supports an integer-based C subset with functions, control flow,
+arrays, and pointers. It accepts up to 64 KiB of source, 4,096 bytecode
+instructions, and 24 KiB of static data. Programs run with a 32 KiB data
+arena and a 500,000-instruction budget. Use `int main(void)` or
+`int main(int argc, char **argv)`. The immediate form passes the source
+path as `argv[0]`. Pass additional arguments when running a saved executable.
+The VM provides `read_stdin(buf, len)`, `write_stdout(buf, len)`, and
+small helpers such as `strlen`, `strcmp`, and `memset`. Reads and writes
+can return a short count, and errors return a negative value. An
+unconnected stdin returns an error. For native x86-64 applications,
+see the [freestanding C example](developers.md#write-a-pipe-filter-in-c).
+
+The compiler and VM were adapted from Alexey Fateev's
+[llm.asm](https://github.com/alesha-pro/llm.asm/tree/094b7ad6df33294cef7c4dde42788f6a184f21ab/00-engine/baremetal/os).
+See the [upstream MIT license](../apps/tinyc/LICENSE).

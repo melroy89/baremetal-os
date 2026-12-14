@@ -1,0 +1,25 @@
+; Tiny C v1 disk format and private job mappings.
+%define TINYC_MAGIC          'BMTCEX01'
+%define TINYC_HEADER         24
+%define TINYC_CODE_COUNT     8
+%define TINYC_DATA_SIZE      12
+%define TINYC_ENTRY          16
+%define TINYC_RESERVED       20
+%define TINYC_MAX_OPS        4096
+%define TINYC_MAX_DATA       24576
+%define TINYC_MAX_IMAGE      (TINYC_HEADER + TINYC_MAX_OPS * 8 + TINYC_MAX_DATA)
+
+%define TINYC_PAYLOAD_SLOT   32
+%define TINYC_STACK_SLOT     49
+%define TINYC_STACK_PAGES    16
+%define TINYC_ARENA_SLOT     66
+%define TINYC_ARENA_PAGES    48
+%define TINYC_PAYLOAD_BASE   (USER_IMAGE_BASE + TINYC_PAYLOAD_SLOT * 4096)
+%define TINYC_ARENA_BASE     (USER_IMAGE_BASE + TINYC_ARENA_SLOT * 4096)
+
+%define TINYC_JOB_COMPILER   1
+%define TINYC_JOB_BYTECODE   2
+
+%define TINYC_SYS_PUBLISH    25
+%define TINYC_SYS_DIAGNOSTIC 26
+%define TINYC_DIAG_MAX       160

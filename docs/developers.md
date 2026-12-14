@@ -78,3 +78,23 @@ The `USER_EXEC` macro emits a 16-byte header. The complete file, including the h
 Entry and worker offsets count from the start of the file and must point past the header into the image. The loader maps the image read-only at `USER_EXEC_BASE`. Stack and work pages are writable and non-executable.
 
 The kernel also accepts flat binaries up to 4 KiB and the original `BMTEXT01` terminal images. See [the application ABI](../src/user_abi.inc) and [a multi-page program](../tests/exec_fixture.asm).
+
+## Tiny C executable layout
+
+With **Tiny C** enabled, the launcher recognizes the `BMTCEX01` header
+during normal command lookup. The file contains bytecode for the Tiny C
+VM and its initial data. The launcher maps the file read-only and
+non-executable, then runs the VM in a scheduled ring-3 job.
+
+| Byte offset | Size | Meaning |
+| --- | --- | --- |
+| 0 | 8 | ASCII signature `BMTCEX01`. |
+| 8 | 4 | Number of 8-byte instructions. |
+| 12 | 4 | Initial data size in bytes, including the 16-byte null guard. |
+| 16 | 4 | Entry instruction index. |
+| 20 | 4 | Reserved, zero. |
+
+Integer fields are little-endian. Instructions follow the header,
+then the initial data. The file length must match the declared sizes.
+The VM creates a fresh mutable data arena on each launch. Firmware and
+kernel addresses are outside that arena.

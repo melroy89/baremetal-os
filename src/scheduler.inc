@@ -2,6 +2,7 @@
 %define SCHED_CANCELLED 0x201
 %define IMAGE_JOB        1
 %define IMAGE_TERMINAL   2
+%define IMAGE_TINYC      3
 %define SCHED_STACK_SLOT 2
 %define SCHED_JOB_THREADS 4
 
@@ -99,6 +100,7 @@ endstruc
 %define SF_RSI       (9 * 8)
 %define SF_RAX       (14 * 8)
 %define SF_RDX       (11 * 8)
+%define SF_RCX       (12 * 8)
 %define SF_VECTOR    (15 * 8)
 %define SF_RIP       (17 * 8)
 %define SF_CS        (18 * 8)

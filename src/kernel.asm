@@ -655,6 +655,9 @@ help_text:
     help_row "mkdir PATH", "Create a FAT32 or ext2 directory"
     help_row "rm PATH",  "Remove a file or an empty directory"
     help_row "wc",       "Count lines, words and bytes in a file or pipe"
+%if CONFIG_TINY_C
+    help_row "tinyc",   "Compile and run C source or save a Tiny C executable"
+%endif
     help_row "grep",     "Print lines containing literal text"
     help_row "uptime",   "Show time since boot"
     help_row "log",      "Show boot milestones"
@@ -758,7 +761,19 @@ grep_image:
     incbin "grep"
 grep_image_end:
 
+global tinyc_image, tinyc_image_end
+tinyc_image:
+%if CONFIG_TINY_C
+    incbin "tinyc"
+%endif
+tinyc_image_end:
+
 align 8
+%if CONFIG_TINY_C
+tinyc_name: db "tinyc", 0
+align 8
+tinyc_program: dq tinyc_image, tinyc_image_end - tinyc_image
+%endif
 echo_program: dq echo_image, echo_image_end - echo_image
 cat_program: dq cat_image, cat_image_end - cat_image
 crc32_program: dq crc32_image, crc32_image_end - crc32_image
@@ -801,6 +816,9 @@ commands:
     dq echo_name, command_echo, 1, echo_program, complete_echo
     dq wc_name, wc_program, COMMAND_PROGRAM, 0, complete_wc
     dq grep_name, grep_program, COMMAND_PROGRAM, 0, complete_grep
+%if CONFIG_TINY_C
+    dq tinyc_name, tinyc_program, COMMAND_PROGRAM, 0, 0
+%endif
     dq cp_name, command_cp, 1, 0, complete_two
     dq mv_name, command_mv, 1, 0, complete_two
     dq ln_name, command_ln, 1, 0, complete_link

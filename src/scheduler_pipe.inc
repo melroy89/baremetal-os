@@ -179,14 +179,10 @@ pipe_transfer:
     je      .write
     cmp     rsi, USER_READ_MAX
     ja      .invalid
-    mov     rax, rdx
-    sub     rax, [rdi + sched_thread.stack_base]
-    mov     ecx, PAGE_SIZE
-    sub     rcx, rax
-    jc      .invalid
-    cmp     rsi, rcx
-    ja      .invalid
-    add     rax, [rdi + sched_thread.user_page]
+    mov     rbx, [rdi + sched_thread.process]
+    call    jobs_pipe_read_buffer
+    test    rax, rax
+    jz      .invalid
     mov     rdi, rax
     mov     edx, [r12 + sched_pipe.used]
     test    edx, edx

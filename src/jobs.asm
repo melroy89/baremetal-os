@@ -4,6 +4,7 @@ default rel
 
 %include "os_constants.inc"
 %include "user_abi.inc"
+%include "tinyc_abi.inc"
 %include "scheduler.inc"
 %include "fat32_cursor.inc"
 %ifdef TEST_IO_CANCEL
@@ -22,6 +23,13 @@ struc job
     .id:        resq 1
     .root:      resq 1
     .pages:     resq JOB_PAGE_COUNT      ; Image, work page, and guarded stacks.
+    .tinyc_kind: resb 1
+    .tinyc_output: resb 1
+    alignb 8
+    .tinyc_source_volume: resq 1
+    .tinyc_source_object: resq 1
+    .tinyc_diagnostic: resb TINYC_DIAG_MAX + 2
+    alignb 8
     .file_offset: resq 1
     .file_size: resq 1
     .file_volume: resq 1
@@ -52,7 +60,8 @@ extern scheduler_refill_output_locked
 extern scheduler_lock, scheduler_unlock
 extern scheduler_parallelism
 extern user_cpu_prepare, user_address_space_init, user_stack_args
-extern user_image_info, user_map_image, user_unmap_image
+extern user_image_info, user_map_image, user_unmap_image, user_map_tinyc_payload
+extern tinyc_image, tinyc_image_end, user_stack_args_at, user_zero_page
 extern user_file_open_at, user_file_read, user_file_close, user_file_absolute_path
 extern user_file_open_with_cursor, user_file_detach, user_fat_read, fat_range_close
 extern user_file_cwd, user_file_check_cwd
@@ -67,7 +76,7 @@ global command_jobs, command_fg, command_kill
 global jobs_file_request, jobs_write_locked, jobs_invalidate_file
 global jobs_invalidate_dir
 global jobs_worker_stack
-global jobs_cpu_checkpoint
+global jobs_cpu_checkpoint, jobs_pipe_read_buffer
 global jobs_shutdown
 global jobs_cancelled_copybacks
 
@@ -83,6 +92,19 @@ jobs_launch:
     test    rax, rax
     jz      .done
     mov     rbx, rax
+    cmp     byte [rbx + job.tinyc_output], 0
+    je      .output
+    test    r12d, r12d
+    jnz     .tinyc_mode
+    cmp     qword [rel redirect_target], 0
+    je      .output
+.tinyc_mode:
+    lea     rdi, [rel tinyc_output_mode]
+    call    console_write_cstr
+    mov     rdi, rbx
+    call    discard_prepared_job
+    jmp     .done
+.output:
     mov     rdi, rbx
     call    prepare_output
     test    rax, rax
@@ -128,6 +150,9 @@ jobs_launch_pipe:
     test    rax, rax
     jz      .release_producer
     mov     r12, rax                   ; Consumer.
+    mov     al, [r12 + job.tinyc_output]
+    or      al, [r13 + job.tinyc_output]
+    jnz     .tinyc_mode
     call    page_alloc
     test    rax, rax
     jz      .out_of_memory
@@ -161,6 +186,10 @@ jobs_launch_pipe:
     mov     rdi, [rbx + sched_pipe.data]
     mov     qword [rbx + sched_pipe.data], 0
     call    page_free
+    jmp     .release_consumer
+.tinyc_mode:
+    lea     rdi, [rel tinyc_output_mode]
+    call    console_write_cstr
     jmp     .release_consumer
 .out_of_memory:
     lea     rdi, [rel oom_text]
@@ -228,7 +257,7 @@ prepare_job:
     push    r13
     push    r14
     push    r15
-    sub     rsp, 32
+    sub     rsp, 48
     mov     [rsp], rdx
     mov     [rsp + 8], rcx
     mov     [rsp + 16], r9
@@ -238,6 +267,17 @@ prepare_job:
     cmp     r9d, IMAGE_TERMINAL
     je      .terminal
     mov     [rsp + 24], r10            ; Entry offset, zero for flat images.
+    mov     dword [rsp + 32], 0
+    cmp     r9d, IMAGE_TINYC
+    jne     .compiler
+    mov     dword [rsp + 32], TINYC_JOB_BYTECODE
+    jmp     .kind
+.compiler:
+    lea     rax, [rel tinyc_image]
+    cmp     rdi, rax
+    jne     .kind
+    mov     dword [rsp + 32], TINYC_JOB_COMPILER
+.kind:
     mov     r12, rdi
     mov     r13d, esi
     call    user_cpu_prepare
@@ -296,6 +336,15 @@ prepare_job:
     xor     eax, eax
     rep     stosq
     mov     [rbx + job.process + sched_process.image_size], r13d
+    mov     eax, [rsp + 32]
+    mov     [rbx + job.tinyc_kind], al
+    cmp     al, TINYC_JOB_COMPILER
+    jne     .name
+    mov     edi, [rsp]
+    mov     rsi, [rsp + 16]
+    call    tinyc_check_output
+    mov     [rbx + job.tinyc_output], al
+.name:
     mov     rsi, [rsp + 8]
     lea     rdi, [rbx + job.name]
 .copy_name:
@@ -336,6 +385,18 @@ prepare_job:
     mov     rdi, [rbx + job.root]
     mov     rsi, [r15]
     call    user_address_space_init
+    cmp     byte [rbx + job.tinyc_kind], 0
+    je      .native_image
+    mov     rdi, [rsp + 8]
+    mov     esi, r13d
+    mov     rdx, [r15]
+    call    tinyc_map_job
+    test    rax, rax
+    jnz     .load_failed
+    mov     eax, [rel tinyc_image + 12]
+    mov     [rsp + 24], rax
+    jmp     .versioned
+.native_image:
     mov     rax, USER_IMAGE_BASE
     cmp     qword [rsp + 24], 0
     je      .mapped
@@ -347,6 +408,7 @@ prepare_job:
     call    user_map_image
     test    rax, rax
     jnz     .load_failed
+.versioned:
     mov     rax, USER_EXEC_BASE
     mov     rdi, [rbx + job.root]
 .mapped:
@@ -410,7 +472,21 @@ prepare_job:
     mov     rdi, [r12 + sched_thread.user_page]
     mov     rsi, [rsp + 16]
     mov     edx, [rsp]
+    cmp     byte [rbx + job.tinyc_kind], 0
+    jne     .tinyc_stack
     call    user_stack_args
+    jmp     .frame
+.tinyc_stack:
+    mov     rax, [rbx + job.root]
+    mov     edi, [rax + 3 * PAGE_SIZE + (TINYC_STACK_SLOT + TINYC_STACK_PAGES - 1) * 8]
+    and     edi, -PAGE_SIZE
+    mov     rcx, USER_IMAGE_BASE + (TINYC_STACK_SLOT + TINYC_STACK_PAGES - 1) * PAGE_SIZE
+    call    user_stack_args_at
+    mov     rcx, USER_IMAGE_BASE + TINYC_STACK_SLOT * PAGE_SIZE
+    mov     [r12 + sched_thread.stack_base], rcx
+    add     rcx, TINYC_STACK_PAGES * PAGE_SIZE
+    mov     [r12 + sched_thread.stack_limit], rcx
+.frame:
     mov     rdi, r12
     mov     rsi, [rbx + sched_process.image_base]
     add     rsi, [rsp + 24]
@@ -420,6 +496,12 @@ prepare_job:
     mov     [rax + SF_RDI], rcx
     mov     rcx, [rax + SF_RSP]
     mov     [rax + SF_RSI], rcx
+    xor     ecx, ecx
+    cmp     byte [rbx + job.tinyc_kind], TINYC_JOB_BYTECODE
+    jne     .entry_mode
+    mov     ecx, 1
+.entry_mode:
+    mov     [rax + SF_RDX], rcx
     mov     qword [r12 + sched_thread.id], 1
     mov     qword [rbx + job.process + sched_process.next_tid], 1
 
@@ -451,7 +533,7 @@ prepare_job:
     call    console_write_cstr
     xor     eax, eax
 .done:
-    add     rsp, 32
+    add     rsp, 48
     pop     r15
     pop     r14
     pop     r13
@@ -473,7 +555,13 @@ release_job_pages:
     call    fat_range_close
     mov     rdi, [rbx + job.root]
     add     rdi, 3 * PAGE_SIZE
+    cmp     byte [rbx + job.tinyc_kind], 0
+    jne     .tinyc
     call    user_unmap_image
+    jmp     .clear
+.tinyc:
+    call    tinyc_unmap_job
+.clear:
     mov     rdi, [rbx + job.root]
     xor     eax, eax
     mov     ecx, JOB_ROOT_BYTES / 8
@@ -877,6 +965,13 @@ release_pipe_job:
     jmp     discard_prepared_job
 
 report_job_result:
+    cmp     byte [rdi + job.tinyc_diagnostic], 0
+    je      .status
+    push    rdi
+    lea     rdi, [rdi + job.tinyc_diagnostic]
+    call    console_write_cstr
+    pop     rdi
+.status:
     mov     rax, [rdi + job.process + sched_process.threads]
     mov     rdx, [rax + sched_thread.status]
     cmp     byte [rax + sched_thread.exit_reason], SCHED_EXIT_CANCEL
@@ -1029,6 +1124,8 @@ jobs_file_request:
     je      .output
     cmp     rax, USER_SYS_OPEN_READ
     je      .open
+    cmp     rax, TINYC_SYS_PUBLISH
+    je      .publish
     cmp     qword [r12 + SF_RDI], USER_FILE_HANDLE
     jne     .invalid
     cmp     byte [rbx + job.file_path], 0
@@ -1115,59 +1212,8 @@ jobs_file_request:
 .open:
     cmp     byte [rbx + job.file_path], 0
     jne     .invalid
-    mov     rsi, [r12 + SF_RSI]
-    lea     rax, [rsi - 1]
-    cmp     rax, LINE_BUF_SIZE - 2
-    ja      .invalid
-    mov     rdx, [r12 + SF_RDI]
-    mov     rdi, r13
-    call    job_io_buffer
-    test    rax, rax
-    jz      .invalid
-    ; Resolve and open on the BSP using a kernel-owned path snapshot.
-    mov     rsi, rax
-    lea     rdi, [rel request_path]
-    mov     rcx, [r12 + SF_RSI]
-    rep     movsb
-    mov     byte [rdi], 0
-    lea     rdi, [rel request_path]
-    mov     rcx, [r12 + SF_RSI]
-    xor     eax, eax
-    repne   scasb
-    je      .invalid
-    lea     rdi, [rel request_path]
-    cmp     byte [rdi], '/'
-    je      .open_path
-    lea     rdi, [rbx + job.cwd]
-    mov     rdx, [rbx + job.cwd_volume]
-    mov     ecx, [rbx + job.cwd_cluster]
-    call    user_file_check_cwd
-    test    rax, rax
-    jnz     .invalid
-    ; Resolve relative operands against the job's launch directory.
-    lea     rsi, [rbx + job.cwd]
-    lea     rdi, [rel absolute_request]
-.cwd:
-    lodsb
-    test    al, al
-    jz      .relative
-    stosb
-    jmp     .cwd
-.relative:
-    mov     al, '/'
-    stosb
-    mov     rax, rdi
-    lea     rdx, [rel absolute_request]
-    sub     rax, rdx
-    mov     rcx, [r12 + SF_RSI]
-    add     rax, rcx
-    cmp     rax, LINE_BUF_SIZE
-    jae     .invalid
-    lea     rsi, [rel request_path]
-    inc     rcx
-    rep     movsb
-    lea     rdi, [rel absolute_request]
-.open_path:
+    call    jobs_operand_path
+    jc      .invalid
     mov     rsi, [r12 + SF_RDX]
     mov     [rbx + job.file_offset], rsi
     lea     rdx, [rbx + job.fat_handle]
@@ -1176,6 +1222,11 @@ jobs_file_request:
     jne     .done
     mov     [rbx + job.file_volume], rdx
     mov     [rbx + job.file_object], rcx
+    cmp     byte [rbx + job.tinyc_output], 0
+    je      .open_size
+    mov     [rbx + job.tinyc_source_volume], rdx
+    mov     [rbx + job.tinyc_source_object], rcx
+.open_size:
     mov     [rbx + job.file_size], r8
     lea     rdi, [rbx + job.file_path]
     call    user_file_absolute_path
@@ -1190,6 +1241,9 @@ jobs_file_request:
 .cancelled_open:
     call    scheduler_unlock
     jmp     .io_error
+.publish:
+    call    tinyc_publish
+    jmp     .done
 .output:
     mov     rsi, [r12 + SF_RSI]
     xor     eax, eax
@@ -1252,6 +1306,68 @@ jobs_file_request:
     pop     rbx
     ret
 
+; rbx = job, r12 = syscall frame, r13 = thread. Return an absolute path
+; in rdi, or carry on invalid memory, spelling, or a stale working directory.
+jobs_operand_path:
+    mov     rsi, [r12 + SF_RSI]
+    lea     rax, [rsi - 1]
+    cmp     rax, LINE_BUF_SIZE - 2
+    ja      .bad
+    mov     rdx, [r12 + SF_RDI]
+    mov     rdi, r13
+    call    job_io_buffer
+    test    rax, rax
+    jz      .bad
+    ; Resolve and open on the BSP using a kernel-owned path snapshot.
+    mov     rsi, rax
+    lea     rdi, [rel request_path]
+    mov     rcx, [r12 + SF_RSI]
+    rep     movsb
+    mov     byte [rdi], 0
+    lea     rdi, [rel request_path]
+    mov     rcx, [r12 + SF_RSI]
+    xor     eax, eax
+    repne   scasb
+    je      .bad
+    lea     rdi, [rel request_path]
+    cmp     byte [rdi], '/'
+    je      .absolute
+    lea     rdi, [rbx + job.cwd]
+    mov     rdx, [rbx + job.cwd_volume]
+    mov     ecx, [rbx + job.cwd_cluster]
+    call    user_file_check_cwd
+    test    rax, rax
+    jnz     .bad
+    ; Resolve relative operands against the job's launch directory.
+    lea     rsi, [rbx + job.cwd]
+    lea     rdi, [rel absolute_request]
+.cwd:
+    lodsb
+    test    al, al
+    jz      .relative
+    stosb
+    jmp     .cwd
+.relative:
+    mov     al, '/'
+    stosb
+    mov     rax, rdi
+    lea     rdx, [rel absolute_request]
+    sub     rax, rdx
+    mov     rcx, [r12 + SF_RSI]
+    add     rax, rcx
+    cmp     rax, LINE_BUF_SIZE
+    jae     .bad
+    lea     rsi, [rel request_path]
+    inc     rcx
+    rep     movsb
+    lea     rdi, [rel absolute_request]
+.absolute:
+    clc
+    ret
+.bad:
+    stc
+    ret
+
 ; BSP only. Release the cursor outside the ready-queue lock.
 jobs_clear_file:
     sub     rsp, 8
@@ -1274,9 +1390,14 @@ jobs_syscall:
     mov     rax, [r12 + SF_RAX]
     cmp     rax, USER_SYS_PRESENT_TEXT
     je      .present
+    cmp     rax, TINYC_SYS_DIAGNOSTIC
+    je      .diagnostic
     cmp     rax, USER_SYS_WORKERS_INIT
     je      .lanes
     jmp     .invalid
+.diagnostic:
+    call    tinyc_save_diagnostic
+    jmp     .done
 .lanes:
     cmp     [rbx + job.process + sched_process.threads], rdi
     jne     .invalid
@@ -1370,6 +1491,17 @@ jobs_write_locked:
     pop     rbx
     ret
 
+; Scheduled stdin accepts the caller's stack page or Tiny C's work page.
+jobs_pipe_read_buffer:
+    cmp     byte [rbx + job.tinyc_kind], 0
+    jne     job_buffer.writable
+    mov     rax, [rdi + sched_thread.stack_base]
+    cmp     rdx, rax
+    jb      job_buffer.invalid
+    cmp     rdx, [rdi + sched_thread.stack_limit]
+    ja      job_buffer.invalid
+    jmp     job_buffer.stack
+
 ; rdi = thread, rbx = job, rdx = user pointer, rsi = length. Resolve the
 ; pinned physical pages even if the caller runs under a different CR3.
 ; The BSP file request and scheduler-locked paths use separate scratch
@@ -1423,6 +1555,8 @@ job_buffer:
 
 ; READ destinations must never point into the now multi-page code region.
 .writable:
+    cmp     byte [rbx + job.tinyc_kind], 0
+    jne     .work
     mov     rax, [rdi + sched_thread.stack_base]
     cmp     rdx, rax
     jb      .work
@@ -1447,6 +1581,8 @@ job_buffer:
 .invalid:
     xor     eax, eax
     ret
+
+%include "jobs_tinyc.inc"
 
 section .rodata
 producer_text: db "Pipe producer: ", 0
