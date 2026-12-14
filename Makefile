@@ -50,7 +50,7 @@ ISO_STARTUP := $(if $(filter y,$(call setting,BUNDLE_STARTUP_SH)),boot/startup.s
 ISO_APPS := $(if $(filter y,$(call setting,APP_HELLO)),hello) \
             $(if $(filter y,$(call setting,APP_HEXDUMP)),hexdump) \
             $(if $(filter y,$(call setting,APP_MANDELBROT)),mandelbrot) $(if $(filter y,$(call setting,APP_EDIT)),edit)
-OBJECTS := $(addprefix $(BUILD)/,$(if $(filter y,$(call setting,USB_KEYBOARD)),xhci.o) acpi.o block.o boot.o cpu.o cpupm.o crc32.o disk.o drivers.o echo.o ext2.o fat32.o gpt.o ip.o jobs.o kernel.o net.o msr.o pages.o pci.o pci_cache.o ramfs.o rtc.o runtime.o scheduler.o smp.o user.o vfs.o \
+OBJECTS := $(addprefix $(BUILD)/,$(if $(filter y,$(call setting,USB_KEYBOARD)),xhci.o xhci_hid.o xhci_classes.o) acpi.o block.o boot.o cpu.o cpupm.o crc32.o disk.o drivers.o echo.o ext2.o fat32.o gpt.o ip.o jobs.o kernel.o net.o msr.o pages.o pci.o pci_cache.o ramfs.o rtc.o runtime.o scheduler.o smp.o user.o vfs.o \
            $(if $(filter y,$(call setting,ATA)),ata.o) \
            $(if $(filter y,$(call setting,NVME) $(call setting,AHCI)),native_disk.o) \
            $(if $(filter y,$(call setting,NVME)),nvme.o) \
@@ -132,6 +132,7 @@ $(BUILD)/%.o: src/%.asm src/os_constants.inc | $(BUILD)
 $(BUILD)/stream-%: apps/stream.asm src/user_abi.inc src/crc32_algorithm.inc | $(BUILD)
 	$(NASM) -f bin -Isrc/ -DSTREAM_$* $< -o $@
 
+$(BUILD)/xhci.o $(BUILD)/xhci_hid.o: src/xhci.inc
 $(BUILD)/kernel.o: $(BUILD)/stream-echo $(BUILD)/stream-cat $(BUILD)/stream-crc32 src/shell_workspace.inc $(BUILD)/build_id.inc $(BUILD)/wc $(BUILD)/grep src/completion.inc src/completion_operand.inc src/source.inc src/user_abi.inc
 $(BUILD)/cpupm.o $(BUILD)/block.o $(BUILD)/boot.o $(BUILD)/drivers.o $(BUILD)/kernel.o $(BUILD)/net.o: $(KERNEL_CONFIG)
 $(BUILD)/boot.o $(BUILD)/scheduler-boot.o: src/uefi_handoff.inc src/mmio.inc
@@ -188,7 +189,7 @@ os-check: $(KERNEL)
 	readelf -l $(KERNEL)
 
 # Start the longer suites first when running with parallel make.
-test: test-i219 test-net-parser test-tinyc test-http test-native-storage test-pci-mmio test-map-cache test-pci-cache test-workspace test-cpupm-config test-wrap test-uefi test-cpupm test-edit os-check test-ext2 test-storage test-network test-console-and-storage test-source test-acpi-power test-boot test-pages test-smp test-ramfs test-user test-hexdump test-tftp test-mandelbrot test-scheduler test-jobs test-pipe test-redirect test-virtio-blk test-reboot test-framebuffer
+test: test-i219 test-net-parser test-xhci-core test-tinyc test-http test-native-storage test-pci-mmio test-map-cache test-pci-cache test-workspace test-cpupm-config test-wrap test-uefi test-cpupm test-edit os-check test-ext2 test-storage test-network test-console-and-storage test-source test-acpi-power test-boot test-pages test-smp test-ramfs test-user test-hexdump test-tftp test-mandelbrot test-scheduler test-jobs test-pipe test-redirect test-virtio-blk test-reboot test-framebuffer
 
 .PHONY: bench-workspace test-workspace test-pci-cache test-map-cache
 test-map-cache: $(BUILD)/map-cache-test
@@ -326,6 +327,21 @@ test-tinyc: $(KERNEL) $(BUILD)/edit $(BUILD)/user-fixture-spin
 	printf 'TINY_C=y\n' > "$(TINYC_TEST_BUILD)/config"
 	+$(MAKE) BUILD="$(TINYC_TEST_BUILD)" CONFIG="$(TINYC_TEST_BUILD)/config" os
 	bash tests/tinyc_boot.sh "$(TINYC_TEST_BUILD)" "$(BUILD)"
+
+.PHONY: test-xhci test-xhci-core
+test-xhci-core: $(BUILD)/xhci-test
+	$(BUILD)/xhci-test
+
+test-xhci: test-xhci-core $(KERNEL) $(BUILD)/baremetal-os-uefi.img
+	bash tests/usb_keyboard_boot.sh "$(BUILD)" uefi
+
+$(BUILD)/xhci-fixture.o $(BUILD)/xhci-hid-fixture.o: tests/xhci_fixture.asm src/xhci.asm src/xhci_hid.asm src/xhci.inc | $(BUILD)
+	$(NASM) -f elf64 -Isrc/ $(XHCI_FIXTURE) $< -o $@
+
+$(BUILD)/xhci-hid-fixture.o: XHCI_FIXTURE := -DTEST_HID
+
+$(BUILD)/xhci-test: $(BUILD)/xhci-fixture.o $(BUILD)/xhci-hid-fixture.o $(BUILD)/xhci_classes.o tests/xhci_test.c
+	$(HOSTCC) -O2 -Wall -Wextra -no-pie $^ -o $@
 
 test-edit: $(KERNEL) $(BUILD)/edit.tar
 	bash tests/edit_boot.sh "$(BUILD)"
