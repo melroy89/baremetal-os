@@ -687,7 +687,7 @@ $(BUILD)/net-irq.elf64 $(BUILD)/net-poll.elf64: %.elf64: %.o $(OBJECTS) src/link
 $(BUILD)/net-irq.elf $(BUILD)/net-poll.elf: %.elf: %.elf64
 	$(OBJCOPY) --strip-all -O elf32-i386 $< $@
 
-.PHONY: test-i219
+.PHONY: test-i219 test-network-e1000e
 test-i219: $(BUILD)/i219-fixture
 	$(BUILD)/i219-fixture unmatched
 	$(BUILD)/i219-fixture reset-timeout
@@ -696,7 +696,7 @@ test-i219: $(BUILD)/i219-fixture
 
 $(BUILD)/i219-fixture-config/kernel_config.inc: Makefile | $(BUILD)
 	mkdir -p "$(@D)"
-	printf '%%define CONFIG_%s\n' 'I219 1' 'E1000 0' 'VIRTIO_NET 0' 'VIRTIO_BLK 0' 'RTL8168H 0' > "$@"
+	printf '%%define CONFIG_%s\n' 'I219 1' 'E1000 1' 'VIRTIO_NET 0' 'VIRTIO_BLK 0' 'RTL8168H 0' > "$@"
 
 $(BUILD)/i219-fixture.o: src/net.asm src/i219.inc src/os_constants.inc $(BUILD)/i219-fixture-config/kernel_config.inc
 	$(NASM) -f elf64 -Isrc/ -I$(BUILD)/i219-fixture-config/ $< -o $@
@@ -714,7 +714,7 @@ $(BUILD)/net-parser-fixture.o: tests/net_parser_fixture.asm src/ip.asm $(IP_INCL
 $(BUILD)/net-parser: $(BUILD)/net-parser-fixture.o tests/net_parser_peer.c
 	$(HOSTCC) -O2 -Wall -Wextra $^ -o $@
 
-test-network: test-network-dhcp-e1000 test-network-dhcp-virtio test-network-e1000 test-network-virtio
+test-network: test-network-dhcp-e1000 test-network-dhcp-virtio test-network-e1000 test-network-e1000e test-network-virtio
 
 # The DHCP lease timers can run alongside the I/O tests on private QEMU sockets.
 test-network-dhcp-e1000 test-network-dhcp-virtio: test-network-%: $(BUILD)/network-fixture.elf
@@ -722,6 +722,12 @@ test-network-dhcp-e1000 test-network-dhcp-virtio: test-network-%: $(BUILD)/netwo
 
 test-network-e1000: $(KERNEL) $(BUILD)/dns-fault.elf
 	bash tests/network_boot.sh "$(BUILD)" e1000
+
+test-network-e1000e: $(KERNEL) $(BUILD)/i219-fixture
+	$(BUILD)/i219-fixture e1000e-eeprom
+	$(BUILD)/i219-fixture e1000e-eeprom-timeout
+	$(BUILD)/i219-fixture e1000e-invalid-mac
+	bash tests/network_boot.sh "$(BUILD)" e1000e
 
 test-network-virtio: $(KERNEL) $(BUILD)/virtio-queue.elf $(BUILD)/virtio-retry.elf
 	bash tests/network_boot.sh "$(BUILD)" virtio

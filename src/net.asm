@@ -12,6 +12,9 @@ default rel
 %define CONFIG_INTEL_DMA (CONFIG_E1000 || CONFIG_I219)
 
 %define E1000_ID    0x100E8086
+%define E1000E_ID   0x10D38086
+%define REG_EERD    0x0014
+%define EERD_WAIT_NS 100000000
 %define PCI_CMD     4
 %define REG_CTRL    0x0000
 %define REG_STATUS  0x0008
@@ -203,6 +206,10 @@ command_net:
 %endif
 %if CONFIG_E1000
     lea     rdi, [rel e1000_driver]
+    cmp     dword [rel e1000_pci_id], E1000E_ID
+    jne     .intel_label
+    lea     rdi, [rel e1000e_driver]
+.intel_label:
 %endif
 %if CONFIG_E1000 && CONFIG_VIRTIO_NET
     cmp     byte [rel backend], NET_VIRTIO
@@ -302,13 +309,28 @@ require_link:
     ret
 
 %if CONFIG_E1000
-find_nic:
-    xor     eax, eax
+e1000_probe:
     cmp     esi, E1000_ID
+    je      .match
+    xor     eax, eax
+    cmp     esi, E1000E_ID
     jne     .done
-    mov     [rel nic_bdf], edi
-    inc     eax
+.match:
+    push    rdx
+    call    e1000_configure
+    pop     rdx
+    test    rax, rax
+    jz      .ready
+    cmp     qword [rdx], 1
+    jne     .next
+    mov     [rdx], rax
+.next:
+    xor     eax, eax
 .done:
+    ret
+.ready:
+    mov     qword [rdx], 0
+    mov     eax, 1
     ret
 %endif
 
@@ -422,22 +444,24 @@ net_shutdown:
 
 %if CONFIG_E1000
 e1000_init:
-    cmp     qword [rel nic_mmio], 0
-    jne     .ready
+    push    1
+    lea     rdi, [rel e1000_probe]
+    mov     rsi, rsp
+    xor     edx, edx
+    cmp     byte [rel net_boot_probe], 0
+    sete    dl
+    call    pci_driver_walk
+    pop     rax
+    ret
+
+e1000_configure:
     push    rbx
     push    r12
     push    r13
     push    r14
     push    r15
-    lea     rdi, [rel find_nic]
-    xor     esi, esi
-    xor     edx, edx
-    cmp     byte [rel net_boot_probe], 0
-    sete    dl
-    call    pci_driver_walk
-    cmp     eax, 1
-    jne     .missing
-    mov     edi, [rel nic_bdf]
+    mov     [rel nic_bdf], edi
+    mov     [rel e1000_pci_id], esi
     mov     esi, PCI_CMD
     call    pci_config_read32
     movzx   r15d, ax
@@ -458,15 +482,7 @@ e1000_init:
     call    set_command
     mov     dword [rbx + REG_IMC], -1
     mov     r12d, [rbx + REG_RAL]
-    mov     r13d, [rbx + REG_RAH]
-    mov     eax, r12d
-    or      ax, r13w
-    test    eax, eax
-    jz      .bad_mac
-    test    r12b, 1
-    jnz     .bad_mac
-    mov     [rel nic_mac], r12d
-    mov     [rel nic_mac + 4], r13w
+    movzx   r13d, word [rbx + REG_RAH]
     mov     eax, [rbx + REG_CTRL]
     or      eax, 1 << 26               ; Controller reset
     mov     [rbx + REG_CTRL], eax
@@ -474,20 +490,34 @@ e1000_init:
     lea     r14, [rax + NET_WAIT_NS]
 .reset_wait:
     test    dword [rbx + REG_CTRL], 1 << 26
-    jz      .allocate
+    jz      .reset_done
     call    timer_ns
     cmp     rax, r14
     jb      .reset_wait
     lea     r13, [rel reset_timeout]
     jmp     .restore
 
-.allocate:
+.reset_done:
+    mov     eax, [rbx + REG_RAL]
+    movzx   ecx, word [rbx + REG_RAH]
+    call    intel_mac_valid
+    jnc     .mac
+    mov     eax, r12d
+    mov     ecx, r13d
+    call    intel_mac_valid
+    jnc     .mac
+    call    e1000_read_mac
+    jc      .bad_mac
+.mac:
+    mov     [rel nic_mac], eax
+    mov     [rel nic_mac + 4], cx
     call    intel_prepare_rings
     test    rax, rax
     jnz     .ring_error
     mov     dword [rbx + REG_TIPG], 0x0060200A
     mov     eax, [rbx + REG_CTRL]
-    or      eax, 1 << 6                ; Set link up
+    and     eax, ~((1 << 31) | (1 << 30) | (1 << 3))
+    or      eax, (1 << 6) | (1 << 5)   ; Link up, enable auto speed detection.
     mov     [rbx + REG_CTRL], eax
     mfence
     mov     edx, r15d
@@ -510,11 +540,9 @@ e1000_init:
     call    set_command
     mov     rax, r13
     jmp     .done
-.missing:
-    mov     eax, 1
-    jmp     .done
 .bad_bar:
     mov     edx, r15d
+    and     edx, ~4
     call    set_command
     lea     rax, [rel unsupported_bar]
 .done:
@@ -524,12 +552,81 @@ e1000_init:
     pop     r12
     pop     rbx
     ret
-.ready:
-    xor     eax, eax
+
+; EEPROM MAC fallback, adapted from the upstream llm.asm e1000 driver.
+; rbx = MMIO, eax:ecx = address on success, CF = failure.
+e1000_read_mac:
+    push    r12
+    push    r13
+    push    r14
+    sub     rsp, 16
+    xor     r12d, r12d
+    xor     r13d, r13d
+.word:
+    mov     eax, r12d
+    mov     r14d, 1 << 4              ; 82540EM: address at bit 8, DONE at bit 4.
+    cmp     dword [rel e1000_pci_id], E1000E_ID
+    jne     .legacy
+    shl     eax, 2                    ; 82574L: address at bit 2, DONE at bit 1.
+    mov     r14d, 1 << 1
+    jmp     .start
+.legacy:
+    shl     eax, 8
+.start:
+    or      eax, 1
+    mov     [rbx + REG_EERD], eax
+    call    timer_ns
+    add     rax, EERD_WAIT_NS
+    mov     [rsp], rax
+.poll:
+    mov     eax, [rbx + REG_EERD]
+    cmp     eax, -1
+    je      .failed
+    test    eax, r14d
+    jnz     .complete
+    pause
+    call    timer_ns
+    cmp     rax, [rsp]
+    jb      .poll
+.failed:
+    stc
+    jmp     .done
+.complete:
+    shr     eax, 16
+    cmp     r12d, 2
+    je      .assemble
+    mov     ecx, r12d
+    shl     ecx, 4
+    shl     eax, cl
+    or      r13d, eax
+    inc     r12d
+    jmp     .word
+.assemble:
+    mov     ecx, eax
+    mov     eax, r13d
+    call    intel_mac_valid
+.done:
+    lea     rsp, [rsp + 16]
+    pop     r14
+    pop     r13
+    pop     r12
     ret
 %endif
 
 %if CONFIG_INTEL_DMA
+; eax and cx contain six MAC bytes. Reject empty and group addresses.
+intel_mac_valid:
+    test    al, 1
+    jnz     .invalid
+    mov     edx, eax
+    or      edx, ecx
+    jz      .invalid
+    clc
+    ret
+.invalid:
+    stc
+    ret
+
 ; rbx = Intel MMIO. Allocate the shared descriptor layout and program
 ; ring addresses with transmit, receive and PCI bus mastering stopped.
 intel_prepare_rings:
@@ -1278,6 +1375,7 @@ irq_active:  db "RX wakeup: PCI interrupt", 10, 0
 raw_only:        db "Raw Ethernet commands require net off.", 10, 0
 %if CONFIG_E1000
 e1000_driver:    db "Driver: e1000", 10, 0
+e1000e_driver:   db "Driver: e1000e", 10, 0
 %endif
 %if CONFIG_VIRTIO_NET
 virtio_driver:   db "Driver: virtio-net", 10, 0
@@ -1332,6 +1430,9 @@ net_mac:
 nic_mac:     resb 6
 ether_type:  resw 1
 nic_bdf:     resd 1
+%if CONFIG_E1000
+e1000_pci_id: resd 1
+%endif
 %if CONFIG_INTEL_DMA
 rx_next:     resd 1
 tx_next:     resd 1

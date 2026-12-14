@@ -13,6 +13,7 @@ enum {
     PCI_INTX_MASK = 1 << 10,
     CTRL = 0,
     STATUS = 8,
+    EERD = 0x14,
     CTRL_EXT = 0x18,
     MDIC = 0x20,
     RCTL = 0x100,
@@ -59,7 +60,7 @@ const char ip_usage[] = "";
 const char ramfs_not_found[] = "";
 unsigned char ip_mode;
 
-static volatile uint32_t regs[0x6000 / 4];
+static volatile uint32_t regs[0x20000 / 4];
 static _Alignas(4096) unsigned char dma_pages[6][4096];
 static uint32_t device = 0x15bb8086;
 static uint32_t command = PCI_DECODE | PCI_DMA;
@@ -69,6 +70,13 @@ static unsigned dma_enables;
 static unsigned pages_in_use;
 static unsigned page_limit = 6;
 static int reset_stuck;
+static int eeprom_timeout, eeprom_invalid;
+static unsigned eeprom_reads;
+
+static int is_e1000e(void)
+{
+    return device == 0x10d38086;
+}
 
 int pci_driver_walk(int (*visit)(unsigned, uint32_t, void *), void *context,
                     unsigned exhaustive)
@@ -107,11 +115,12 @@ void pci_config_write16(unsigned bdf, unsigned offset, unsigned value)
     }
     assert(offset == PCI_COMMAND);
     if (value & PCI_DMA) {
-        assert((value & (PCI_DECODE | PCI_INTX_MASK)) == (PCI_DECODE | PCI_INTX_MASK));
+        assert(value & PCI_DECODE);
+        assert(is_e1000e() || (value & PCI_INTX_MASK));
         assert((regs[RCTL / 4] & 2) == 0 && (regs[TCTL / 4] & 2) == 0);
         assert(regs[RDLEN / 4] == 128 && regs[TDLEN / 4] == 128);
         assert(regs[RDBAL / 4] != 0 && regs[TDBAL / 4] != 0);
-        if (!dma_enables++) {
+        if (!dma_enables++ && !is_e1000e()) {
             const struct descriptor *dummy = (void *)(uintptr_t)regs[TDBAL / 4];
             assert(dummy->length == 512 && dummy->address != 0);
             assert(regs[RDT / 4] == 0);
@@ -139,6 +148,12 @@ uint64_t timer_ns(void)
         assert(!(command & PCI_DMA));
         if (!reset_stuck)
             regs[CTRL / 4] &= ~CTRL_RESET;
+    }
+    if (is_e1000e() && regs[EERD / 4] && !(regs[EERD / 4] & 2) && !eeprom_timeout) {
+        static const uint16_t mac_words[] = {0x5452, 0x1200, 0x5634};
+        unsigned word = (regs[EERD / 4] >> 2) & 0x3fff;
+        assert(word == eeprom_reads++ && word < 3);
+        regs[EERD / 4] |= 2 | ((uint32_t)(eeprom_invalid ? 0 : mac_words[word]) << 16);
     }
     if (flush_required && (command & PCI_DMA) && regs[TDT / 4] == 1)
         flush_required = 0;
@@ -196,6 +211,29 @@ static void check_frames(void)
     assert(rx[0].status == 0 && regs[RDT / 4] == 0);
 }
 
+static void check_e1000e(const char *scenario)
+{
+    device = 0x10d38086;
+    power_state = 0;
+    regs[RAL / 4] = 0;
+    regs[RAH / 4] = 0;
+    eeprom_timeout = !strcmp(scenario, "e1000e-eeprom-timeout");
+    eeprom_invalid = !strcmp(scenario, "e1000e-invalid-mac");
+    const char *error = net_init();
+    if (eeprom_timeout || eeprom_invalid) {
+        assert(error && strstr(error, "no valid station address"));
+        assert(!(command & PCI_DMA) && pages_in_use == 0 && dma_enables == 0);
+        assert(eeprom_reads == (eeprom_timeout ? 0 : 3));
+        return;
+    }
+    assert(!strcmp(scenario, "e1000e-eeprom"));
+    assert(!error && eeprom_reads == 3 && dma_enables == 1);
+    assert(regs[RAL / 4] == 0x12005452 && regs[RAH / 4] == 0x80005634);
+    check_frames();
+    net_shutdown();
+    assert(!(command & PCI_DMA) && regs[RCTL / 4] == 0 && regs[TCTL / 4] == 0);
+}
+
 int main(int argc, char **argv)
 {
     assert(argc == 2);
@@ -203,7 +241,9 @@ int main(int argc, char **argv)
     regs[TDLEN / 4] = 128;              /* Rings previously supplied by firmware. */
     regs[RAL / 4] = 0x12005452;
     regs[RAH / 4] = 0x80005634;
-    if (!strcmp(argv[1], "unmatched")) {
+    if (!strncmp(argv[1], "e1000e-", 7)) {
+        check_e1000e(argv[1]);
+    } else if (!strcmp(argv[1], "unmatched")) {
         device = 0x125b8086;            /* I226 is a different controller. */
         assert(net_init() != NULL && dma_enables == 0 && power_state == 3);
     } else if (!strcmp(argv[1], "reset-timeout")) {
@@ -225,5 +265,5 @@ int main(int argc, char **argv)
         assert(!(command & PCI_DMA) && !(regs[CTRL_EXT / 4] & DRV_LOAD));
         assert(regs[RCTL / 4] == 0 && regs[TCTL / 4] == 0);
     }
-    printf("Intel PCH Ethernet fixture passed: %s\n", argv[1]);
+    printf("Intel Ethernet fixture passed: %s\n", argv[1]);
 }

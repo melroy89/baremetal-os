@@ -22,7 +22,7 @@ BEGIN {
     option("VIRTIO_NET", "Drivers", "VirtIO network", "y",
            "Include the virtio-net driver for modern virtual network adapters.")
     option("E1000", "Drivers", "Intel E1000", "y",
-           "Include the Intel 82540EM Ethernet driver used by QEMU's e1000 adapter.")
+           "Include the Intel 82540EM and 82574L Ethernet driver used by QEMU's e1000 and e1000e adapters.")
     option("RTL8168H", "Drivers", "Realtek RTL8168H / RTL8111H", "n",
            "Include the polling Ethernet driver for Realtek MAC revision 0x541.")
     option("I219", "Drivers", "Intel I217 / I218 / I219 Ethernet", "n",

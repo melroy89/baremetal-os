@@ -110,8 +110,13 @@ truncate -s 52M "$files/disk"
 sgdisk -n 1:2048:+40M -n 2:0:+8M "$files/disk" >/dev/null
 dd if="$files/fat" of="$files/disk" bs=1M seek=1 conv=sparse,notrunc status=none
 dd if="$files/ext" of="$files/disk" bs=1M seek=41 conv=sparse,notrunc status=none
-run_guest 'HTTP to RAM, FAT32 and ext2' 2 64M check_http -kernel "$build/baremetal-os.elf" \
-    -drive "file=$files/disk,if=ide,format=raw" -netdev user,id=n -device virtio-net-pci,netdev=n,disable-legacy=on
+case ${HTTP_TEST_ADAPTER:-virtio} in
+    virtio) adapter=virtio-net-pci,disable-legacy=on ;;
+    e1000|e1000e) adapter=$HTTP_TEST_ADAPTER ;;
+    *) printf 'Unsupported HTTP test adapter: %s\n' "$HTTP_TEST_ADAPTER" >&2; exit 2 ;;
+esac
+run_guest "HTTP to RAM, FAT32 and ext2 on $adapter" 2 64M check_http -kernel "$build/baremetal-os.elf" \
+    -drive "file=$files/disk,if=ide,format=raw" -netdev user,id=n -device "$adapter,netdev=n"
 dd if="$files/disk" of="$files/fat" bs=1M skip=1 count=40 status=none
 dd if="$files/disk" of="$files/ext" bs=1M skip=41 count=8 status=none
 fsck.fat -n "$files/fat" >/dev/null

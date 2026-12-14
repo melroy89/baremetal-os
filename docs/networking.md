@@ -1,6 +1,6 @@
 # Ethernet and IPv4
 
-Attach a modern `virtio-net` or QEMU `e1000` adapter. The kernel prefers a usable `virtio-net` device and starts DHCP in the background once the selected adapter initializes. Use `net info` to check the driver, RX wakeup mode, and IP address. On QEMU’s PC machine, a supported PCI interrupt wakes the guest for received packets. The driver uses timer polling when the firmware route is unavailable.
+Attach a modern `virtio-net`, QEMU `e1000` (Intel 82540EM), or QEMU `e1000e` (Intel 82574L) adapter. The kernel prefers a usable `virtio-net` device and starts DHCP in the background once the selected adapter initializes. Use `net info` to check the driver, RX wakeup mode, and IP address. On QEMU’s PC machine, a supported PCI interrupt wakes the guest for received packets. The driver uses timer polling when the firmware route is unavailable.
 
 For physical hardware, optional Intel I217/I218/I219 and Realtek RTL8168H/RTL8111H drivers are available under **Drivers** in `make menuconfig`.
 
@@ -21,7 +21,7 @@ For physical hardware, optional Intel I217/I218/I219 and Realtek RTL8168H/RTL811
 
 ## Try IPv4 in QEMU
 
-For direct boot with QEMU's user network, replace `-nic none` with `-netdev user,id=net0 -device virtio-net-pci,netdev=net0,disable-legacy=on`. For `e1000`, use `-nic user,model=e1000`. Wait for `net info` to show an IPv4 address before running the ping.
+For direct boot with QEMU's user network, replace `-nic none` with `-netdev user,id=net0 -device virtio-net-pci,netdev=net0,disable-legacy=on`. For Intel Ethernet, use `-nic user,model=e1000` or `-nic user,model=e1000e`. Wait for `net info` to show an IPv4 address before running the ping.
 
 ```sh
 net info

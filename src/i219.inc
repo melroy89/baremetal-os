@@ -228,11 +228,11 @@ i219_probe:
 
     mov     eax, [r14 + RAL0]
     movzx   ecx, word [r14 + RAH0]
-    call    i219_valid_mac
+    call    intel_mac_valid
     jnc     .mac
     mov     eax, [rsp + 8]
     movzx   ecx, word [rsp + 12]
-    call    i219_valid_mac
+    call    intel_mac_valid
     lea     rbx, [rel i219_bad_mac]
     jc      .stop
 .mac:
@@ -691,19 +691,6 @@ i219_pch_phy_wake:                            ; FreeBSD e1000_disable_ulp_lpt_lp
     pop     rcx
     pop     rbx
     pop     rax
-    ret
-
-; eax:ecx = first four and last two MAC bytes respectively.
-i219_valid_mac:
-    test    al, 1
-    jnz     .invalid
-    mov     edx, eax
-    or      edx, ecx
-    jz      .invalid
-    clc
-    ret
-.invalid:
-    stc
     ret
 
 section .rodata

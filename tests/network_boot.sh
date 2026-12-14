@@ -124,7 +124,7 @@ check_irq() {
 
 suite=${2:-all}
 case $suite in
-    all|e1000|virtio|dhcp-e1000|dhcp-virtio|irq) ;;
+    all|e1000|e1000e|virtio|dhcp-e1000|dhcp-virtio|irq) ;;
     *) printf 'Unknown network test suite: %s\n' "$suite" >&2; exit 2 ;;
 esac
 
@@ -139,7 +139,7 @@ printf '\000\000\000\074\122\124\000\022\064\126\122\124\000\253\315\357\210\265
 run_adapter() {
     local nic_model=$1 check=$2 adapter driver
     case $nic_model in
-        e1000) adapter=e1000 driver=e1000 ;;
+        e1000|e1000e) adapter=$nic_model driver=$nic_model ;;
         virtio) adapter=virtio-net-pci,disable-legacy=on driver=virtio-net ;;
     esac
     local -a stream=(
@@ -160,8 +160,10 @@ run_adapter() {
 
 if [[ $suite == irq ]]; then
     fixture=net-irq run_adapter e1000 check_irq
+    fixture=net-irq run_adapter e1000e check_irq
     fixture=net-irq run_adapter virtio check_irq
     fixture=net-poll run_adapter e1000 check_irq
+    fixture=net-poll run_adapter e1000e check_irq
     exit
 fi
 
@@ -243,6 +245,12 @@ run_e1000() {
         -netdev "stream,id=wire,server=on,addr.type=unix,addr.path=$files/wire"
 }
 
+run_e1000e() {
+    driver=e1000e run_guest 'automatic DHCP on e1000e' 1 64M check_boot_dhcp \
+        -machine pc -kernel "$kernel" -device e1000e,netdev=wire -netdev user,id=wire
+    run_adapter e1000e check_network
+}
+
 run_virtio() {
     run_adapter virtio check_network
     run_guest 'virtio initialization falls back to e1000' 1 64M check_fallback -machine pc -kernel "$kernel" \
@@ -265,10 +273,12 @@ run_virtio() {
 case $suite in
     all)
         run_e1000
+        run_e1000e
         run_virtio
         run_adapter e1000 check_dhcp
         run_adapter virtio check_dhcp
         ;;
     e1000) run_e1000 ;;
+    e1000e) run_e1000e ;;
     virtio) run_virtio ;;
 esac
