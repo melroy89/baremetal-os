@@ -10,7 +10,7 @@ Bare Metal OS is a small operating system written in x86-64 assembly and designe
 - Preemptive multicore scheduling for ring 3 programs up to 64 KiB, with job control via `&`, `jobs`, `fg`, and `kill`.
 - VirtIO Block, NVMe, SATA AHCI and IDE/ATA storage with GPT partitions, writable ext2 and FAT32, and a built-in RAM filesystem with files up to 64 MiB.
 - Browse multiple mounted volumes with `cd` and `ls`, read files with `cat`, and copy them between volumes with `cp`.
-- IPv4 networking with `virtio-net` and Intel `e1000` adapters, including DHCP, DNS, `ping`, TFTP transfers over UDP and HTTP downloads over TCP.
+- IPv4 networking with DHCP, DNS, `ping`, TFTP and HTTP. Supports `virtio-net`, `e1000`, `e1000e` and [optional physical Ethernet drivers](docs/networking.md).
 - Tools to inspect CPUs, effective clock frequency, memory, and PCI devices.
 - Optional `make menuconfig` to select network and storage drivers, set DHCP startup behaviour, and bundle apps into the bootable ISO.
 
@@ -122,9 +122,9 @@ With no saved configuration, `make` builds the standard ELF.
 
 Run `make menuconfig`, press **F3** to choose a preset, save to `.config` with **F10**, and run `make` again. This optional editor requires Rust 1.88 or newer and Cargo. Configuration files use one `KEY=y` or `KEY=n` per line.
 
-- **Default** enables IDE/ATA, VirtIO Block, NVMe and SATA AHCI for storage, plus VirtIO and Intel e1000 for networking.
+- **Default** enables IDE/ATA, VirtIO Block, NVMe and SATA AHCI for storage, plus `virtio-net`, `e1000` and `e1000e` for networking.
 - **QEMU** uses VirtIO for storage and networking and disables physical CPU boost control.
-- **Full image** enables every storage and network driver, including IDE/ATA and Realtek RTL8168H, and builds an ISO with all apps. The startup script remains opt-in.
+- **Full image** enables all storage and network drivers, including Intel I217/I218/I219 and Realtek RTL8168H, and builds an ISO with all apps. The startup script remains opt-in.
 
 IDE/ATA is enabled by default for compatibility. Saved configurations with `ATA=n` keep it disabled. Enable **Drivers → IDE/ATA storage** to restore it.
 
