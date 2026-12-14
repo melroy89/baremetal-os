@@ -49,23 +49,19 @@ int main(void) {
 C
 printf BMTCEX01 > "$files/truncated"
 printf BMTCEX02 > "$files/version"
-python3 - "$files" <<'PY'
-import pathlib
-import struct
-import sys
-
-folder = pathlib.Path(sys.argv[1])
 # A structurally valid image with a HALT instruction.
-valid = struct.pack("<8sIIIIII16x", b"BMTCEX01", 1, 16, 0, 0, 0, 0)
-(folder / "valid").write_bytes(valid)
-(folder / "bad-length").write_bytes(valid[:-1])
-(folder / "bad-entry").write_bytes(valid[:16] + struct.pack("<I", 1) + valid[20:])
-(folder / "bad-opcode").write_bytes(valid[:24] + b"\xff" * 4 + valid[28:])
-# A source that emits a bytecode executable spanning multiple pages.
-(folder / "large.c").write_text(
-    "int main(void) { int x = 0;\n" + "x++;\n" * 580 + "return x == 580 ? 0 : 1; }\n"
-)
-PY
+{ printf 'BMTCEX01\001\000\000\000\020'; head -c 35 /dev/zero; } > "$files/valid"
+head -c 47 "$files/valid" > "$files/bad-length"
+cp "$files/valid" "$files/bad-entry"
+printf '\001' | dd of="$files/bad-entry" bs=1 seek=16 conv=notrunc status=none
+cp "$files/valid" "$files/bad-opcode"
+printf '\377\377\377\377' | dd of="$files/bad-opcode" bs=1 seek=24 conv=notrunc status=none
+# Emit a source whose compiled image spans multiple pages.
+{
+    printf 'int main(void) { int x = 0;\n'
+    printf 'x++;\n%.0s' {1..580}
+    printf 'return x == 580 ? 0 : 1; }\n'
+} > "$files/large.c"
 tar --format=ustar -cf "$files/apps.tar" -C "$files" \
     edit spin upper.c args.c fail.c div.c oob.c loop.c sector.c concurrent.c large.c valid truncated version bad-entry bad-length bad-opcode
 

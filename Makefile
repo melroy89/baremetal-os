@@ -188,7 +188,7 @@ os-check: $(KERNEL)
 	readelf -l $(KERNEL)
 
 # Start the longer suites first when running with parallel make.
-test: test-tinyc test-http test-native-storage test-pci-mmio test-map-cache test-pci-cache test-workspace test-cpupm-config test-wrap test-uefi test-cpupm test-edit os-check test-ext2 test-storage test-network test-console-and-storage test-source test-acpi-power test-boot test-pages test-smp test-ramfs test-user test-hexdump test-tftp test-mandelbrot test-scheduler test-jobs test-pipe test-redirect test-virtio-blk test-reboot test-framebuffer
+test: test-i219 test-net-parser test-tinyc test-http test-native-storage test-pci-mmio test-map-cache test-pci-cache test-workspace test-cpupm-config test-wrap test-uefi test-cpupm test-edit os-check test-ext2 test-storage test-network test-console-and-storage test-source test-acpi-power test-boot test-pages test-smp test-ramfs test-user test-hexdump test-tftp test-mandelbrot test-scheduler test-jobs test-pipe test-redirect test-virtio-blk test-reboot test-framebuffer
 
 .PHONY: bench-workspace test-workspace test-pci-cache test-map-cache
 test-map-cache: $(BUILD)/map-cache-test
@@ -686,6 +686,33 @@ $(BUILD)/net-irq.elf64 $(BUILD)/net-poll.elf64: %.elf64: %.o $(OBJECTS) src/link
 
 $(BUILD)/net-irq.elf $(BUILD)/net-poll.elf: %.elf: %.elf64
 	$(OBJCOPY) --strip-all -O elf32-i386 $< $@
+
+.PHONY: test-i219
+test-i219: $(BUILD)/i219-fixture
+	$(BUILD)/i219-fixture unmatched
+	$(BUILD)/i219-fixture reset-timeout
+	$(BUILD)/i219-fixture allocation-failure
+	$(BUILD)/i219-fixture frames
+
+$(BUILD)/i219-fixture-config/kernel_config.inc: Makefile | $(BUILD)
+	mkdir -p "$(@D)"
+	printf '%%define CONFIG_%s\n' 'I219 1' 'E1000 0' 'VIRTIO_NET 0' 'VIRTIO_BLK 0' 'RTL8168H 0' > "$@"
+
+$(BUILD)/i219-fixture.o: src/net.asm src/i219.inc src/os_constants.inc $(BUILD)/i219-fixture-config/kernel_config.inc
+	$(NASM) -f elf64 -Isrc/ -I$(BUILD)/i219-fixture-config/ $< -o $@
+
+$(BUILD)/i219-fixture: $(BUILD)/i219-fixture.o tests/i219_peer.c
+	$(HOSTCC) -O2 -Wall -Wextra -no-pie -Wl,-z,noexecstack $^ -o $@
+
+.PHONY: test-net-parser
+test-net-parser: $(BUILD)/net-parser
+	$(BUILD)/net-parser
+
+$(BUILD)/net-parser-fixture.o: tests/net_parser_fixture.asm src/ip.asm $(IP_INCLUDES) src/os_constants.inc | $(BUILD)
+	$(NASM) -f elf64 -Isrc/ $< -o $@
+
+$(BUILD)/net-parser: $(BUILD)/net-parser-fixture.o tests/net_parser_peer.c
+	$(HOSTCC) -O2 -Wall -Wextra $^ -o $@
 
 test-network: test-network-dhcp-e1000 test-network-dhcp-virtio test-network-e1000 test-network-virtio
 

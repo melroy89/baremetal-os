@@ -1296,6 +1296,31 @@ mod tests {
     }
 
     #[test]
+    fn intel_pch_ethernet_is_opt_in_and_supports_dhcp_on_its_own() {
+        for (name, config) in PRESETS {
+            let settings = resolve(config).unwrap();
+            let intel = settings
+                .iter()
+                .find(|setting| setting.key == "I219")
+                .unwrap();
+            assert_eq!(intel.category, "Drivers");
+            assert_eq!(intel.effective, name == "Full image");
+        }
+
+        for (value, expected) in [("n", false), ("y", true)] {
+            let settings = resolve(&format!(
+                "E1000=n\nVIRTIO_NET=n\nRTL8168H=n\nI219={value}\n"
+            ))
+            .unwrap();
+            let dhcp = settings
+                .iter()
+                .find(|setting| setting.key == "DHCP_BOOT")
+                .unwrap();
+            assert_eq!(dhcp.effective, expected);
+        }
+    }
+
+    #[test]
     fn realtek_defaults_off_outside_full_image_and_supports_dhcp_on_its_own() {
         for (name, config) in PRESETS {
             let settings = resolve(config).unwrap();
