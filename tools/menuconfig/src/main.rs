@@ -22,7 +22,7 @@ const PRESETS: [(&str, &str); 3] = [
     (
         "Full image",
         concat!(
-            "VIRTIO_NET=y\nE1000=y\nRTL8168H=y\n",
+            "VIRTIO_NET=y\nE1000=y\nRTL8168H=y\nI219=y\n",
             "ATA=y\nVIRTIO_BLK=y\nNVME=y\nAHCI=y\n",
             "BUILD_ISO=y\nAPP_HELLO=y\nAPP_HEXDUMP=y\nAPP_MANDELBROT=y\nAPP_EDIT=y\n",
             "TINY_C=y\n",

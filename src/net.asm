@@ -1,4 +1,4 @@
-; Single-interface Ethernet with selectable virtio-net, e1000 and RTL8168H backends.
+; Single-interface Ethernet with VirtIO, Intel and Realtek PCI backends.
 bits 64
 default rel
 
@@ -8,6 +8,8 @@ default rel
 %define NET_E1000 1
 %define NET_VIRTIO 2
 %define NET_RTL8168H 3
+%define NET_I219     4
+%define CONFIG_INTEL_DMA (CONFIG_E1000 || CONFIG_I219)
 
 %define E1000_ID    0x100E8086
 %define PCI_CMD     4
@@ -189,6 +191,11 @@ command_net:
     lea     rdi, [rel link_down]
 .print_info:
     call    console_write_cstr
+%if CONFIG_I219
+    lea     rdi, [rel i219_driver]
+    cmp     byte [rel backend], NET_I219
+    je      .driver
+%endif
 %if CONFIG_RTL8168H
     lea     rdi, [rel rtl8168h_driver]
     cmp     byte [rel backend], NET_RTL8168H
@@ -204,7 +211,7 @@ command_net:
 %if CONFIG_VIRTIO_NET
     lea     rdi, [rel virtio_driver]
 %endif
-%if CONFIG_E1000 || CONFIG_VIRTIO_NET || CONFIG_RTL8168H
+%if CONFIG_INTEL_DMA || CONFIG_VIRTIO_NET || CONFIG_RTL8168H
 .driver:
     call    console_write_cstr
 %endif
@@ -321,7 +328,7 @@ find_nic:
 %endmacro
 
 net_init:
-%if CONFIG_E1000 || CONFIG_VIRTIO_NET || CONFIG_RTL8168H
+%if CONFIG_INTEL_DMA || CONFIG_VIRTIO_NET || CONFIG_RTL8168H
     cmp     byte [rel backend], 0
     jne     .ready
     push    rbx
@@ -334,6 +341,9 @@ net_init:
 %endif
 %if CONFIG_RTL8168H
     try_net_backend rtl8168h_init, NET_RTL8168H
+%endif
+%if CONFIG_I219
+    try_net_backend i219_init, NET_I219
 %endif
 %if CONFIG_E1000
     lea     rax, [rel no_nic]
@@ -362,7 +372,7 @@ net_link:
     cmp     byte [rel backend], NET_VIRTIO
     je      virtio_link
 %endif
-%if CONFIG_E1000
+%if CONFIG_INTEL_DMA
     mov     rax, [rel nic_mmio]
     mov     eax, [rax + REG_STATUS]
     shr     eax, 1
@@ -384,12 +394,20 @@ net_shutdown:
     cmp     byte [rel backend], NET_VIRTIO
     je      virtio_shutdown
 %endif
-%if CONFIG_E1000
+%if CONFIG_INTEL_DMA
     mov     rax, [rel nic_mmio]
     test    rax, rax
     jz      .done
+    mov     dword [rax + REG_IMC], -1
     mov     dword [rax + REG_RCTL], 0
     mov     dword [rax + REG_TCTL], 0
+%if CONFIG_I219
+    cmp     byte [rel backend], NET_I219
+    jne     .disable_dma
+    call    i219_release_control
+.disable_dma:
+%endif
+    mov     eax, [rax + REG_STATUS]     ; Drain posted PCI writes before disabling DMA.
     mov     edi, [rel nic_bdf]
     mov     esi, PCI_CMD
     sub     rsp, 8
@@ -464,6 +482,60 @@ e1000_init:
     jmp     .restore
 
 .allocate:
+    call    intel_prepare_rings
+    test    rax, rax
+    jnz     .ring_error
+    mov     dword [rbx + REG_TIPG], 0x0060200A
+    mov     eax, [rbx + REG_CTRL]
+    or      eax, 1 << 6                ; Set link up
+    mov     [rbx + REG_CTRL], eax
+    mfence
+    mov     edx, r15d
+    or      edx, 6
+    call    set_command
+    mov     dword [rbx + REG_RCTL], (1 << 26) | (1 << 15) | 2
+    mov     dword [rbx + REG_TCTL], 0x0004010A
+    mov     [rel nic_mmio], rbx
+    xor     eax, eax
+    jmp     .done
+
+.ring_error:
+    mov     r13, rax
+    jmp     .restore
+.bad_mac:
+    lea     r13, [rel bad_mac]
+.restore:
+    mov     edx, r15d
+    and     edx, ~4                   ; A partial init must leave DMA disabled.
+    call    set_command
+    mov     rax, r13
+    jmp     .done
+.missing:
+    mov     eax, 1
+    jmp     .done
+.bad_bar:
+    mov     edx, r15d
+    call    set_command
+    lea     rax, [rel unsupported_bar]
+.done:
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+.ready:
+    xor     eax, eax
+    ret
+%endif
+
+%if CONFIG_INTEL_DMA
+; rbx = Intel MMIO. Allocate the shared descriptor layout and program
+; ring addresses with transmit, receive and PCI bus mastering stopped.
+intel_prepare_rings:
+    push    r12
+    push    r14
+    sub     rsp, 8
     xor     r14d, r14d
     lea     r12, [rel dma_pages]
 .page:
@@ -516,20 +588,8 @@ e1000_init:
     mov     dword [rbx + REG_TDLEN], RING_BYTES
     mov     dword [rbx + REG_TDH], 0
     mov     dword [rbx + REG_TDT], 0
-    mov     dword [rbx + REG_TIPG], 0x0060200A
-    mov     eax, [rbx + REG_CTRL]
-    or      eax, 1 << 6                ; Set link up
-    mov     [rbx + REG_CTRL], eax
-    mfence
-    mov     edx, r15d
-    or      edx, 6
-    call    set_command
-    mov     dword [rbx + REG_RCTL], (1 << 26) | (1 << 15) | 2
-    mov     dword [rbx + REG_TCTL], 0x0004010A
-    mov     [rel nic_mmio], rbx
     xor     eax, eax
     jmp     .done
-
 .no_pages:
     test    r14d, r14d
     jz      .allocation_error
@@ -539,32 +599,11 @@ e1000_init:
     call    page_free
     jmp     .no_pages
 .allocation_error:
-    lea     r13, [rel no_dma_pages]
-    jmp     .restore
-.bad_mac:
-    lea     r13, [rel bad_mac]
-.restore:
-    mov     edx, r15d
-    and     edx, ~4                   ; A partial init must leave DMA disabled.
-    call    set_command
-    mov     rax, r13
-    jmp     .done
-.missing:
-    mov     eax, 1
-    jmp     .done
-.bad_bar:
-    mov     edx, r15d
-    call    set_command
-    lea     rax, [rel unsupported_bar]
+    lea     rax, [rel intel_no_dma_pages]
 .done:
-    pop     r15
+    add     rsp, 8
     pop     r14
-    pop     r13
     pop     r12
-    pop     rbx
-    ret
-.ready:
-    xor     eax, eax
     ret
 %endif
 
@@ -574,7 +613,7 @@ set_command:
     jmp     pci_config_write16
 
 ; rdi = completion byte. Return CF set on timeout.
-%if CONFIG_E1000
+%if CONFIG_INTEL_DMA
 wait_descriptor:
     push    rbx
     push    r12
@@ -631,7 +670,7 @@ receive_frame:
     cmp     byte [rel backend], NET_VIRTIO
     je      .virtio
 %endif
-%if CONFIG_E1000
+%if CONFIG_INTEL_DMA
     mov     r12d, [rel rx_next]
     mov     ebx, r12d
     shl     ebx, 4
@@ -790,7 +829,7 @@ net_tx_complete:
     cmp     byte [rel backend], NET_VIRTIO
     je      virtio_tx_complete
 %endif
-%if CONFIG_E1000
+%if CONFIG_INTEL_DMA
     mov     rcx, [rel tx_pending]
     xor     eax, eax
     test    rcx, rcx
@@ -833,7 +872,7 @@ net_tx_submit:
     cmp     byte [rel backend], NET_VIRTIO
     je      .virtio
 %endif
-%if CONFIG_E1000
+%if CONFIG_INTEL_DMA
     call    net_tx_complete
     cmp     qword [rel tx_pending], 0
     jne     .done
@@ -1039,7 +1078,7 @@ net_rx_boundary:
     je      virtio_rx_boundary
 %endif
     xor     eax, eax
-%if CONFIG_E1000
+%if CONFIG_INTEL_DMA
     cmp     qword [rel nic_mmio], 0
     je      .done
     mov     rdx, [rel dma_pages]
@@ -1068,7 +1107,7 @@ net_rx_recycle:
     cmp     byte [rel backend], NET_VIRTIO
     je      virtio_rx_recycle
 %endif
-%if CONFIG_E1000
+%if CONFIG_INTEL_DMA
     test    edi, edi
     jz      .done
     mov     r8, [rel nic_mmio]
@@ -1095,6 +1134,10 @@ net_rx_recycle:
 ; Only claim the two level-triggered PCI routes used on our PC target.
 ; The caller owns the boot CPU with interrupts disabled.
 net_irq_enable:
+%if CONFIG_I219
+    cmp     byte [rel backend], NET_I219
+    je      .polling
+%endif
 %if CONFIG_RTL8168H
     cmp     byte [rel backend], NET_RTL8168H
     je      .polling
@@ -1245,7 +1288,6 @@ recv_arg:        db "recv", 0
 no_nic:          db "QEMU e1000 NIC unavailable.", 10, 0
 unsupported_bar: db "e1000 BAR0 is outside supported uncached MMIO.", 10, 0
 bad_mac:         db "e1000 has no valid station address.", 10, 0
-no_dma_pages:    db "No free DMA pages for e1000.", 10, 0
 reset_timeout:   db "e1000 reset timed out.", 10, 0
 %else
 no_supported_nic: db "No supported network adapter.", 10, 0
@@ -1263,23 +1305,24 @@ src_label:       db 10, "Source: ", 0
 type_label:      db 10, "EtherType: ", 0
 sent_label:      db "Sent ", 0
 bytes_label:     db " bytes.", 10, 0
-%if CONFIG_E1000 || CONFIG_VIRTIO_NET || CONFIG_RTL8168H
+%if CONFIG_INTEL_DMA || CONFIG_VIRTIO_NET || CONFIG_RTL8168H
 rx_timeout:      db "Ethernet receive timed out.", 10, 0
 %endif
 invalid_frame:   db "Invalid Ethernet receive descriptor.", 10, 0
 tx_busy:         db "Previous transmit is still pending.", 10, 0
 tx_timeout:      db "Ethernet transmit timed out.", 10, 0
-%if CONFIG_E1000 || CONFIG_RTL8168H
+%if CONFIG_INTEL_DMA || CONFIG_RTL8168H
 rx_capacity:     db "Ethernet receive buffer is too small.", 10, 0
 %endif
 invalid_tx_size: db "Invalid Ethernet transmit length.", 10, 0
-%if CONFIG_E1000
+%if CONFIG_INTEL_DMA
+intel_no_dma_pages: db "No free DMA pages for the Intel Ethernet adapter.", 10, 0
 tx_error:        db "Ethernet transmit failed.", 10, 0
 %endif
 
 section .bss
 alignb 8
-%if CONFIG_E1000
+%if CONFIG_INTEL_DMA
 nic_mmio:    resq 1
 dma_pages:   resq PAGES
 tx_pending:  resq 1
@@ -1289,7 +1332,7 @@ net_mac:
 nic_mac:     resb 6
 ether_type:  resw 1
 nic_bdf:     resd 1
-%if CONFIG_E1000
+%if CONFIG_INTEL_DMA
 rx_next:     resd 1
 tx_next:     resd 1
 %endif
@@ -1303,4 +1346,8 @@ net_irq_armed: resb 1
 
 %if CONFIG_RTL8168H
 %include "rtl8168h.inc"
+%endif
+
+%if CONFIG_I219
+%include "i219.inc"
 %endif

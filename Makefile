@@ -44,7 +44,7 @@ endif
 else
 setting = $(patsubst $(1)=%,%,$(filter $(1)=%,$(resolved_config)))
 KERNEL_CONFIG := $(BUILD)/kernel_config.inc
-KERNEL_OPTIONS := $(foreach key,DHCP_BOOT VIRTIO_NET E1000 RTL8168H ATA VIRTIO_BLK NVME AHCI SERIAL_ONLY USB_KEYBOARD FRAMEBUFFER_CONSOLE CPU_FREQUENCY CPU_BOOST TINY_C,CONFIG_$(key)=$(if $(filter y,$(call setting,$(key))),1,0))
+KERNEL_OPTIONS := $(foreach key,DHCP_BOOT VIRTIO_NET E1000 RTL8168H I219 ATA VIRTIO_BLK NVME AHCI SERIAL_ONLY USB_KEYBOARD FRAMEBUFFER_CONSOLE CPU_FREQUENCY CPU_BOOST TINY_C,CONFIG_$(key)=$(if $(filter y,$(call setting,$(key))),1,0))
 IMAGE_CONFIG := $(BUILD)/image_config
 ISO_STARTUP := $(if $(filter y,$(call setting,BUNDLE_STARTUP_SH)),boot/startup.sh)
 ISO_APPS := $(if $(filter y,$(call setting,APP_HELLO)),hello) \
@@ -159,6 +159,9 @@ $(BUILD)/virtio_pci.o $(BUILD)/virtio_blk.o $(BUILD)/virtio_net.o: src/virtio_pc
 $(BUILD)/native_disk.o $(BUILD)/nvme.o $(BUILD)/ahci.o: src/native_disk.inc
 ifeq ($(call setting,RTL8168H),y)
 $(BUILD)/net.o: src/rtl8168h.inc
+endif
+ifeq ($(call setting,I219),y)
+$(BUILD)/net.o: src/i219.inc
 endif
 IP_INCLUDES := src/udp.inc src/dhcp.inc src/dns.inc src/tftp.inc src/tcp.inc src/http.inc
 $(BUILD)/ip.o: $(IP_INCLUDES)

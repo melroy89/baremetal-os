@@ -25,6 +25,8 @@ BEGIN {
            "Include the Intel 82540EM Ethernet driver used by QEMU's e1000 adapter.")
     option("RTL8168H", "Drivers", "Realtek RTL8168H / RTL8111H", "n",
            "Include the polling Ethernet driver for Realtek MAC revision 0x541.")
+    option("I219", "Drivers", "Intel I217 / I218 / I219 Ethernet", "n",
+           "Include the polling Ethernet driver for Intel I217, I218 and I219 chipset LAN ports.")
     option("ATA", "Drivers", "IDE/ATA storage", "y",
            "Include the legacy IDE/ATA disk driver. The primary IDE disk is disk0.")
     option("VIRTIO_BLK", "Drivers", "VirtIO block storage", "y",
@@ -76,7 +78,7 @@ BEGIN {
 END {
     if (failed)
         exit 1
-    if (values["VIRTIO_NET"] == "n" && values["E1000"] == "n" && values["RTL8168H"] == "n")
+    if (values["VIRTIO_NET"] == "n" && values["E1000"] == "n" && values["RTL8168H"] == "n" && values["I219"] == "n")
         unavailable["DHCP_BOOT"] = "Requires a network driver"
     if (values["SERIAL_ONLY"] == "y")
         unavailable["FRAMEBUFFER_CONSOLE"] = "Disabled by serial-only console"

@@ -2,6 +2,8 @@
 
 Attach a modern `virtio-net` or QEMU `e1000` adapter. The kernel prefers a usable `virtio-net` device and starts DHCP in the background once the selected adapter initializes. Use `net info` to check the driver, RX wakeup mode, and IP address. On QEMU’s PC machine, a supported PCI interrupt wakes the guest for received packets. The driver uses timer polling when the firmware route is unavailable.
 
+For physical hardware, optional Intel I217/I218/I219 and Realtek RTL8168H/RTL8111H drivers are available under **Drivers** in `make menuconfig`.
+
 | Command                               | Action                                                          |
 | ------------------------------------- | --------------------------------------------------------------- |
 | `net info`                            | Show the adapter, link state, and IPv4 configuration.           |
@@ -10,7 +12,7 @@ Attach a modern `virtio-net` or QEMU `e1000` adapter. The kernel prefers a usabl
 | `net dns ADDRESS`                     | Set the DNS server for static IPv4.                             |
 | `net resolve NAME`                    | Look up an IPv4 address through the configured resolver.        |
 | `ping HOST`                           | Send one IPv4 echo request to an address or DNS name.           |
-| `http get URL LOCAL_PATH`             | Download a file over plain HTTP.                               |
+| `http get URL LOCAL_PATH`             | Download a file over plain HTTP.                                |
 | `tftp get SERVER FILE LOCAL_PATH`     | Download a binary file.                                         |
 | `tftp put SERVER LOCAL_PATH FILE`     | Upload a binary file.                                           |
 | `net off`                             | Clear IPv4 configuration and return to raw Ethernet mode.       |
@@ -78,6 +80,3 @@ net off
 echo Hello Ethernet > /ram/payload.txt
 net send 52:54:00:AB:CD:EF 88B5 /ram/payload.txt
 ```
-
-Run `make test-network` for the isolated QEMU stream tests or `make test-network-irq` for dedicated interrupt and polling checks. On a Linux host with KVM, TUN/TAP, and user namespaces, `make test-network-tap` checks ping in both directions.
-Run `make bench-network` on that host to compare the two drivers over TAP with the same guest settings.

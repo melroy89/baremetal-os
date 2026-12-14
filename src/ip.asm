@@ -564,6 +564,8 @@ ip_wait_rx_mode:
 
 ; rdi = Ethernet frame, esi = size. Only NIC unicast or Ethernet broadcast.
 ip_frame:
+    cmp     esi, ETH
+    jb      .ignore
     mov     eax, [rdi]
     cmp     eax, [rel net_mac]
     jne     .broadcast

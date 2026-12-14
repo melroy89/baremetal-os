@@ -7,18 +7,18 @@ Type `help` at the `baremetal>` prompt for the full list of default commands.
 
 The on-screen console uses VGA on BIOS and a supported framebuffer on UEFI. It accepts input from a PS/2 keyboard, including the emulated keyboard in QEMU. If the screen or keyboard is unavailable, use an ANSI-compatible serial terminal at least 80 columns wide.
 
-| Keys                                   | Action                                                                                |
-| -------------------------------------- | ------------------------------------------------------------------------------------- |
-| **Left**, **Right**, **Home**, **End** | Move the cursor. **Ctrl+A** and **Ctrl+E** also move to the start and end.            |
-| **Backspace**, **Delete**              | Erase before or after the cursor.                                                     |
-| **Up**, **Down**                       | Recall up to 16 commands. Going past the newest entry restores the draft and cursor.  |
-| **Ctrl+W**, **Ctrl+U**, **Ctrl+K**     | Erase the preceding word, to the start, or to the end, respectively.                  |
-| **Ctrl+L**                             | Clear the visible screen and redraw the draft. Keeps scrollback.                      |
-| **Ctrl+D**                             | Delete forward in a draft. At an empty prompt, halt cleanly.                          |
-| **Ctrl+C**                             | Cancel a draft, program, `cat`, `echo`, `cp`, `mv`, `http get` or `tftp`.               |
-| **Tab**                                | Complete a command, path, or mount partition using the text before the cursor.        |
-| **Ctrl+R**, serial **BREAK**           | Request a clean reboot after cancelling or finishing the current operation.           |
-| **Page Up**, **Page Down**             | Browse up to 256 rows of on-screen scrollback.                                        |
+| Keys                                   | Action                                                                               |
+| -------------------------------------- | ------------------------------------------------------------------------------------ |
+| **Left**, **Right**, **Home**, **End** | Move the cursor. **Ctrl+A** and **Ctrl+E** also move to the start and end.           |
+| **Backspace**, **Delete**              | Erase before or after the cursor.                                                    |
+| **Up**, **Down**                       | Recall up to 16 commands. Going past the newest entry restores the draft and cursor. |
+| **Ctrl+W**, **Ctrl+U**, **Ctrl+K**     | Erase the preceding word, to the start, or to the end, respectively.                 |
+| **Ctrl+L**                             | Clear the visible screen and redraw the draft. Keeps scrollback.                     |
+| **Ctrl+D**                             | Delete forward in a draft. At an empty prompt, halt cleanly.                         |
+| **Ctrl+C**                             | Cancel a draft, program, `cat`, `echo`, `cp`, `mv`, `http get` or `tftp`.            |
+| **Tab**                                | Complete a command, path, or mount partition using the text before the cursor.       |
+| **Ctrl+R**, serial **BREAK**           | Request a clean reboot after cancelling or finishing the current operation.          |
+| **Page Up**, **Page Down**             | Browse up to 256 rows of on-screen scrollback.                                       |
 
 Long lines scroll horizontally and can be up to 1,023 bytes. In a serial session, use your terminal’s scrollback. File updates continue once they can no longer be cancelled safely.
 
@@ -29,8 +29,8 @@ Long lines scroll horizontally and can be up to 1,023 bytes. In a serial session
 | `help`                 | Show console commands.                                                  |
 | `info`                 | Show started CPUs and usable RAM.                                       |
 | `cpu`                  | Show the boot CPU model and capabilities.                               |
-| `clock`                | Show TSC MHz and sampled effective core MHz when supported.              |
-| `turbo [on\|off]`      | Show boost permission or permit/disable boost on all online cores.       |
+| `clock`                | Show TSC MHz and sampled effective core MHz when supported.             |
+| `turbo [on\|off]`      | Show boost permission or permit/disable boost on all online cores.      |
 | `wrap [on\|off]`       | Use word or column wrapping for display output; show the current mode.  |
 | `cpu ping`             | Check which secondary CPUs respond.                                     |
 | `mem`                  | Show used and free 4 KiB pages.                                         |
@@ -62,7 +62,7 @@ See the [storage guide](storage.md) for mount options and disk commands.
 
 ## Ethernet
 
-DHCP starts automatically when `virtio-net` or `e1000` initializes. Use `net info` to check the address and `ping HOST` to check connectivity. Use `net static` for manual addressing or `net off` for raw Ethernet.
+DHCP starts automatically when the selected Ethernet driver initializes and DHCP at boot is enabled. Use `net info` to check the address and `ping HOST` to check connectivity. Use `net static` for manual addressing or `net off` for raw Ethernet.
 
 Use `http get URL LOCAL_PATH` for a plain HTTP download or `tftp get` and `tftp put` for TFTP transfers. See the [networking guide](networking.md) for setup and examples.
 
@@ -90,7 +90,7 @@ The console starts at `/`. Use `ls` there to see mounted volumes, or `cd /ram` t
 | `stat PATH`                      | Inspect ext2 inode metadata.                                |
 | `truncate PATH SIZE`             | Set the length of an ext2 regular file in bytes.            |
 | `rm PATH`                        | Remove a file or an empty directory.                        |
-| `crc32 FILE`                     | Checksum a whole file on RAM, ext2, or FAT32.                 |
+| `crc32 FILE`                     | Checksum a whole file on RAM, ext2, or FAT32.               |
 | `crc32range OFFSET LENGTH PATH`  | Checksum up to 64 MiB of a file using decimal byte offsets. |
 
 ```sh
