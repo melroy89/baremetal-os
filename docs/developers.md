@@ -1,6 +1,20 @@
 # Developer guide
 
-You can write x86-64 applications in C or assembly. Run the host commands below from the repository root. See the [build instructions](../README.md#build-from-source) for prerequisites.
+You can write native x86-64 applications in C or assembly, or write Tiny C programs inside the guest.
+
+Run the host build commands below from the repository root. See the [build instructions](../README.md#build-from-source) for prerequisites.
+
+## Compile and run with Tiny C
+
+Enable **Tiny C** under **Boot & image** in `make menuconfig`. In the guest, use `edit /ram/upper.c` to save the [Tiny C pipe filter example](applications.md#compile-c-inside-bare-metal-os), then try it at the shell.
+
+```sh
+echo hello | tinyc /ram/upper.c
+tinyc /ram/upper.c -o /ram/upper
+echo hello | /ram/upper
+```
+
+The first command compiles and runs the source immediately. The second saves a bytecode executable, which the third runs directly. Tiny C supports an integer-based C subset and provides `read_stdin` and `write_stdout` for filters. Use the host toolchain below to build native x86-64 apps.
 
 ## Write a pipe filter in C
 
@@ -69,11 +83,11 @@ At the guest prompt, run `/ram/program`. The console should print `Program exite
 
 The `USER_EXEC` macro emits a 16-byte header. The complete file, including the header, can be up to 64 KiB.
 
-| Byte offset | Size | Value |
-| --- | --- | --- |
-| 0 | 8 bytes | ASCII signature `BMEXEC01` |
-| 8 | 4 bytes | Mode, little-endian |
-| 12 | 4 bytes | Entry offset, little-endian |
+| Byte offset | Size    | Value                       |
+| ----------- | ------- | --------------------------- |
+| 0           | 8 bytes | ASCII signature `BMEXEC01`  |
+| 8           | 4 bytes | Mode, little-endian         |
+| 12          | 4 bytes | Entry offset, little-endian |
 
 Entry and worker offsets count from the start of the file and must point past the header into the image. The loader maps the image read-only at `USER_EXEC_BASE`. Stack and work pages are writable and non-executable.
 
@@ -86,13 +100,13 @@ during normal command lookup. The file contains bytecode for the Tiny C
 VM and its initial data. The launcher maps the file read-only and
 non-executable, then runs the VM in a scheduled ring-3 job.
 
-| Byte offset | Size | Meaning |
-| --- | --- | --- |
-| 0 | 8 | ASCII signature `BMTCEX01`. |
-| 8 | 4 | Number of 8-byte instructions. |
-| 12 | 4 | Initial data size in bytes, including the 16-byte null guard. |
-| 16 | 4 | Entry instruction index. |
-| 20 | 4 | Reserved, zero. |
+| Byte offset | Size | Meaning                                                       |
+| ----------- | ---- | ------------------------------------------------------------- |
+| 0           | 8    | ASCII signature `BMTCEX01`.                                   |
+| 8           | 4    | Number of 8-byte instructions.                                |
+| 12          | 4    | Initial data size in bytes, including the 16-byte null guard. |
+| 16          | 4    | Entry instruction index.                                      |
+| 20          | 4    | Reserved, zero.                                               |
 
 Integer fields are little-endian. Instructions follow the header,
 then the initial data. The file length must match the declared sizes.
