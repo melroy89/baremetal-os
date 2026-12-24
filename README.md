@@ -2,35 +2,33 @@
 
 [![Kernel tests](https://github.com/melroy89/baremetal-os/actions/workflows/boot-smoke.yml/badge.svg)](https://github.com/melroy89/baremetal-os/actions/workflows/boot-smoke.yml)
 
-Bare Metal OS is a small operating system written in x86-64 assembly and designed for speed and simplicity. It boots directly to an interactive text console and idles the CPU while waiting for input.
+Bare Metal OS is a small x86-64 operating system written in assembly. It boots straight into a text console and puts the CPU to sleep between input interrupts.
 
-**Key features**
+- **Multicore scheduling** runs user programs across CPUs with preemption and shell job control.
+- **Storage** supports writable ext2 and FAT32 volumes, GPT partitions and an in-memory filesystem.
+- **IPv4 networking** includes DHCP, DNS, ping, TFTP and HTTP.
+- **Hardware tools** report CPU frequency, memory usage and PCI devices.
 
-- Fast direct kernel boot in QEMU/KVM, plus ISO boot on BIOS and UEFI.
-- Preemptive multicore scheduling for ring 3 programs up to 64 KiB, with job control via `&`, `jobs`, `fg`, and `kill`.
-- VirtIO Block, NVMe, SATA AHCI and IDE/ATA storage with GPT partitions, writable ext2 and FAT32, and a built-in RAM filesystem with files up to 64 MiB.
-- Browse multiple mounted volumes with `cd` and `ls`, read files with `cat`, and copy them between volumes with `cp`.
-- IPv4 networking with DHCP, DNS, `ping`, TFTP and HTTP. Supports `virtio-net`, `e1000`, `e1000e` and [optional physical Ethernet drivers](docs/networking.md).
-- Tools to inspect CPUs, effective clock frequency, memory, and PCI devices.
-- Optional `make menuconfig` to select network and storage drivers, set DHCP startup behaviour, and bundle apps into the bootable ISO.
+<details>
+<summary>Hardware support, program limits and kernel internals</summary>
 
-## Download
+- **Programs** run in ring 3 and can be up to 64 KiB. Use `&`, `jobs`, `fg` and `kill` to manage background jobs.
+- **Disk drivers** support VirtIO Block, NVMe, SATA AHCI and IDE/ATA. RAM files can be up to 64 MiB each.
+- **Ethernet drivers** include `virtio-net`, `e1000`, `e1000e` and [optional physical adapters](docs/networking.md).
 
-Download the latest release from [GitHub Releases](https://github.com/melroy89/baremetal-os/releases).
+Multiboot 1 switches from 32-bit to x86-64. Native UEFI enters in 64-bit mode. Both support up to 16 GiB of RAM. RAM files prefer high memory. Allocations requiring 32-bit addresses stay below the MMIO window.
 
-- `baremetal-os.elf` boots directly as a kernel in QEMU/KVM.
-- `baremetal-os.iso` boots as a CD/DVD image with BIOS or UEFI firmware.
-- `SHA256SUMS` lets you verify the downloads.
+The kernel sets up paging and CPU exception handlers and starts additional CPUs through the local APIC. When the CPU list is known and enough pages are available, the allocator supplies one 4 KiB stack page per secondary CPU, counted in `mem`. Other boot paths use stack space reserved by the loader. The boot CPU runs the console and sleeps between input interrupts. When IPv4 is enabled, a timer also wakes it to service Ethernet. Storage uses polled I/O.
 
-![Bare Metal OS running in QEMU/KVM, showing console help, CPU details, and page counts](assets/baremetal-os.png)
+</details>
 
 ## Quick start
 
-Run these commands from the directory containing the downloaded file.
+Download [the latest release](https://github.com/melroy89/baremetal-os/releases). Choose **`baremetal-os.elf`** for direct boot in QEMU/KVM or **`baremetal-os.iso`** for BIOS or UEFI boot. Use `SHA256SUMS` to verify your download.
 
-### Run directly with QEMU/KVM
+### Boot the kernel in QEMU/KVM
 
-For a quick boot in QEMU/KVM, load the kernel ELF directly with `-kernel`.
+On Debian, Ubuntu or Linux Mint with KVM available, run these commands from the download directory.
 
 ```sh
 sudo apt install qemu-system-x86
@@ -40,9 +38,10 @@ qemu-system-x86_64 -enable-kvm -cpu host -m 64M -smp 1 -nic none \
 
 This starts one vCPU with 64 MiB of RAM. Use `-smp 4` for four virtual CPUs.
 
-### Boot the ISO
+<details>
+<summary>Boot the ISO with SeaBIOS or UEFI instead</summary>
 
-Alternatively, attach `baremetal-os.iso` as a CD/DVD image and boot from it.
+Attach `baremetal-os.iso` as a CD/DVD image and boot from it.
 
 - **SeaBIOS** shows the prompt on VGA and serial. Allocate 64 MiB of RAM.
 - **UEFI (OVMF)** shows the prompt on a supported framebuffer supplied by GRUB. Select x86-64 UEFI firmware with Secure Boot disabled and allocate 128 MiB of RAM. Use the VM's serial console if the display or PS/2 keyboard is unavailable.
@@ -56,9 +55,22 @@ qemu-system-x86_64 -m 64M -nic none -cdrom baremetal-os.iso \
 
 For UEFI, install `ovmf` (`ovmf-generic` on Ubuntu 26.04). Replace `-m 64M` with `-m 128M` and add `-bios /usr/share/ovmf/OVMF.fd`. The firmware path may vary by distribution.
 
-## Console quick reference
+</details>
 
-The console starts at `/`. Run `help` for commands or `ls` to see available volumes.
+### Try the console
+
+The console starts at `/`. List the available volumes, then write and read a temporary file in RAM.
+
+```text
+ls
+echo "Hello from Bare Metal OS" > /ram/hello.txt
+cat /ram/hello.txt
+```
+
+Type `help` to list commands or `halt` to power off. The QEMU examples above disable networking with `-nic none`. See the [networking guide](docs/networking.md) to enable it.
+
+<details>
+<summary>Console commands and keyboard shortcuts</summary>
 
 | Command                    | Action                                                   |
 | -------------------------- | -------------------------------------------------------- |
@@ -85,29 +97,28 @@ The console starts at `/`. Run `help` for commands or `ls` to see available volu
 | `uptime`, `log`, `version` | Check runtime, boot milestones, and build details.       |
 | `reboot`, `halt`           | Restart or power off the guest.                          |
 
-**↑/↓** history · **Tab** complete · **Ctrl+L** clear · **Ctrl+C** cancel
+**↑/↓** history | **Tab** complete | **Ctrl+L** clear | **Ctrl+C** cancel
 
-## Documentation
+</details>
 
-- [Console commands and RAM files](docs/console.md)
-- [Disk setup, GPT, ext2, and FAT32](docs/storage.md)
-- [IPv4 setup, Ethernet commands, HTTP and TFTP](docs/networking.md)
-- [Optional applications](docs/applications.md)
-- [Run with libvirt or Proxmox VE](docs/virtualization.md)
-- [Developer guide](docs/developers.md)
-
----
+![Bare Metal OS running in QEMU/KVM, showing console help, CPU details, and page counts](assets/baremetal-os.png)
 
 ## Build from source
 
-The build uses NASM. On Debian, Ubuntu, or Linux Mint, install the build tools, then run `make` from the project checkout.
+On Debian, Ubuntu or Linux Mint, run these commands from the project root.
 
 ```sh
-sudo apt install nasm binutils make coreutils
+sudo apt install nasm binutils make coreutils qemu-system-x86
 make
+make os-run
 ```
 
-The kernel is `build/baremetal-os.elf`. Use `make os-run` to build and boot it directly, or `make os-run SMP=4` for four vCPUs. The default uses KVM when available on Linux x86-64 and otherwise uses software emulation. Set `QEMU_ACCEL=tcg` to use software emulation or `QEMU_ACCEL=kvm` to require KVM.
+`make` builds `build/baremetal-os.elf`. `make os-run` boots it in QEMU using KVM when available on Linux x86-64 and software emulation otherwise.
+
+Use `make os-run SMP=4` for four vCPUs. Set `QEMU_ACCEL=tcg` to force software emulation or `QEMU_ACCEL=kvm` to require KVM.
+
+<details>
+<summary>Build and run on Apple Silicon</summary>
 
 On Apple Silicon, use GNU Make and the x86-64 ELF binutils from Homebrew to build and boot the kernel with software emulation.
 
@@ -116,7 +127,10 @@ brew install make nasm coreutils x86_64-elf-binutils qemu
 gmake os-run LD=x86_64-elf-ld OBJCOPY=x86_64-elf-objcopy
 ```
 
-### Optional build configuration
+</details>
+
+<details>
+<summary>Configure drivers, DHCP, console output and bundled apps with menuconfig</summary>
 
 With no saved configuration, `make` builds the standard ELF.
 
@@ -136,7 +150,10 @@ Use `make CONFIG=path/to/config` for a named configuration.
 
 Run `make size-report` to compare your ELF with a default build from the same checkout.
 
-### Build a BIOS and UEFI bootable ISO
+</details>
+
+<details>
+<summary>Build a BIOS and UEFI bootable ISO</summary>
 
 Install both GRUB platform packages for a hybrid image. GRUB uses the platform modules available when it builds the ISO.
 
@@ -147,7 +164,10 @@ make os-iso
 
 The image is `build/baremetal-os.iso`. If you added a GRUB platform after building it, run `make -B os-iso` to rebuild it. To use the ELF or ISO with the run instructions above, run them from the `build/` directory.
 
-### Build a native UEFI image
+</details>
+
+<details>
+<summary>Build and boot a native UEFI disk image without GRUB</summary>
 
 The optional native loader boots without GRUB. Install `gdisk` and `mtools`, then run `make os-uefi`. This creates `build/baremetal-os-uefi.img`, a GPT disk image with an EFI System Partition. Secure Boot must be disabled.
 
@@ -158,21 +178,29 @@ qemu-system-x86_64 -m 128M -smp 4 -nic none \
   -display none -serial stdio -monitor none
 ```
 
-Configured bundled apps and startup scripts are included as on the ISO. Use `make os-uefi INITRAMFS=path/to/ramfs.tar` for a custom archive, up to 64 MiB. The native loader accepts the kernel ELF64 at `BOOT/KERNEL.ELF` and an optional `BOOT/RAMFS.TAR`; its EFI application is `EFI/BOOT/BOOTX64.EFI`.
+Configured bundled apps and startup scripts are included as on the ISO. Use `make os-uefi INITRAMFS=path/to/ramfs.tar` for a custom archive, up to 64 MiB. The native loader accepts the kernel ELF64 at `BOOT/KERNEL.ELF` and an optional `BOOT/RAMFS.TAR`. Its EFI application is `EFI/BOOT/BOOTX64.EFI`.
 
-### Run the tests
+</details>
+
+<details>
+<summary>Run tests and benchmarks</summary>
 
 Run the CI suite with `make test`, or a focused target such as `make test-fat32`. Tests use an isolated standard build when your configuration differs. Besides the build and ISO tools above, install QEMU, OVMF, `qemu-img`, `sgdisk`, `dosfstools`, `e2fsprogs`, `socat`, and a C compiler with libc headers.
 
 Use `make test-pci-mmio-full` for the firmware and device matrix, `make test-native-storage-full` for NVMe and AHCI, `make test-exec` for multi-page programs, and `make test-http-full` for TCP and HTTP failure cases.
 
-Manual benchmarks: `make bench-workspace` measures boot, idle CPU, ext2 copies, and rendering in disposable KVM guests; results go to `build/workspace-benchmark/`. Use `make bench-ext2` or `make bench-network` for focused measurements. Benchmarks are excluded from `make test` and CI.
+`make bench-workspace` measures boot, idle CPU, ext2 copies, and rendering in disposable KVM guests. Results go to `build/workspace-benchmark/`. Use `make bench-ext2` or `make bench-network` for focused measurements. Benchmarks are excluded from `make test` and CI.
 
-### Kernel overview
+</details>
 
-Multiboot 1 switches from 32-bit to x86-64; native UEFI enters in 64-bit mode. Both support up to 16 GiB of RAM. RAM files prefer high memory; allocations requiring 32-bit addresses stay below the MMIO window.
+## Documentation
 
-The kernel sets up paging and CPU exception handlers and starts additional CPUs through the local APIC. When the CPU list is known and enough pages are available, the allocator supplies one 4 KiB stack page per secondary CPU, counted in `mem`. Other boot paths use stack space reserved by the loader. The boot CPU runs the console and sleeps between input interrupts. When IPv4 is enabled, a timer also wakes it to service Ethernet. Storage uses polled I/O.
+- [Console commands and RAM files](docs/console.md)
+- [Disk setup, GPT, ext2, and FAT32](docs/storage.md)
+- [IPv4 setup, Ethernet commands, HTTP and TFTP](docs/networking.md)
+- [Optional applications](docs/applications.md)
+- [Run with libvirt or Proxmox VE](docs/virtualization.md)
+- [Developer guide](docs/developers.md)
 
 ## Credits
 
