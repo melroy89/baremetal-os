@@ -1,6 +1,13 @@
-# Bare Metal OS
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/wordmark-dark.svg">
+    <img src="assets/wordmark-light.svg" alt="Bare Metal OS" width="440">
+  </picture>
+</p>
 
-[![Kernel tests](https://github.com/melroy89/baremetal-os/actions/workflows/boot-smoke.yml/badge.svg)](https://github.com/melroy89/baremetal-os/actions/workflows/boot-smoke.yml)
+<p align="center">
+  <a href="https://github.com/melroy89/baremetal-os/actions/workflows/boot-smoke.yml"><img src="https://github.com/melroy89/baremetal-os/actions/workflows/boot-smoke.yml/badge.svg" alt="Kernel tests"></a>
+</p>
 
 Bare Metal OS is a small x86-64 operating system written in assembly. It boots straight into a text console and puts the CPU to sleep between input interrupts.
 

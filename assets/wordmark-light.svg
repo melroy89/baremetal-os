@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="550" height="100" viewBox="0 0 550 100">
+  <title>Bare Metal OS</title>
+  <g stroke="#087e79" stroke-width="6">
+    <path d="M32 6v14m12-14v14M56 6v14M68 6v14M32 80v14m12-14v14M56 80v14M68 80v14M6 32h14M6 44h14M6 56h14M6 68h14M80 32h14M80 44h14M80 56h14M80 68h14"/>
+    <path fill="#102639" d="M20 20h50l10 10v50H20Z"/>
+  </g>
+  <path fill="none" stroke="#fff" stroke-width="7" d="m32 36 14 14-14 14"/>
+  <path stroke="#52e3ca" stroke-width="7" d="M48 62h20"/>
+  <g fill="none" stroke="#102639" stroke-width="7" stroke-linejoin="bevel">
+    <!-- BARE -->
+    <path d="M120 50h20l5 5v9l-5 5h-20V31h19l5 5v9l-5 5"/>
+    <path d="M154 72v-2l12-39h6l12 39v2M158 58h22"/>
+    <path d="M195 72V31h20l5 5v11l-5 5h-20m13 0 14 19"/>
+    <path d="M258 31h-24v38h24M234 50h21"/>
+    <!-- METAL -->
+    <path d="M281 72V31h3l12 23 12-23h3v41"/>
+    <path d="M349 31h-24v38h24M325 50h21"/>
+    <path d="M357 31h30m-15 0v41"/>
+    <path d="M388 72v-2l12-39h6l12 39v2M392 58h22"/>
+    <path d="M429 28v41h22"/>
+  </g>
+  <g fill="none" stroke="#087e79" stroke-width="7" stroke-linejoin="bevel">
+    <path d="M481 31h15l6 6v26l-6 6h-15l-6-6V37Z"/>
+    <path d="M539 37l-6-6h-14l-5 5v9l5 5h14l6 5v9l-5 5h-15l-6-6"/>
+  </g>
+</svg>
