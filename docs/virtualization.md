@@ -27,16 +27,29 @@ virsh -c qemu:///system reboot baremetal-os --mode acpi
 
 In raw QEMU, send `system_powerdown` through QMP or the monitor. To restart through QMP, launch with `-no-shutdown`, wait for the guest-initiated `SHUTDOWN` event, then send `system_reset` and `cont`. Force-off and immediate reset bypass disk cleanup. On OVMF, use the guest's `halt` and `reboot` commands.
 
-To update the kernel, power off the guest and upload the new ELF.
+### Update the kernel
+
+Power off the guest. Check the kernel path in its saved configuration before replacing the ELF.
 
 ```sh
-virsh -c qemu:///system vol-upload --pool default baremetal-os-kernel.elf baremetal-os.elf
+virsh -c qemu:///system dumpxml --inactive baremetal-os | grep '<kernel>'
 ```
+
+From the directory containing the new `baremetal-os.elf`, create a volume sized for this build. The filename includes the first 16 characters of the SHA-256 checksum.
+
+```sh
+volume="baremetal-os-kernel-$(sha256sum baremetal-os.elf | cut -c1-16).elf"
+virsh -c qemu:///system vol-create-as default "$volume" "$(stat -c %s baremetal-os.elf)" --format raw &&
+  virsh -c qemu:///system vol-upload --pool default "$volume" baremetal-os.elf &&
+  virsh -c qemu:///system vol-path --pool default "$volume"
+```
+
+Run `virsh -c qemu:///system edit baremetal-os` and replace only the path inside `<kernel>` with the printed path. After booting, run `version` in the guest. For a local build, compare the build ID with `build/build_id.inc` on the host.
 
 ## Boot the ISO in Proxmox VE
 
 1. Upload `baremetal-os.iso` to storage that accepts **ISO Images**.
-2. Create a VM with one vCPU and [set the RAM for your firmware](../README.md#boot-the-iso). Set its CD/DVD drive to boot the ISO first.
+2. Create a VM with one vCPU and 64 MiB of RAM for SeaBIOS or 128 MiB for OVMF. Set its CD/DVD drive to boot the ISO first.
 3. Open the VM console. **SeaBIOS** uses VGA. **OVMF** uses the framebuffer when GRUB supplies a supported mode.
 
 For **OVMF**, disable Secure Boot and leave **Pre-Enroll keys** unchecked if you add an EFI disk. Use a socket-backed serial port and connect with `qm terminal VMID` if the display or PS/2 keyboard is unavailable. [Proxmox VM configuration](https://pve.proxmox.com/pve-docs/chapter-qm.html)

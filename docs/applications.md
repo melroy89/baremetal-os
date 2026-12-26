@@ -140,6 +140,13 @@ instructions, and 24 KiB of static data. Programs run with a 32 KiB data
 arena and a 500,000-instruction budget. Use `int main(void)` or
 `int main(int argc, char **argv)`. The immediate form passes the source
 path as `argv[0]`. Pass additional arguments when running a saved executable.
+
+Each local array can occupy up to 4 KiB. Global arrays and string literals
+share the 24 KiB static data limit. A string initializer preserves embedded
+zeros. For example, `char data[4] = "A\0B";` stores four bytes including
+the final zero. Use `write_stdout(data, sizeof(data))` to send all four
+bytes. `strlen(data)` returns 1.
+
 The VM provides `read_stdin(buf, len)`, `write_stdout(buf, len)`, and
 small helpers such as `strlen`, `strcmp`, and `memset`. Reads and writes
 can return a short count, and errors return a negative value. An

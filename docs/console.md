@@ -1,13 +1,20 @@
 # Console commands
 
-Connect a USB HID boot keyboard before starting the machine. The default xHCI driver scans direct connections. Enable **Drivers → USB 2.0 hubs (xHCI)** in `make menuconfig` to scan one additional hub tier. Each controller supports up to four devices, including the hubs themselves. Hotplug is unsupported.
-
-The default layout is US. Select **Boot & image → French AZERTY keyboard** for both PS/2 and USB keyboards. Right Alt acts as AltGr. Use the circumflex or diaeresis key followed by a vowel to compose an accented character, or press Space after the accent to enter it literally. Serial input uses the host terminal's layout. Serial-only builds omit keyboard support.
-
 Type `help` at the `baremetal>` prompt for the full list of default commands.
 `ls` shows size in bytes or binary units (KiB, MiB, and larger), modification time, and name. A dash marks an unavailable value or directory size. Ext2 and archive timestamps use UTC. FAT32 displays the calendar time stored on disk.
 
-The on-screen console uses VGA on BIOS and a supported framebuffer on UEFI. It accepts input from a PS/2 keyboard, including the emulated keyboard in QEMU. If the screen or keyboard is unavailable, use an ANSI-compatible serial terminal at least 80 columns wide.
+The on-screen console uses VGA on BIOS and a supported framebuffer on UEFI. If the screen or keyboard is unavailable, use an ANSI-compatible serial terminal at least 80 columns wide.
+
+## Keyboard and shortcuts
+
+The default kernel accepts PS/2 keyboards and directly connected USB HID boot keyboards. Connect USB devices before boot. Hotplug is unsupported.
+
+In `make menuconfig`, select the options you need, save with **F10** and rebuild with `make`.
+
+- **Drivers → USB 2.0 hubs (xHCI)** scans one hub tier. Each controller supports up to four devices, including hubs and [USB Ethernet adapters](networking.md#choose-an-adapter).
+- **Boot & image → French AZERTY keyboard** switches PS/2 and USB keyboards from US to French. Use **Right Alt** for AltGr. Press the circumflex or diaeresis key followed by a vowel to compose an accent, or press **Space** after the accent to enter it literally.
+
+Serial input uses the host terminal's layout. Serial-only builds omit keyboard support.
 
 | Keys                                   | Action                                                                               |
 | -------------------------------------- | ------------------------------------------------------------------------------------ |
