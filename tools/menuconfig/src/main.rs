@@ -23,6 +23,7 @@ const PRESETS: [(&str, &str); 3] = [
         "Full image",
         concat!(
             "VIRTIO_NET=y\nE1000=y\nRTL8168H=y\nI219=y\n",
+            "RTL8139=y\nUSB_ECM=y\nUSB_HUB=y\n",
             "ATA=y\nVIRTIO_BLK=y\nNVME=y\nAHCI=y\n",
             "BUILD_ISO=y\nAPP_HELLO=y\nAPP_HEXDUMP=y\nAPP_MANDELBROT=y\nAPP_EDIT=y\n",
             "TINY_C=y\n",
@@ -1234,7 +1235,10 @@ mod tests {
         app.key(press(KeyCode::Down));
         app.key(press(KeyCode::Enter));
         assert!(app.settings.iter().all(|setting| setting.effective
-            == !matches!(setting.key.as_str(), "SERIAL_ONLY" | "BUNDLE_STARTUP_SH")));
+            == !matches!(
+                setting.key.as_str(),
+                "SERIAL_ONLY" | "BUNDLE_STARTUP_SH" | "AZERTY"
+            )));
 
         app.key(press(KeyCode::F(2)));
         let review = screen(&mut app, 80, 24);
@@ -1292,6 +1296,27 @@ mod tests {
                 .unwrap();
             assert_eq!(tiny_c.category, "Boot & image");
             assert_eq!(tiny_c.effective, name == "Full image");
+        }
+    }
+
+    #[test]
+    fn optional_usb_and_network_drivers_follow_the_presets() {
+        for (name, config) in PRESETS {
+            let settings = resolve(config).unwrap();
+            for key in ["RTL8139", "USB_ECM", "USB_HUB", "AZERTY"] {
+                let option = settings.iter().find(|setting| setting.key == key).unwrap();
+                assert!(!option.default);
+                assert_eq!(option.effective, name == "Full image" && key != "AZERTY");
+            }
+        }
+        for driver in ["RTL8139", "USB_ECM"] {
+            let config =
+                format!("E1000=n\nVIRTIO_NET=n\n{driver}=y\nSERIAL_ONLY=y\nAZERTY=y\nUSB_HUB=y\n");
+            let settings = resolve(&config).unwrap();
+            let enabled = |key| settings.iter().any(|s| s.key == key && s.effective);
+            assert!(enabled("DHCP_BOOT"));
+            assert_eq!(enabled("USB_HUB"), driver == "USB_ECM");
+            assert!(!enabled("USB_KEYBOARD") && !enabled("AZERTY"));
         }
     }
 

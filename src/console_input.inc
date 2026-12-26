@@ -9,6 +9,10 @@ global console_cancel_suspend, console_cancel_restore
 global interrupted_text, interrupted_line
 
 console_device_key:
+%if CONFIG_AZERTY
+    cmp     dword [rel fr_pending], 0
+    jne     fr_next_byte               ; Keep each UTF-8 sequence together.
+%endif
     call    serial_try_getc
     cmp     eax, -1
 %if CONFIG_SERIAL_ONLY

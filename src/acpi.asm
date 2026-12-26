@@ -14,6 +14,7 @@ default rel
 
 extern timer_ns, device_irq_return, g_uefi_rsdp
 global acpi_find_table, acpi_power_init, acpi_power_irq
+global acpi_reset_port, acpi_reset_value
 global acpi_power_poll, acpi_power_take
 
 section .text
@@ -190,6 +191,25 @@ acpi_power_init:
     mov     rbx, rax
     cmp     dword [rbx + 4], FADT_MIN
     jb      .done
+    ; RESET_REG is independent of the legacy power button and SCI layout.
+    ; Only accept a single byte in System I/O space with no bit offset.
+    cmp     dword [rbx + 4], 129
+    jb      .rtc
+    test    dword [rbx + 112], 1 << 10
+    jz      .rtc
+    cmp     word [rbx + 116], 0x0801
+    jne     .rtc
+    cmp     byte [rbx + 118], 0
+    jne     .rtc
+    cmp     byte [rbx + 119], 1
+    ja      .rtc
+    mov     rax, [rbx + 120]
+    cmp     rax, 0xffff
+    ja      .rtc
+    mov     [rel acpi_reset_port], ax
+    mov     al, [rbx + 128]
+    mov     [rel acpi_reset_value], al
+.rtc:
     mov     al, [rbx + 108]
     test    al, 0x80
     jnz     .rtc_flags
@@ -316,4 +336,6 @@ section .bss
 alignb 2
 acpi_control_port: resw 1
 acpi_event_port: resw 1
+acpi_reset_port: resw 1
+acpi_reset_value: resb 1
 acpi_power_pending: resb 1

@@ -38,6 +38,24 @@ printf 'int main(void) { int z = 0; return 42 / z; }\n' > "$files/div.c"
 printf 'int main(void) { int *p = 0; return *p; }\n' > "$files/oob.c"
 printf 'int main(void) { for (;;) {} }\n' > "$files/loop.c"
 printf 'char padding[432]; int main(void) { return 0; }\n' > "$files/sector.c"
+cat > "$files/strings.c" <<'C'
+char plain[] = "abc";
+char embedded[] = "A\0B";
+char padded[8] = "abc";
+char exact[3] = "x\0y";
+int main(void) {
+    char local[5] = "A\0B";
+    char shortbuf[2] = "abc";
+    if (sizeof(plain) != 4 || plain[3] != 0) return 1;
+    if (sizeof(embedded) != 4 || embedded[2] != 'B') return 2;
+    if (padded[2] != 'c' || padded[4] != 0 || padded[7] != 0) return 3;
+    if (exact[2] != 'y' || local[2] != 'B' || local[4] != 0) return 4;
+    return shortbuf[1] != 'b';
+}
+C
+printf 'int main(void) { char a[4294967297]; return sizeof(a); }\n' > "$files/dim.c"
+printf 'int main(void) { char a[1][4294967297]; return sizeof(a); }\n' > "$files/dim2.c"
+printf 'char a[24560]; int main(void) { return strlen(""); }\n' > "$files/full.c"
 cat > "$files/concurrent.c" <<'C'
 int counter = 0;
 int main(void) {
@@ -63,7 +81,8 @@ printf '\377\377\377\377' | dd of="$files/bad-opcode" bs=1 seek=24 conv=notrunc 
     printf 'return x == 580 ? 0 : 1; }\n'
 } > "$files/large.c"
 tar --format=ustar -cf "$files/apps.tar" -C "$files" \
-    edit spin upper.c args.c fail.c div.c oob.c loop.c sector.c concurrent.c large.c valid truncated version bad-entry bad-length bad-opcode
+    edit spin upper.c args.c fail.c div.c oob.c loop.c sector.c concurrent.c large.c \
+    strings.c dim.c dim2.c full.c valid truncated version bad-entry bad-length bad-opcode
 
 truncate -s 7M "$files/ext"
 mke2fs -q -F -t ext2 -b 1024 "$files/ext"
@@ -89,6 +108,10 @@ first_boot() {
     local first second
     expect_serial 'baremetal> '
     check 'tinyc --help' 'Usage: tinyc'
+    check 'tinyc /ram/strings.c' 'Program exited with status 0'
+    check 'tinyc /ram/dim.c' 'Invalid array dimension'
+    check 'tinyc /ram/dim2.c' 'Invalid array dimension'
+    check 'tinyc /ram/full.c' 'Static data buffer full'
     command 'edit /ram/status.c'
     expect_serial '\^U Paste'
     printf 'int main(void) { return 7; }\017\r' >&"$serial_write"

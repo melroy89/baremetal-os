@@ -44,13 +44,18 @@ endif
 else
 setting = $(patsubst $(1)=%,%,$(filter $(1)=%,$(resolved_config)))
 KERNEL_CONFIG := $(BUILD)/kernel_config.inc
-KERNEL_OPTIONS := $(foreach key,DHCP_BOOT VIRTIO_NET E1000 RTL8168H I219 ATA VIRTIO_BLK NVME AHCI SERIAL_ONLY USB_KEYBOARD FRAMEBUFFER_CONSOLE CPU_FREQUENCY CPU_BOOST TINY_C,CONFIG_$(key)=$(if $(filter y,$(call setting,$(key))),1,0))
+KERNEL_OPTIONS := $(foreach key,DHCP_BOOT VIRTIO_NET E1000 RTL8168H I219 RTL8139 USB_ECM USB_HUB AZERTY ATA VIRTIO_BLK NVME AHCI SERIAL_ONLY USB_KEYBOARD FRAMEBUFFER_CONSOLE CPU_FREQUENCY CPU_BOOST TINY_C,CONFIG_$(key)=$(if $(filter y,$(call setting,$(key))),1,0))
 IMAGE_CONFIG := $(BUILD)/image_config
 ISO_STARTUP := $(if $(filter y,$(call setting,BUNDLE_STARTUP_SH)),boot/startup.sh)
 ISO_APPS := $(if $(filter y,$(call setting,APP_HELLO)),hello) \
             $(if $(filter y,$(call setting,APP_HEXDUMP)),hexdump) \
             $(if $(filter y,$(call setting,APP_MANDELBROT)),mandelbrot) $(if $(filter y,$(call setting,APP_EDIT)),edit)
-OBJECTS := $(addprefix $(BUILD)/,$(if $(filter y,$(call setting,USB_KEYBOARD)),xhci.o xhci_hid.o xhci_classes.o) acpi.o block.o boot.o cpu.o cpupm.o crc32.o disk.o drivers.o echo.o ext2.o fat32.o gpt.o ip.o jobs.o kernel.o net.o msr.o pages.o pci.o pci_cache.o ramfs.o rtc.o runtime.o scheduler.o smp.o user.o vfs.o \
+OBJECTS := $(addprefix $(BUILD)/,\
+           $(if $(filter y,$(call setting,USB_KEYBOARD) $(call setting,USB_ECM)),xhci.o xhci_classes.o) \
+           $(if $(filter y,$(call setting,USB_KEYBOARD)),xhci_hid.o) \
+           $(if $(filter y,$(call setting,USB_ECM)),usb_ecm.o) \
+           $(if $(filter y,$(call setting,RTL8139)),rtl8139.o) \
+           acpi.o block.o boot.o cpu.o cpupm.o crc32.o disk.o drivers.o echo.o ext2.o fat32.o gpt.o ip.o jobs.o kernel.o net.o msr.o pages.o pci.o pci_cache.o ramfs.o rtc.o runtime.o scheduler.o smp.o user.o vfs.o \
            $(if $(filter y,$(call setting,ATA)),ata.o) \
            $(if $(filter y,$(call setting,NVME) $(call setting,AHCI)),native_disk.o) \
            $(if $(filter y,$(call setting,NVME)),nvme.o) \
@@ -132,7 +137,9 @@ $(BUILD)/%.o: src/%.asm src/os_constants.inc | $(BUILD)
 $(BUILD)/stream-%: apps/stream.asm src/user_abi.inc src/crc32_algorithm.inc | $(BUILD)
 	$(NASM) -f bin -Isrc/ -DSTREAM_$* $< -o $@
 
-$(BUILD)/xhci.o $(BUILD)/xhci_hid.o: src/xhci.inc
+$(BUILD)/xhci.o $(BUILD)/xhci_hid.o $(BUILD)/usb_ecm.o: src/xhci.inc
+$(BUILD)/xhci.o $(BUILD)/xhci_classes.o: $(KERNEL_CONFIG)
+$(BUILD)/xhci.o: src/xhci_hub.inc
 $(BUILD)/kernel.o: $(BUILD)/stream-echo $(BUILD)/stream-cat $(BUILD)/stream-crc32 src/shell_workspace.inc $(BUILD)/build_id.inc $(BUILD)/wc $(BUILD)/grep src/completion.inc src/completion_operand.inc src/source.inc src/user_abi.inc
 $(BUILD)/cpupm.o $(BUILD)/block.o $(BUILD)/boot.o $(BUILD)/drivers.o $(BUILD)/kernel.o $(BUILD)/net.o: $(KERNEL_CONFIG)
 $(BUILD)/boot.o $(BUILD)/scheduler-boot.o: src/uefi_handoff.inc src/mmio.inc
@@ -150,7 +157,7 @@ $(BUILD)/tinyc: apps/tinyc.asm $(wildcard apps/tinyc/*.inc) src/user_abi.inc src
 $(BUILD)/user.o $(BUILD)/kernel.o $(BUILD)/jobs.o $(BUILD)/jobs-reuse.o $(BUILD)/jobs-cancel-copy.o $(BUILD)/scheduler.o $(BUILD)/scheduler-fixture-core.o $(BUILD)/scheduler-pit.o $(BUILD)/jobs-pit.o $(BUILD)/jobs-startup-retry.o: src/tinyc_abi.inc
 $(BUILD)/jobs.o $(BUILD)/jobs-reuse.o $(BUILD)/jobs-cancel-copy.o: src/jobs_tinyc.inc
 $(BUILD)/user.o: src/user_image.inc src/user_workers.inc src/user_terminal.inc
-DRIVER_INCLUDES := src/user_abi.inc src/terminal_console.inc src/console_frame.inc src/console_wrap.inc src/console_edit.inc src/console_input.inc src/history.inc src/reboot.inc src/reboot_wait.inc
+DRIVER_INCLUDES := src/azerty.inc src/user_abi.inc src/terminal_console.inc src/console_frame.inc src/console_wrap.inc src/console_edit.inc src/console_input.inc src/history.inc src/reboot.inc src/reboot_wait.inc
 ifeq ($(call setting,FRAMEBUFFER_CONSOLE),y)
 DRIVER_INCLUDES += src/framebuffer.inc src/font8x8.inc
 $(BUILD)/boot.o $(BUILD)/scheduler-boot.o: src/framebuffer_mapping.inc
@@ -286,22 +293,20 @@ $(BUILD)/no-reset.elf64: $(filter-out $(BUILD)/drivers.o,$(OBJECTS)) $(BUILD)/no
 $(BUILD)/no-reset.elf: $(BUILD)/no-reset.elf64
 	$(OBJCOPY) --strip-all -O elf32-i386 $< $@
 
+REBOOT_VARIANTS := $(addprefix $(BUILD)/reboot-,fadt kbc triple)
+$(BUILD)/reboot-fadt.o: REBOOT_TEST_FLAGS := -DREBOOT_FADT_ONLY
 $(BUILD)/reboot-kbc.o: REBOOT_TEST_FLAGS := -DREBOOT_SKIP_CF9
 $(BUILD)/reboot-triple.o: REBOOT_TEST_FLAGS := -DREBOOT_SKIP_CF9 -DREBOOT_SKIP_8042
-$(BUILD)/reboot-kbc.o $(BUILD)/reboot-triple.o: src/drivers.asm $(KERNEL_CONFIG) src/os_constants.inc $(DRIVER_INCLUDES)
+$(addsuffix .o,$(REBOOT_VARIANTS)): src/drivers.asm $(KERNEL_CONFIG) src/os_constants.inc $(DRIVER_INCLUDES)
 	$(NASM) -f elf64 -Isrc/ -I$(BUILD)/ $(REBOOT_TEST_FLAGS) $< -o $@
 
-$(BUILD)/reboot-kbc.elf64: $(BUILD)/reboot-kbc.o
-$(BUILD)/reboot-triple.elf64: $(BUILD)/reboot-triple.o
-$(BUILD)/reboot-kbc.elf64 $(BUILD)/reboot-triple.elf64: $(filter-out $(BUILD)/drivers.o,$(OBJECTS)) src/linker.ld
+$(addsuffix .elf64,$(REBOOT_VARIANTS)): %.elf64: %.o $(filter-out $(BUILD)/drivers.o,$(OBJECTS)) src/linker.ld
 	$(LD) -m elf_x86_64 -T src/linker.ld -z max-page-size=0x1000 -z noexecstack $(filter %.o,$^) -o $@
 
-$(BUILD)/reboot-kbc.elf: $(BUILD)/reboot-kbc.elf64
-$(BUILD)/reboot-triple.elf: $(BUILD)/reboot-triple.elf64
-$(BUILD)/reboot-kbc.elf $(BUILD)/reboot-triple.elf:
+$(addsuffix .elf,$(REBOOT_VARIANTS)): %.elf: %.elf64
 	$(OBJCOPY) --strip-all -O elf32-i386 $< $@
 
-test-reboot: $(BUILD)/reboot-wait-test $(BUILD)/no-reset.elf $(KERNEL) $(BUILD)/reboot-kbc.elf $(BUILD)/reboot-triple.elf
+test-reboot: $(BUILD)/reboot-wait-test $(BUILD)/no-reset.elf $(KERNEL) $(addsuffix .elf,$(REBOOT_VARIANTS))
 	$(BUILD)/reboot-wait-test
 	bash tests/reboot_boot.sh "$(BUILD)/no-reset.elf"
 	bash tests/reboot_paths.sh "$(BUILD)"
@@ -328,15 +333,18 @@ test-tinyc: $(KERNEL) $(BUILD)/edit $(BUILD)/user-fixture-spin
 	+$(MAKE) BUILD="$(TINYC_TEST_BUILD)" CONFIG="$(TINYC_TEST_BUILD)/config" os
 	bash tests/tinyc_boot.sh "$(TINYC_TEST_BUILD)" "$(BUILD)"
 
-.PHONY: test-xhci test-xhci-core
+.PHONY: test-xhci test-xhci-core test-optional-drivers
+test-optional-drivers: $(KERNEL)
+	+bash tests/optional_drivers.sh "$(BUILD)"
+
 test-xhci-core: $(BUILD)/xhci-test
 	$(BUILD)/xhci-test
 
 test-xhci: test-xhci-core $(KERNEL) $(BUILD)/baremetal-os-uefi.img
 	bash tests/usb_keyboard_boot.sh "$(BUILD)" uefi
 
-$(BUILD)/xhci-fixture.o $(BUILD)/xhci-hid-fixture.o: tests/xhci_fixture.asm src/xhci.asm src/xhci_hid.asm src/xhci.inc | $(BUILD)
-	$(NASM) -f elf64 -Isrc/ $(XHCI_FIXTURE) $< -o $@
+$(BUILD)/xhci-fixture.o $(BUILD)/xhci-hid-fixture.o: tests/xhci_fixture.asm src/xhci.asm src/xhci_hid.asm src/xhci.inc $(KERNEL_CONFIG) | $(BUILD)
+	$(NASM) -f elf64 -Isrc/ -I$(BUILD)/ $(XHCI_FIXTURE) $< -o $@
 
 $(BUILD)/xhci-hid-fixture.o: XHCI_FIXTURE := -DTEST_HID
 
@@ -712,7 +720,7 @@ test-i219: $(BUILD)/i219-fixture
 
 $(BUILD)/i219-fixture-config/kernel_config.inc: Makefile | $(BUILD)
 	mkdir -p "$(@D)"
-	printf '%%define CONFIG_%s\n' 'I219 1' 'E1000 1' 'VIRTIO_NET 0' 'VIRTIO_BLK 0' 'RTL8168H 0' > "$@"
+	printf '%%define CONFIG_%s\n' 'I219 1' 'E1000 1' 'VIRTIO_NET 0' 'VIRTIO_BLK 0' 'RTL8168H 0' 'USB_ECM 0' 'RTL8139 0' > "$@"
 
 $(BUILD)/i219-fixture.o: src/net.asm src/i219.inc src/os_constants.inc $(BUILD)/i219-fixture-config/kernel_config.inc
 	$(NASM) -f elf64 -Isrc/ -I$(BUILD)/i219-fixture-config/ $< -o $@

@@ -25,7 +25,11 @@ usb2ps2_init:
     mov     dword [rel g_ms_head], 0
     mov     dword [rel g_ms_tail], 0
     mov     qword [rel modifier_holders], 0
-    jmp     xhci_init
+    sub     rsp, 8
+    call    xhci_init
+    add     rsp, 8
+    movzx   eax, byte [rel hid_active]
+    ret
 
 usb2ps2_poll:
     jmp     xhci_poll
@@ -222,6 +226,7 @@ hid_probe:
     ret
 
 hid_start:
+    mov     byte [rel hid_active], 1
     push    r14
     mov     r14, rdi
     xor     esi, esi
@@ -519,4 +524,5 @@ g_ms_head:        resd 1
 g_ms_tail:        resd 1
 modifier_holders: resb 8
 g_kbd_buf:        resb 128
+hid_active:       resb 1
 g_ms_buf:         resb 64

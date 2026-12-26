@@ -2,7 +2,14 @@
 
 Attach a modern `virtio-net`, QEMU `e1000` (Intel 82540EM), or QEMU `e1000e` (Intel 82574L) adapter. The kernel prefers a usable `virtio-net` device and starts DHCP in the background once the selected adapter initializes. Use `net info` to check the driver, RX wakeup mode, and IP address. On QEMU’s PC machine, a supported PCI interrupt wakes the guest for received packets. The driver uses timer polling when the firmware route is unavailable.
 
-For physical hardware, optional Intel I217/I218/I219 and Realtek RTL8168H/RTL8111H drivers are available under **Drivers** in `make menuconfig`.
+Use **Drivers** in `make menuconfig` to add Intel I217/I218/I219, Realtek RTL8168H/RTL8111H, Realtek RTL8139 or USB Ethernet. The kernel selects one adapter, trying PCI devices before USB.
+
+| Optional driver | QEMU arguments |
+| --- | --- |
+| Realtek RTL8139 | `-netdev user,id=lan -device rtl8139,netdev=lan` |
+| USB Ethernet (CDC-ECM) | `-device qemu-xhci,id=x -netdev user,id=lan -device usb-net,bus=x.0,netdev=lan` |
+
+Both use polling. Connect a CDC-ECM adapter before boot. The USB driver supports one adapter and treats successful configuration as link up. It does not monitor cable changes. It includes the xHCI controller even in serial-only builds. For an adapter behind a hub, also enable **USB 2.0 hubs (xHCI)**.
 
 | Command                               | Action                                                          |
 | ------------------------------------- | --------------------------------------------------------------- |

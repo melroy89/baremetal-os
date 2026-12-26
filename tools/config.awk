@@ -27,6 +27,12 @@ BEGIN {
            "Include the polling Ethernet driver for Realtek MAC revision 0x541.")
     option("I219", "Drivers", "Intel I217 / I218 / I219 Ethernet", "n",
            "Include the polling Ethernet driver for Intel I217, I218 and I219 chipset LAN ports.")
+    option("RTL8139", "Drivers", "Realtek RTL8139", "n",
+           "Include the polling PCI Fast Ethernet driver for 10ec:8139.")
+    option("USB_ECM", "Drivers", "USB Ethernet (CDC-ECM)", "n",
+           "Use one CDC-ECM adapter present at startup. Includes the xHCI controller.")
+    option("USB_HUB", "Drivers", "USB 2.0 hubs (xHCI)", "n",
+           "Enumerate one tier of USB 2.0 hubs at startup.")
     option("ATA", "Drivers", "IDE/ATA storage", "y",
            "Include the legacy IDE/ATA disk driver. The primary IDE disk is disk0.")
     option("VIRTIO_BLK", "Drivers", "VirtIO block storage", "y",
@@ -53,6 +59,8 @@ BEGIN {
            "Use COM1 for all kernel console input and output. Disables the display and PS/2 keyboard. Connect at 115200 baud, 8N1.")
     option("USB_KEYBOARD", "Boot & image", "USB keyboard (xHCI)", "y",
            "Accept input from a directly connected USB boot keyboard present at startup.")
+    option("AZERTY", "Boot & image", "French AZERTY keyboard", "n",
+           "Use the French layout with AltGr and dead keys for PS/2 and USB keyboards. Serial input is unchanged.")
     option("FRAMEBUFFER_CONSOLE", "Boot & image", "UEFI framebuffer console", "y",
            "Display the text console on supported framebuffers supplied by GRUB. COM1 remains available.")
     option("CPU_FREQUENCY", "CPU & power", "CPU frequency reporting", "y",
@@ -78,12 +86,16 @@ BEGIN {
 END {
     if (failed)
         exit 1
-    if (values["VIRTIO_NET"] == "n" && values["E1000"] == "n" && values["RTL8168H"] == "n" && values["I219"] == "n")
+    if (values["VIRTIO_NET"] == "n" && values["E1000"] == "n" && values["RTL8168H"] == "n" &&
+        values["I219"] == "n" && values["RTL8139"] == "n" && values["USB_ECM"] == "n")
         unavailable["DHCP_BOOT"] = "Requires a network driver"
-    if (values["SERIAL_ONLY"] == "y")
+    if (values["SERIAL_ONLY"] == "y") {
         unavailable["FRAMEBUFFER_CONSOLE"] = "Disabled by serial-only console"
-    if (values["SERIAL_ONLY"] == "y")
         unavailable["USB_KEYBOARD"] = "Disabled by serial-only console"
+        unavailable["AZERTY"] = "Disabled by serial-only console"
+    }
+    if (values["USB_ECM"] == "n" && (values["USB_KEYBOARD"] == "n" || unavailable["USB_KEYBOARD"]))
+        unavailable["USB_HUB"] = "Requires USB keyboard or USB Ethernet"
     for (i = 1; i <= count; i++) {
         key = keys[i]
         effective = unavailable[key] ? "n" : values[key]

@@ -1,6 +1,8 @@
 # Console commands
 
-When enabled in menuconfig, USB keyboard (xHCI) supports a HID boot keyboard connected directly to a controller at startup. USB hubs and hotplug are unsupported. Serial-only builds omit this driver.
+Connect a USB HID boot keyboard before starting the machine. The default xHCI driver scans direct connections. Enable **Drivers → USB 2.0 hubs (xHCI)** in `make menuconfig` to scan one additional hub tier. Each controller supports up to four devices, including the hubs themselves. Hotplug is unsupported.
+
+The default layout is US. Select **Boot & image → French AZERTY keyboard** for both PS/2 and USB keyboards. Right Alt acts as AltGr. Use the circumflex or diaeresis key followed by a vowel to compose an accented character, or press Space after the accent to enter it literally. Serial input uses the host terminal's layout. Serial-only builds omit keyboard support.
 
 Type `help` at the `baremetal>` prompt for the full list of default commands.
 `ls` shows size in bytes or binary units (KiB, MiB, and larger), modification time, and name. A dash marks an unavailable value or directory size. Ext2 and archive timestamps use UTC. FAT32 displays the calendar time stored on disk.

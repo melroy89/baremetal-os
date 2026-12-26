@@ -30,6 +30,11 @@ check_rejected() {
     expect_serial 'UEFI loader error: '
     expect_serial "$reject_reason"
 }
+check_fallback() {
+    check_rejected
+    expect_serial 'UEFI: leaving firmware and entering kernel'
+    expect_serial 'baremetal> '
+}
 ram_sizes=(128M)
 if [[ ${2:-} == highmem ]]; then
     ram_sizes=(4G 16G)
@@ -66,6 +71,14 @@ for test_case in missing truncated machine phoff extent handoff; do
     esac
     if [[ $test_case != missing ]]; then
         mcopy -o -i "$files/reject.img@@1048576" "$files/kernel" ::/BOOT/KERNEL.ELF
+    fi
+    if [[ $test_case == handoff ]]; then
+        # A late rejection must release the fixed kernel span before OVMF retries.
+        run_guest 'Native UEFI fallback after invalid handoff' 1 128M check_fallback \
+            -bios "$firmware" -snapshot \
+            -drive "format=raw,file=$files/reject.img,if=none,id=bad" -device virtio-blk-pci,drive=bad,bootindex=1 \
+            -drive "format=raw,file=$build/baremetal-os-uefi.img,if=none,id=good" -device virtio-blk-pci,drive=good,bootindex=2
+        continue
     fi
     QEMU_TEST_POWER_CUT=1 run_guest "Native UEFI rejects $test_case kernel" 1 128M check_rejected \
         -bios "$firmware" -snapshot -drive "format=raw,file=$files/reject.img"

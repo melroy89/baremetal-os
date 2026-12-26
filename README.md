@@ -145,7 +145,9 @@ Run `make menuconfig`, press **F3** to choose a preset, save to `.config` with *
 
 - **Default** enables IDE/ATA, VirtIO Block, NVMe and SATA AHCI for storage, plus `virtio-net`, `e1000` and `e1000e` for networking.
 - **QEMU** uses VirtIO for storage and networking and disables physical CPU boost control.
-- **Full image** enables all storage and network drivers, including Intel I217/I218/I219 and Realtek RTL8168H, and builds an ISO with all apps. The startup script remains opt-in.
+- **Full image** enables all storage and network drivers, USB 2.0 hubs and all apps, and builds an ISO. The startup script remains opt-in.
+
+Under **Drivers**, enable [USB Ethernet or RTL8139](docs/networking.md) and [USB hubs](docs/console.md) as needed. These drivers are omitted from the Default and QEMU presets. All presets use the US keyboard layout unless you select **Boot & image → French AZERTY keyboard**.
 
 IDE/ATA is enabled by default for compatibility. Saved configurations with `ATA=n` keep it disabled. Enable **Drivers → IDE/ATA storage** to restore it.
 
@@ -193,6 +195,8 @@ Configured bundled apps and startup scripts are included as on the ISO. Use `mak
 <summary>Run tests and benchmarks</summary>
 
 Run the CI suite with `make test`, or a focused target such as `make test-fat32`. Tests use an isolated standard build when your configuration differs. Besides the build and ISO tools above, install QEMU, OVMF, `qemu-img`, `sgdisk`, `dosfstools`, `e2fsprogs`, `socat`, and a C compiler with libc headers.
+
+Run `make test-optional-drivers` to check the default kernel for unwanted drivers and boot separate builds with USB hubs, AZERTY, USB Ethernet and RTL8139.
 
 Use `make test-pci-mmio-full` for the firmware and device matrix, `make test-native-storage-full` for NVMe and AHCI, `make test-exec` for multi-page programs, and `make test-http-full` for TCP and HTTP failure cases.
 

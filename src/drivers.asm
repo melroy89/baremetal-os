@@ -812,9 +812,20 @@ struc keyboard_state
     .extended: resb 1
     .pause_bytes: resb 1
     .alt: resb 1
+%if CONFIG_AZERTY
+    .accent: resb 1
+%endif
 endstruc
 
+%if CONFIG_AZERTY
+%include "azerty.inc"
+%endif
+
 ps2_try_getc:
+%if CONFIG_AZERTY
+    cmp     dword [rel fr_pending], 0
+    jne     fr_next_byte
+%endif
     lea     rdx, [rel ps2_state]
     in      al, PS2_STATUS
     cmp     al, 0xff
@@ -887,8 +898,11 @@ ps2_try_getc:
     test    al, 0x80
     jnz     .none
 
-    ; Translate scancode -> ASCII
+    ; Translate a set-1 make code into a console byte.
 .translate:
+%if CONFIG_AZERTY
+    call    fr_translate
+%else
     push    rdx
     cmp     byte [rdx + keyboard_state.shift], 0
     jne     .use_shift
@@ -899,6 +913,7 @@ ps2_try_getc:
 .lookup:
     movzx   eax, byte [rdx + rax]
     pop     rdx
+%endif
     test    eax, eax
     jz      .none
     cmp     byte [rdx + keyboard_state.ctrl], 0
@@ -918,7 +933,11 @@ ps2_try_getc:
 .key:
     cmp     byte [rel terminal_active], 0
     je      .return
+%if CONFIG_AZERTY
+    test    byte [rdx + keyboard_state.alt], 1 ; Right Alt is AltGr.
+%else
     cmp     byte [rdx + keyboard_state.alt], 0
+%endif
     je      .return
     or      eax, KEY_ALT
 .return:
@@ -983,7 +1002,14 @@ ps2_try_getc:
     cmp     al, 0x1C                    ; Keypad Enter
     je      .translate
     cmp     al, 0x35                    ; Keypad Divide
+%if CONFIG_AZERTY
+    jne     .navigation
+    mov     eax, '/'
+    jmp     .key
+.navigation:
+%else
     je      .translate
+%endif
     sub     eax, 0x47
     cmp     eax, 0x53 - 0x47
     ja      .none
@@ -1326,6 +1352,7 @@ ps2_extended_keys:
     dw KEY_HOME, KEY_UP, KEY_PAGE_UP, -1, KEY_LEFT, -1, KEY_RIGHT
     dw -1, KEY_END, KEY_DOWN, KEY_PAGE_DOWN, -1, KEY_DELETE
 
+%if !CONFIG_AZERTY
 ps2_tbl_norm:
     db 0,   27,  '1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '-', '=', 8,   9
     db 'q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p', '[', ']', 10,  0,   'a', 's'
@@ -1340,6 +1367,7 @@ ps2_tbl_shift:
     db 'D', 'F', 'G', 'H', 'J', 'K', 'L', ':', '"', '~', 0,   '|', 'Z', 'X', 'C', 'V'
     db 'B', 'N', 'M', '<', '>', '?', 0,   '*', 0,   ' ', 0,   0,   0,   0,   0,   0
     times 64 db 0
+%endif
 %endif
 
 ; ============================================================================

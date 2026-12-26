@@ -417,8 +417,10 @@ tc_alloc_static:
 .aligned:
     mov ecx,eax
     add ecx,edi
+    jc .oom
     cmp ecx,TC_DATA_STATIC_MAX
     jbe .ok
+.oom:
     lea rdi,[k_tc_err_datafull]
     jmp tc_error
 .ok:
@@ -1406,7 +1408,7 @@ tc_next:
     call tc_read_escape
 .str_put:
     mov ecx,[tc_data_end]
-    cmp ecx,TC_DATA_STATIC_MAX - 2
+    cmp ecx,TC_DATA_STATIC_MAX - 1      ; reserve the final NUL
     jae .str_oom
     mov [r13+rcx],al
     inc dword [tc_data_end]
@@ -1437,6 +1439,8 @@ tc_next:
     jmp .adj_ws
 .str_fin:
     mov ecx,[tc_data_end]
+    cmp ecx,TC_DATA_STATIC_MAX
+    jae .str_oom
     mov byte [r13+rcx],0
     inc dword [tc_data_end]
     mov [tc_ival],r12
@@ -3514,7 +3518,10 @@ tc_parse_local_decl:
 .d1_expr:
     call tc_const_expr
     cmp rax,1
-    jge .d1_ok
+    jl .bad_dim
+    cmp rax,4096
+    jbe .d1_ok
+.bad_dim:
     lea rdi,[k_tc_err_arrdim]
     jmp tc_error
 .d1_ok:
@@ -3528,10 +3535,9 @@ tc_parse_local_decl:
     call tc_next
     call tc_const_expr
     cmp rax,1
-    jge .d2_ok
-    lea rdi,[k_tc_err_arrdim]
-    jmp tc_error
-.d2_ok:
+    jl .bad_dim
+    cmp rax,4096
+    ja .bad_dim
     mov [rsp+20],eax
     mov edi,']'
     lea rsi,[k_tc_err_rbrack]
@@ -3721,11 +3727,16 @@ tc_parse_local_decl:
 
 .arr_str_init:
     mov r14,[tc_ival]                   ; string offset in data_buf
+    ; Copy the full decoded literal, including embedded NULs, within the array.
+    mov r13d,[tc_data_end]
+    sub r13d,r14d
+    cmp r13d,r12d
+    cmova r13d,r12d
     mov r15,[tc_data_buf]
     add r15,r14                         ; ptr to string bytes
     xor ebx,ebx                         ; byte index
 .as_lp:
-    cmp ebx,r12d
+    cmp ebx,r13d
     jae .as_done
     movzx eax,byte [r15+rbx]
     push rax
@@ -3743,8 +3754,6 @@ tc_parse_local_decl:
     xor esi,esi
     call tc_emit
     inc ebx
-    cmp byte [r15+rbx-1],0
-    je .as_done
     jmp .as_lp
 .as_done:
     call tc_next
@@ -4640,22 +4649,16 @@ tc_parse_top:
     ; Global char array initialized from string literal
     mov r14,[tc_ival]                   ; str offset in data_buf
     mov r15,[tc_data_buf]
-    lea r8,[r15+r14]
-    ; Measure strlen + 1
-    xor ecx,ecx
-.gsl:
-    cmp byte [r8+rcx],0
-    je .gsl_end
-    inc ecx
-    jmp .gsl
-.gsl_end:
-    inc ecx                             ; include NUL
+    ; The lexer just appended this literal, including its final NUL.
+    ; Preserve its full length across tc_next and tc_alloc_static calls.
+    mov r13d,[tc_data_end]
+    sub r13d,r14d
     call tc_next
     cmp dword [rsp+8],0
     jne .g_str_fixed
     ; Unsized char s[] = "..." -> point directly at the string literal!
     mov ebx,r14d
-    mov r12d,ecx
+    mov r12d,r13d
     jmp .g_add_sym
 .g_str_fixed:
     mov r12d,[rsp+8]
@@ -4663,7 +4666,8 @@ tc_parse_top:
     mov esi,1
     call tc_alloc_static
     mov ebx,eax
-    ; Copy min(ecx, r12d) bytes
+    ; Copy only the literal bytes that fit. Static storage is zero-filled.
+    mov ecx,r13d
     cmp ecx,r12d
     jbe .gsc_ok
     mov ecx,r12d

@@ -11,8 +11,10 @@ default rel
 %define ST_CONFIG_TABLE 112
 %define CONOUT_OUTPUTSTRING 8
 %define BS_ALLOCATE_PAGES 40
+%define BS_FREE_PAGES 48
 %define BS_GET_MEMORY_MAP 56
 %define BS_ALLOCATE_POOL 64
+%define BS_FREE_POOL 72
 %define BS_HANDLE_PROTOCOL 152
 %define BS_EXIT_BOOT_SERVICES 232
 %define BS_SET_WATCHDOG 256
@@ -35,6 +37,7 @@ default rel
 %define EFI_LOAD_ERROR 0x8000000000000001
 %define READ_SLICE (1 << 20)
 %define KERNEL_MAX_FILE (16 << 20)
+%define MAX_ALLOCATIONS 4              ; handoff, kernel, optional archive, trampoline
 %define KERNEL_MIN_PADDR 0x100000
 %define KERNEL_MAX_PADDR 0x1000000
 %define IMAGE_BASE 0x10000000
@@ -164,9 +167,11 @@ efi_main:
     call [rax + BS_HANDLE_PROTOCOL]
     DIE_IF_ERR s_e_volume
     mov rcx, [rel g_sfs]
-    lea rdx, [rel g_root]
+    lea rdx, [rel g_tmp_handle]
     call [rcx + SFS_OPEN_VOLUME]
     DIE_IF_ERR s_e_volume
+    mov rax, [rel g_tmp_handle]
+    mov [rel g_root], rax
     ; Persistent handoff storage must fit in Multiboot's 32-bit pointer fields.
     mov eax, HIGH_MMIO_BASE - 1
     mov [rel g_handoff], rax
@@ -174,8 +179,7 @@ efi_main:
     mov edx, EFI_LOADER_DATA
     mov r8d, HO_REGION_PAGES
     lea r9, [rel g_handoff]
-    mov rax, [rel g_bs]
-    call [rax + BS_ALLOCATE_PAGES]
+    call allocate_pages
     DIE_IF_ERR s_e_handoff
     mov rdi, [rel g_handoff]
     mov ecx, HO_REGION_PAGES * 4096 / 8
@@ -199,11 +203,11 @@ efi_main:
     mov edx, EFI_LOADER_DATA
     mov r8d, 1
     lea r9, [rel g_tmp_addr]
-    mov rax, [rel g_bs]
-    call [rax + BS_ALLOCATE_PAGES]
+    call allocate_pages
     DIE_IF_ERR s_e_tramp
     ; Close handles before taking the final memory-map snapshot.
     mov rcx, [rel g_root]
+    mov qword [rel g_root], 0
     call [rcx + FILE_CLOSE]
     PRINT s_jump
     call get_mmap
@@ -240,6 +244,31 @@ die:
     mov rcx, rbx
     call print_str
     PRINT s_crlf
+    ; Only reached before the first ExitBootServices attempt.
+    call close_file
+    mov rcx, [rel g_root]
+    test rcx, rcx
+    jz .pool
+    call [rcx + FILE_CLOSE]
+.pool:
+    mov rcx, [rel g_kbuf]
+    test rcx, rcx
+    jz .pages
+    mov rax, [rel g_bs]
+    call [rax + BS_FREE_POOL]
+.pages:
+    mov rbx, [rel g_alloc_count]
+    lea rsi, [rel g_allocations]
+.release:
+    test ebx, ebx
+    jz .return
+    dec ebx
+    mov rcx, [rsi + rbx*8]
+    mov rdx, [rsi + rbx*8 + MAX_ALLOCATIONS*8]
+    mov rax, [rel g_bs]
+    call [rax + BS_FREE_PAGES]
+    jmp .release
+.return:
     mov rax, EFI_LOAD_ERROR
     mov rsp, [rel g_saved_rsp]
     add rsp, 0x58
@@ -252,6 +281,33 @@ die:
     pop rbp
     pop rbx
     ret
+
+; Record only successful reservations. Firmware may try another boot option
+; at the same physical addresses if this image fails to load.
+allocate_pages:
+    mov rax, EFI_LOAD_ERROR
+    cmp qword [rel g_alloc_count], MAX_ALLOCATIONS
+    jae .done
+    sub rsp, 0x38
+    mov [rsp + 0x20], r8
+    mov [rsp + 0x28], r9
+    mov rax, [rel g_bs]
+    call [rax + BS_ALLOCATE_PAGES]
+    test rax, rax
+    js .out
+    mov rcx, [rel g_alloc_count]
+    lea rdx, [rel g_allocations]
+    mov r8, [rsp + 0x28]
+    mov r8, [r8]
+    mov [rdx + rcx*8], r8
+    mov r8, [rsp + 0x20]
+    mov [rdx + rcx*8 + MAX_ALLOCATIONS*8], r8
+    inc qword [rel g_alloc_count]
+.out:
+    add rsp, 0x38
+.done:
+    ret
+
 ; Load the generic kernel ELF64 at its fixed physical address.
 ; physical range of its PT_LOAD segments, copy/zero them, locate uefi_entry64.
 ; ----------------------------------------------------------------------------
@@ -282,18 +338,19 @@ load_kernel:
 
     mov     ecx, EFI_LOADER_DATA
     mov     rdx, r13
-    lea     r8, [rel g_kbuf]
+    lea     r8, [rel g_tmp_u64]
     mov     rax, [rel g_bs]
     call    [rax + BS_ALLOCATE_POOL]
     DIE_IF_ERR s_e_oom
+    mov     rax, [rel g_tmp_u64]
+    mov     [rel g_kbuf], rax
 
     mov     rcx, r12
     mov     rdx, [rel g_kbuf]
     mov     r8, r13
     call    file_read
     DIE_IF_ERR s_e_kernel_read
-    mov     rcx, r12
-    call    [r12 + FILE_CLOSE]
+    call    close_file
 
     mov     rsi, [rel g_kbuf]
     cmp     dword [rsi], 0x464C457F     ; "\x7FELF"
@@ -377,8 +434,7 @@ load_kernel:
     sub     r8, r14
     shr     r8, 12
     lea     r9, [rel g_tmp_addr]
-    mov     rax, [rel g_bs]
-    call    [rax + BS_ALLOCATE_PAGES]
+    call    allocate_pages
     DIE_IF_ERR s_e_kernel_range
 
     ; Zero the whole span (covers .bss), then copy file-backed bytes
@@ -475,16 +531,14 @@ load_initrd:
     mov ecx, ALLOC_MAX_ADDRESS
     mov edx, EFI_LOADER_DATA
     lea r9, [rel g_tmp_addr]
-    mov rax, [rel g_bs]
-    call [rax + BS_ALLOCATE_PAGES]
+    call allocate_pages
     DIE_IF_ERR s_e_initrd
     mov rcx, r12
     mov rdx, [rel g_tmp_addr]
     mov r8, [rel g_initrd_size]
     call file_read
     DIE_IF_ERR s_e_initrd
-    mov rcx, r12
-    call [r12 + FILE_CLOSE]
+    call close_file
     mov rdx, [rel g_handoff]
     lea rax, [rdx + HO_OFF_MODULE]
     mov [rdx + HO_OFF_MBI + MBI_MODS_ADDR], eax
@@ -707,11 +761,21 @@ open_file:
     test    rax, rax
     js      .fail
     mov     rax, [rel g_tmp_handle]
+    mov     [rel g_file], rax
     jmp     .ret
 .fail:
     xor     eax, eax
 .ret:
     add     rsp, 0x38
+    ret
+
+close_file:
+    mov rcx, [rel g_file]
+    test rcx, rcx
+    jz .done
+    mov qword [rel g_file], 0
+    jmp [rcx + FILE_CLOSE]
+.done:
     ret
 
 ; file_size(rcx = file) -> rax = size (position reset to 0)
@@ -841,6 +905,9 @@ g_conout: dq 0
 g_loaded_image: dq 0
 g_sfs: dq 0
 g_root: dq 0
+g_file: dq 0
+g_alloc_count: dq 0
+g_allocations: times MAX_ALLOCATIONS*2 dq 0
 g_rsdp: dq 0
 g_handoff: dq 0
 g_last_status: dq 0

@@ -4,6 +4,19 @@ qemu_reboot:
     cli
 %ifndef TEST_REBOOT_NO_RESET
 %ifndef REBOOT_SKIP_CF9
+    extern acpi_reset_port, acpi_reset_value
+    mov     dx, [rel acpi_reset_port]
+    test    dx, dx
+    jz      .chipset
+    mov     al, [rel acpi_reset_value]
+    out     dx, al
+    mov     rdi, [rel reboot_tsc_hz]
+    call    reboot_wait
+.chipset:
+%ifdef REBOOT_FADT_ONLY
+    popfq
+    ret
+%endif
     mov     dx, PIIX_RESET_PORT
     mov     al, 0x02
     out     dx, al

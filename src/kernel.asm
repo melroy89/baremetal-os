@@ -94,23 +94,29 @@ kernel_main:
     call    record_boot_event
     call    timer_init
     call    mmio_init
-%if CONFIG_USB_KEYBOARD
-    extern g_tsc_hz, usb2ps2_init
-    mov rax, [rel g_tsc_hz]
-    xor edx, edx
-    mov ecx, 1000000
-    div rcx
-    mov edi, eax
-    call usb2ps2_init
-    extern usb_input_active
-    test eax, eax
-    setnz byte [rel usb_input_active]
-%endif
     lea     rdi, [rel event_timer]
     call    record_boot_event
     call    cpu_pm_init
     mov     edi, [rel g_mb_info]
     call    smp_init
+    ; Controller scratchpads come from the low page pool set up by smp_init.
+%if CONFIG_USB_KEYBOARD || CONFIG_USB_ECM
+    extern g_tsc_hz, xhci_init
+    mov rax, [rel g_tsc_hz]
+    xor edx, edx
+    mov ecx, 1000000
+    div rcx
+    mov edi, eax
+%if CONFIG_USB_KEYBOARD
+    extern usb2ps2_init
+    call usb2ps2_init
+    extern usb_input_active
+    test eax, eax
+    setnz byte [rel usb_input_active]
+%else
+    call xhci_init
+%endif
+%endif
     mov     edi, [rel g_mb_info]
     call    ramfs_mount
     mov     eax, [rel g_smp_online_cpus]

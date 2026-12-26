@@ -1,4 +1,4 @@
-; Single-interface Ethernet with VirtIO, Intel and Realtek PCI backends.
+; Single-interface Ethernet. PCI adapters take priority over USB.
 bits 64
 default rel
 
@@ -9,6 +9,28 @@ default rel
 %define NET_VIRTIO 2
 %define NET_RTL8168H 3
 %define NET_I219     4
+%define NET_RTL8139  5
+%define NET_USB_ECM  6
+%define CONFIG_POLL_NIC (CONFIG_RTL8139 || CONFIG_USB_ECM)
+%if CONFIG_RTL8139
+extern rtl8139_init, rtl8139_link, rtl8139_shutdown, rtl8139_rx_poll
+extern rtl8139_rx_boundary, rtl8139_rx_recycle, rtl8139_tx_submit, rtl8139_tx_complete
+%endif
+%if CONFIG_USB_ECM
+extern ecm_init, ecm_link, ecm_shutdown, ecm_rx_poll
+extern ecm_rx_boundary, ecm_rx_recycle, ecm_tx_submit, ecm_tx_complete
+%endif
+
+%macro dispatch_poll_nic 1
+%if CONFIG_RTL8139
+    cmp     byte [rel backend], NET_RTL8139
+    je      rtl8139_%1
+%endif
+%if CONFIG_USB_ECM
+    cmp     byte [rel backend], NET_USB_ECM
+    je      ecm_%1
+%endif
+%endmacro
 %define CONFIG_INTEL_DMA (CONFIG_E1000 || CONFIG_I219)
 
 %define E1000_ID    0x100E8086
@@ -180,10 +202,18 @@ command_net:
     call    net_init
     test    rax, rax
     jnz     .error
+%if CONFIG_USB_ECM
+    cmp     byte [rel backend], NET_USB_ECM
+    jne     .pci
+    lea     rdi, [rel mac_label + 1]   ; No preceding PCI address on USB.
+    jmp     .mac
+.pci:
+%endif
     lea     rdi, [rel pci_label]
     call    console_write_cstr
     call    print_bdf
     lea     rdi, [rel mac_label]
+.mac:
     call    console_write_cstr
     lea     rdi, [rel nic_mac]
     call    print_mac
@@ -194,6 +224,16 @@ command_net:
     lea     rdi, [rel link_down]
 .print_info:
     call    console_write_cstr
+%if CONFIG_USB_ECM
+    lea     rdi, [rel ecm_driver]
+    cmp     byte [rel backend], NET_USB_ECM
+    je      .driver
+%endif
+%if CONFIG_RTL8139
+    lea     rdi, [rel rtl8139_driver]
+    cmp     byte [rel backend], NET_RTL8139
+    je      .driver
+%endif
 %if CONFIG_I219
     lea     rdi, [rel i219_driver]
     cmp     byte [rel backend], NET_I219
@@ -218,7 +258,7 @@ command_net:
 %if CONFIG_VIRTIO_NET
     lea     rdi, [rel virtio_driver]
 %endif
-%if CONFIG_INTEL_DMA || CONFIG_VIRTIO_NET || CONFIG_RTL8168H
+%if CONFIG_INTEL_DMA || CONFIG_VIRTIO_NET || CONFIG_RTL8168H || CONFIG_POLL_NIC
 .driver:
     call    console_write_cstr
 %endif
@@ -350,7 +390,7 @@ e1000_probe:
 %endmacro
 
 net_init:
-%if CONFIG_INTEL_DMA || CONFIG_VIRTIO_NET || CONFIG_RTL8168H
+%if CONFIG_INTEL_DMA || CONFIG_VIRTIO_NET || CONFIG_RTL8168H || CONFIG_POLL_NIC
     cmp     byte [rel backend], 0
     jne     .ready
     push    rbx
@@ -366,6 +406,12 @@ net_init:
 %endif
 %if CONFIG_I219
     try_net_backend i219_init, NET_I219
+%endif
+%if CONFIG_RTL8139
+    try_net_backend rtl8139_init, NET_RTL8139
+%endif
+%if CONFIG_USB_ECM
+    try_net_backend ecm_init, NET_USB_ECM
 %endif
 %if CONFIG_E1000
     lea     rax, [rel no_nic]
@@ -386,6 +432,7 @@ net_init:
 %endif
 
 net_link:
+    dispatch_poll_nic link
 %if CONFIG_RTL8168H
     cmp     byte [rel backend], NET_RTL8168H
     je      rtl8168h_link
@@ -408,6 +455,7 @@ net_shutdown:
     sub     rsp, 8
     call    net_irq_disable
     add     rsp, 8
+    dispatch_poll_nic shutdown
 %if CONFIG_RTL8168H
     cmp     byte [rel backend], NET_RTL8168H
     je      rtl8168h_shutdown
@@ -759,6 +807,16 @@ receive_frame:
     call    require_link
     test    rax, rax
     jnz     .done
+%if CONFIG_RTL8139
+    lea     rdx, [rel rtl8139_rx_poll]
+    cmp     byte [rel backend], NET_RTL8139
+    je      .poll_backend
+%endif
+%if CONFIG_USB_ECM
+    lea     rdx, [rel ecm_rx_poll]
+    cmp     byte [rel backend], NET_USB_ECM
+    je      .poll_backend
+%endif
 %if CONFIG_RTL8168H
     cmp     byte [rel backend], NET_RTL8168H
     je      .realtek
@@ -832,7 +890,7 @@ receive_frame:
 .realtek:
     lea     rdx, [rel rtl8168h_rx_poll]
 %endif
-%if CONFIG_VIRTIO_NET || CONFIG_RTL8168H
+%if CONFIG_VIRTIO_NET || CONFIG_RTL8168H || CONFIG_POLL_NIC
 .poll_backend:
     mov     rdi, r13
     mov     rsi, r14
@@ -851,7 +909,7 @@ receive_frame:
     pop     rbx
     ret
 
-%if CONFIG_VIRTIO_NET || CONFIG_RTL8168H
+%if CONFIG_VIRTIO_NET || CONFIG_RTL8168H || CONFIG_POLL_NIC
 wait_backend_rx:
     push    rbx
     push    r12
@@ -918,6 +976,7 @@ net_frame_send:
     ret
 
 net_tx_complete:
+    dispatch_poll_nic tx_complete
 %if CONFIG_RTL8168H
     cmp     byte [rel backend], NET_RTL8168H
     je      rtl8168h_tx_complete
@@ -961,6 +1020,16 @@ net_tx_submit:
     call    require_link
     test    rax, rax
     jnz     .done
+%if CONFIG_RTL8139
+    lea     rdx, [rel rtl8139_tx_submit]
+    cmp     byte [rel backend], NET_RTL8139
+    je      .submit
+%endif
+%if CONFIG_USB_ECM
+    lea     rdx, [rel ecm_tx_submit]
+    cmp     byte [rel backend], NET_USB_ECM
+    je      .submit
+%endif
 %if CONFIG_RTL8168H
     cmp     byte [rel backend], NET_RTL8168H
     je      .realtek
@@ -1008,16 +1077,18 @@ net_tx_submit:
 %endif
 %if CONFIG_VIRTIO_NET
 .virtio:
-    mov     rdi, r12
-    mov     rsi, r13
-    call    virtio_tx_submit
-    jmp     .done
+    lea     rdx, [rel virtio_tx_submit]
+    jmp     .submit
 %endif
 %if CONFIG_RTL8168H
 .realtek:
+    lea     rdx, [rel rtl8168h_tx_submit]
+%endif
+%if CONFIG_VIRTIO_NET || CONFIG_RTL8168H || CONFIG_POLL_NIC
+.submit:
     mov     rdi, r12
     mov     rsi, r13
-    call    rtl8168h_tx_submit
+    call    rdx
     jmp     .done
 %endif
 .invalid:
@@ -1166,6 +1237,7 @@ print_bdf:
 
 ; Snapshot completed descriptors without returning ownership to the NIC.
 net_rx_boundary:
+    dispatch_poll_nic rx_boundary
 %if CONFIG_RTL8168H
     cmp     byte [rel backend], NET_RTL8168H
     je      rtl8168h_rx_boundary
@@ -1196,6 +1268,7 @@ net_rx_boundary:
 
 ; edi = count from net_rx_boundary. No dispatch during this operation.
 net_rx_recycle:
+    dispatch_poll_nic rx_recycle
 %if CONFIG_RTL8168H
     cmp     byte [rel backend], NET_RTL8168H
     je      rtl8168h_rx_recycle
@@ -1231,6 +1304,14 @@ net_rx_recycle:
 ; Only claim the two level-triggered PCI routes used on our PC target.
 ; The caller owns the boot CPU with interrupts disabled.
 net_irq_enable:
+%if CONFIG_RTL8139
+    cmp     byte [rel backend], NET_RTL8139
+    je      .polling
+%endif
+%if CONFIG_USB_ECM
+    cmp     byte [rel backend], NET_USB_ECM
+    je      .polling
+%endif
 %if CONFIG_I219
     cmp     byte [rel backend], NET_I219
     je      .polling
@@ -1403,18 +1484,28 @@ src_label:       db 10, "Source: ", 0
 type_label:      db 10, "EtherType: ", 0
 sent_label:      db "Sent ", 0
 bytes_label:     db " bytes.", 10, 0
-%if CONFIG_INTEL_DMA || CONFIG_VIRTIO_NET || CONFIG_RTL8168H
+%if CONFIG_INTEL_DMA || CONFIG_VIRTIO_NET || CONFIG_RTL8168H || CONFIG_POLL_NIC
 rx_timeout:      db "Ethernet receive timed out.", 10, 0
 %endif
 invalid_frame:   db "Invalid Ethernet receive descriptor.", 10, 0
 tx_busy:         db "Previous transmit is still pending.", 10, 0
 tx_timeout:      db "Ethernet transmit timed out.", 10, 0
-%if CONFIG_INTEL_DMA || CONFIG_RTL8168H
+%if CONFIG_USB_ECM
+ecm_driver: db "Driver: USB CDC-ECM", 10, 0
+%endif
+%if CONFIG_RTL8139
+rtl8139_driver: db "Driver: RTL8139", 10, 0
+%endif
+%if CONFIG_INTEL_DMA || CONFIG_RTL8168H || CONFIG_POLL_NIC
+global rx_capacity
 rx_capacity:     db "Ethernet receive buffer is too small.", 10, 0
 %endif
 invalid_tx_size: db "Invalid Ethernet transmit length.", 10, 0
 %if CONFIG_INTEL_DMA
 intel_no_dma_pages: db "No free DMA pages for the Intel Ethernet adapter.", 10, 0
+%endif
+%if CONFIG_INTEL_DMA || CONFIG_POLL_NIC
+global tx_error
 tx_error:        db "Ethernet transmit failed.", 10, 0
 %endif
 

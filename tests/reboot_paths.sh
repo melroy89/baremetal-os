@@ -25,6 +25,8 @@ for reset_input in command control keyboard break; do
         -qmp "unix:$files/qmp,server=on,wait=off"
 done
 reset_input=command
+QEMU_TEST_EXTERNAL_SHUTDOWN=1 run_guest 'ACPI reset register without fallbacks' 1 64M check_reset \
+    -machine q35 -kernel "$build/reboot-fadt.elf" -no-reboot
 for reset_path in kbc triple; do
     QEMU_TEST_EXTERNAL_SHUTDOWN=1 run_guest "Hardware reset fallback: $reset_path" 1 64M check_reset \
         -kernel "$build/reboot-$reset_path.elf" -no-reboot

@@ -45,7 +45,11 @@ check_network() {
     expect_serial 'baremetal> '
     console_check 'net off' 'IPv4: off'
     start_wire
-    console_check 'net info' $'PCI: 00:07\\.0\r?\nMAC: 52:54:00:12:34:56\r?\nLink: up'
+    local address=$'MAC: 52:54:00:12:34:56\r?\nLink: up'
+    if [[ $nic_model != usb-net ]]; then
+        address=$'PCI: 00:07\\.0\r?\n'"$address"
+    fi
+    console_check 'net info' "$address"
 
     console_check 'net recv' 'Ethernet receive timed out\.'
     console_check 'echo Test > /ram/payload' 'echo Test > /ram/payload'
@@ -124,7 +128,7 @@ check_irq() {
 
 suite=${2:-all}
 case $suite in
-    all|e1000|e1000e|virtio|dhcp-e1000|dhcp-virtio|irq) ;;
+    all|e1000|e1000e|virtio|rtl8139|usb-net|dhcp-e1000|dhcp-virtio|irq) ;;
     *) printf 'Unknown network test suite: %s\n' "$suite" >&2; exit 2 ;;
 esac
 
@@ -137,13 +141,18 @@ mkfifo "$files/to-guest" "$files/from-guest"
 printf '\000\000\000\074\122\124\000\022\064\126\122\124\000\253\315\357\210\265%046d' 0 > "$files/inbound"
 
 run_adapter() {
-    local nic_model=$1 check=$2 adapter driver
+    local nic_model=$1 check=$2 adapter driver location=addr=0x7
+    local -a controller=()
     case $nic_model in
         e1000|e1000e) adapter=$nic_model driver=$nic_model ;;
+        rtl8139) adapter=rtl8139 driver=RTL8139 ;;
+        usb-net)
+            adapter=usb-net driver='USB CDC-ECM' location=bus=x.0
+            controller=(-device qemu-xhci,id=x -device usb-kbd,bus=x.0) ;;
         virtio) adapter=virtio-net-pci,disable-legacy=on driver=virtio-net ;;
     esac
     local -a stream=(
-        -machine pc -device "$adapter,netdev=wire,addr=0x7,mac=52:54:00:12:34:56"
+        -machine pc "${controller[@]}" -device "$adapter,netdev=wire,$location,mac=52:54:00:12:34:56"
         -netdev "stream,id=wire,server=on,addr.type=unix,addr.path=$files/wire"
     )
     if [[ $check == check_dhcp ]]; then
@@ -280,5 +289,13 @@ case $suite in
         ;;
     e1000) run_e1000 ;;
     e1000e) run_e1000e ;;
+    rtl8139)
+        driver=RTL8139 run_guest 'RTL8139 automatic DHCP' 1 64M check_boot_dhcp \
+            -kernel "$kernel" -netdev user,id=lan -device rtl8139,netdev=lan
+        run_adapter rtl8139 check_network ;;
+    usb-net)
+        driver='USB CDC-ECM' run_guest 'USB Ethernet automatic DHCP' 1 64M check_boot_dhcp \
+            -kernel "$kernel" -netdev user,id=lan -device qemu-xhci,id=x -device usb-net,bus=x.0,netdev=lan
+        run_adapter usb-net check_network ;;
     virtio) run_virtio ;;
 esac

@@ -1,5 +1,34 @@
 #include <assert.h>
 #include <stdio.h>
+#include <string.h>
+
+extern int fixture_scratchpads(unsigned count);
+static _Alignas(4096) unsigned char pages[1023][4096];
+static unsigned allocated, limit;
+
+void *page_alloc(void)
+{
+    if (allocated == limit) return NULL;
+    return memset(pages[allocated++], 0xff, 4096);
+}
+
+int page_free(void *page)
+{
+    static const unsigned char zero[4096];
+    assert(allocated && page == pages[allocated - 1]);
+    assert(!memcmp(page, zero, sizeof zero));
+    --allocated;
+    return 0;
+}
+
+static void test_scratchpads(void)
+{
+    assert(fixture_scratchpads(0) == 0);
+    limit = 17;
+    assert(fixture_scratchpads(18) == -1 && allocated == 0);
+    limit = 1023;
+    assert(fixture_scratchpads(1023) == 0 && allocated == 0);
+}
 
 extern void *fixture_device(void);
 extern void fixture_control_event(unsigned code, unsigned event);
@@ -73,6 +102,7 @@ static void test_backpressure(void)
 
 int main(void)
 {
+    test_scratchpads();
     test_backpressure();
     test_halt_recovery();
     test_ep0_retries();

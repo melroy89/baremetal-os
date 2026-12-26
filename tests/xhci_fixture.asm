@@ -16,6 +16,24 @@ fixture_hid_room:                      ; edi = free bytes, with a wrapped queue.
 section .text
 global fixture_device, fixture_control_event, fixture_command_event
 global fixture_operation, fixture_submissions, fixture_pending_event, fixture_events_consumed
+global fixture_scratchpads
+
+fixture_scratchpads:
+    push    rbx
+    push    r14
+    sub     rsp, 8
+    lea     rbx, [rel g_cb]
+    mov     r14d, edi
+    call    allocate_scratchpads
+    test    eax, eax
+    jnz     .out
+    call    release_scratchpads
+    xor     eax, eax
+.out:
+    add     rsp, 8
+    pop     r14
+    pop     rbx
+    ret
 
 fixture_device:
     lea     rdi, [rel g_cb]

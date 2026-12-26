@@ -9,10 +9,13 @@
 ;
 ; xhci_control(dev, setup, DMA buffer, length, direction): startup only.
 ; xhci_configure(dev, endpoint table, count, configuration): startup only.
-; The endpoint table currently describes up to two interrupt-IN endpoints.
+; A positive interval selects interrupt-IN. XHCI_BULK selects bulk IN/OUT.
+; xhci_bulk_submit(dev, index, aligned buffer, length) submits one transfer.
+; Each driver must wait for completion before reusing a buffer or endpoint.
 ; xhci_submit(dev, endpoint index): arm a transfer into the controller buffer.
 ; xhci_recover(dev, endpoint index, clear_halt): enqueue asynchronous recovery.
 %define XHCI_MAX_EP     2
+%define XHCI_BULK       -1
 %define XHCI_EPT_DCI    0
 %define XHCI_EPT_MPS    4
 %define XHCI_EPT_INTV   8

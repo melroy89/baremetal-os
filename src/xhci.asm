@@ -2,6 +2,8 @@
 bits 64
 default rel
 %include "xhci.inc"
+%include "kernel_config.inc"
+extern page_alloc, page_free
 
 %define MAXCTRL         2
 %define MAXDEV          4
@@ -9,15 +11,14 @@ default rel
 ; ---- controller block layout (4 KiB aligned, one per controller) ----------
 %define CB_DCBAA        0x00000
 %define CB_ERST         0x00800
-%define CB_SPAD         0x00840
 %define CB_CMD          0x01000
 %define CB_EVT          0x02000
 %define CB_INCTX        0x03000
-%define CB_SPPAGES      0x04000         ; 16 scratchpad pages
-%define CB_DEV          0x14000         ; MAXDEV * DEV_STRIDE
+%define CB_SPAD         0x04000         ; 1023 scratchpad page pointers
+%define CB_DEV          0x06000         ; MAXDEV * DEV_STRIDE
 %define DEV_STRIDE      0x6000
-%define CB_STATE        0x2C000
-%define CB_SIZE         0x2D000
+%define CB_STATE        (CB_DEV + MAXDEV * DEV_STRIDE)
+%define CB_SIZE         (CB_STATE + 0x1000)
 
 ; Per-device DMA is controller-owned, identity-mapped and below 4 GiB.
 %define DV_EP0          0x1000
@@ -38,6 +39,7 @@ default rel
 %define S_ETRB          (CB_STATE+0x40)         ; last event TRB (16)
 %define S_EVTIDX        (CB_STATE+0x50)
 %define S_EVTCYC        (CB_STATE+0x54)
+%define S_NSP           (CB_STATE+0x58)
 %define S_DEVS          (CB_STATE+0x100)
 
 ; ring state
@@ -48,6 +50,7 @@ default rel
 %define D_SLOT          0x00
 %define D_SPEED         0x04
 %define D_PORT          0x08
+%define D_ROUTE         0x0C
 %define D_EP0R          0x10
 %define D_CTRL          0x20
 %define D_DMA           0x28
@@ -65,6 +68,7 @@ default rel
 %define EP_DCI          0
 %define EP_LEN          4
 %define EP_RING         8
+%define EP_BUFFER       24
 %define CLEAR_RETRY_LIMIT 2
 %define RECOVERY_CLEAR_HALT 0xff
 
@@ -412,6 +416,22 @@ cfg_ep:
     inc     r9d
     imul    r9, rax
     lea     r9, [rbx + CB_INCTX + r9]
+%if CONFIG_USB_ECM
+    cmp     edx, XHCI_BULK
+    jne     .interrupt
+    mov     eax, edi
+    and     eax, 1
+    shl     eax, 5                      ; type 2 (OUT) or 6 (IN)
+    or      eax, (2 << 3) | (3 << 1)
+    shl     esi, 16
+    or      eax, esi
+    mov     [r9 + 4], eax
+    or      rcx, 1
+    mov     [r9 + 8], rcx
+    mov     dword [r9 + 16], 1024
+    ret
+.interrupt:
+%endif
     mov     eax, edx
     test    eax, eax
     jnz     .iv
@@ -489,20 +509,31 @@ xhci_configure:
     imul    eax, r12d, XHCI_EPT_SIZE
     add     rax, [rsp]
     mov     edi, [rax + XHCI_EPT_DCI]
-    cmp     edi, 3
-    jb      .fail
     cmp     edi, 31
     ja      .fail
+    mov     esi, [rax + XHCI_EPT_MPS]
+    lea     edx, [rsi - 1]
+%if CONFIG_USB_ECM
+    cmp     dword [rax + XHCI_EPT_INTV], XHCI_BULK
+    jne     .interrupt
+    cmp     edi, 2
+    jb      .fail
+    cmp     edx, 1023
+    ja      .fail
+    jmp     .valid
+.interrupt:
+%endif
+    cmp     edi, 3
+    jb      .fail
     test    edi, 1
     jz      .fail
+    cmp     edx, 63
+    ja      .fail
+.valid:
     bts     [rsp + 12], edi
     jc      .fail
     cmp     ebp, edi
     cmovb   ebp, edi
-    mov     esi, [rax + XHCI_EPT_MPS]
-    lea     edx, [rsi - 1]
-    cmp     edx, 63
-    ja      .fail
     mov     edx, [rax + XHCI_EPT_INTV]
     mov     r8d, r12d
     shl     r8d, EP_SHIFT
@@ -566,6 +597,16 @@ xhci_configure:
     pop     rbx
     ret
 
+%if CONFIG_USB_ECM
+global xhci_bulk_submit
+xhci_bulk_submit:
+    cmp     esi, [rdi + D_NEPS]
+    jae     xhci_submit.done
+    mov     eax, esi
+    shl     eax, EP_SHIFT
+    mov     [rdi + rax + D_EP + EP_BUFFER], rdx
+    mov     [rdi + rax + D_EP + EP_LEN], ecx
+%endif
 xhci_submit:
     cmp     esi, [rdi + D_NEPS]
     jae     .done
@@ -588,12 +629,20 @@ submit_endpoint:
     lea     rdi, [r14 + rax + D_EP + EP_RING]
     mov     ecx, [r14 + rax + D_EP + EP_DCI]
     mov     edx, [r14 + rax + D_EP + EP_LEN]
+%if CONFIG_USB_ECM
+    mov     r8, [r14 + rax + D_EP + EP_BUFFER]
+    test    r8, r8
+    jz      .report
+    mov     rsi, r8
+    jmp     arm_ep
+.report:
+%endif
     shl     esi, 6
     add     rsi, [r14 + D_DMA]
     add     rsi, DV_REPORT
     jmp     arm_ep
 
-; enum_dev: edi = root port (1-based), esi = port speed id, rbx = controller
+; enum_dev: edi = root port, esi = speed, edx = route, ecx = TT, rbx = controller
 ; -> eax 0 registered as HID, 1 not a boot HID device, -1 error
 ; ---------------------------------------------------------------------------
 enum_dev:
@@ -604,6 +653,11 @@ enum_dev:
     push    r15
     mov     r12d, edi
     mov     r13d, esi
+%if CONFIG_USB_HUB
+    mov     ebp, ecx
+    shl     ebp, 8
+    or      ebp, edx
+%endif
     mov     eax, [rbx + S_NDEV]
     cmp     eax, MAXDEV
     jae     .fail0
@@ -653,6 +707,12 @@ enum_dev:
     mov     ecx, r13d
     shl     ecx, 20
     or      ecx, 1 << 27
+%if CONFIG_USB_HUB
+    mov     [r14 + D_ROUTE], bpl
+    or      cl, bpl
+    shr     ebp, 8
+    mov     [rdi + rax + 8], ebp       ; Transaction translator for FS/LS children.
+%endif
     mov     [rdi + rax], ecx
     mov     ecx, r12d
     shl     ecx, 16
@@ -696,6 +756,10 @@ enum_dev:
     jnz     .fail
     cmp     edx, 8
     jb      .fail
+%if CONFIG_USB_HUB
+    mov     al, [r15 + DV_BUF + 4]
+    mov     [r14 + D_PRIV], al          ; bDeviceClass until class probing
+%endif
     cmp     r13d, 1                     ; full speed: fix EP0 max packet size
     jne     .cfg
     movzx   ebp, byte [r15 + DV_BUF + 7]
@@ -743,9 +807,9 @@ enum_dev:
     movzx   ecx, word [r15 + DV_BUF + 2]
     cmp     ecx, 9
     jb      .fail
-    cmp     ecx, 512
+    cmp     ecx, 1024
     jbe     .tl
-    mov     ecx, 512
+    mov     ecx, 1024
 .tl:
     mov     rsi, 0x02000680
     mov     rax, rcx
@@ -766,6 +830,19 @@ enum_dev:
     cmova   edx, eax
     cmp     edx, 9
     jb      .fail
+%if CONFIG_USB_HUB
+    cmp     byte [r14 + D_PRIV], 9
+    jne     .classes
+    cmp     byte [r14 + D_ROUTE], 0
+    jne     .unclaimed
+    cmp     dword [r14 + D_SPEED], 4
+    jae     .unclaimed
+    call    hub_scan
+    cmp     eax, -1
+    je      .fail
+    jmp     .out
+.classes:
+%endif
     mov     r13d, edx
     lea     r12, [rel xhci_classes]
 .probe:
@@ -811,6 +888,10 @@ enum_dev:
     pop     r12
     pop     rbp
     ret
+
+%if CONFIG_USB_HUB
+%include "xhci_hub.inc"
+%endif
 
 ; disable_slot: r14 = dev state (slot may be 0)
 disable_slot:
@@ -861,6 +942,8 @@ ctrl_bringup:
     jne     .noint
     shr     eax, 16
     cmp     ax, 0x1E31
+    je      .intel
+    cmp     ax, 0x8D31                 ; X99 / C610
     je      .intel
     cmp     ax, 0x8C31
     je      .intel
@@ -942,8 +1025,6 @@ ctrl_bringup:
     shr     eax, 27
     or      ecx, eax
     mov     r14d, ecx                   ; scratchpad buffers
-    cmp     r14d, 16
-    ja      .bad
     mov     eax, [r13 + 0x10]           ; HCCPARAMS1
     mov     r12d, eax
     mov     ecx, 32
@@ -1034,28 +1115,9 @@ ctrl_bringup:
     mov     rdi, [rbx + S_OP]
     mov     eax, [rbx + S_MAXSLOTS]
     mov     [rdi + 0x38], eax           ; CONFIG
-    test    r14d, r14d
-    jz      .nsp
-    xor     ecx, ecx
-.spl:
-    lea     rax, [rbx + CB_SPPAGES]
-    mov     edx, ecx
-    shl     edx, 12
-    add     rax, rdx
-    mov     [rbx + CB_SPAD + rcx*8], rax
-    inc     ecx
-    cmp     ecx, r14d
-    jb      .spl
-    lea     rax, [rbx + CB_SPAD]
-    mov     [rbx + CB_DCBAA], rax
-    ; scratchpad pages must be zero
-    lea     rdi, [rbx + CB_SPPAGES]
-    mov     eax, r14d
-    shl     eax, 9
-    mov     ecx, eax
-    xor     eax, eax
-    rep     stosq
-.nsp:
+    call    allocate_scratchpads
+    test    eax, eax
+    jnz     .bad
     mov     rdi, [rbx + S_OP]
     lea     rax, [rbx + CB_DCBAA]
     mov     [rdi + 0x30], eax
@@ -1149,6 +1211,10 @@ ctrl_bringup:
     jz      .scn
     mov     edi, r12d
     mov     esi, ecx
+%if CONFIG_USB_HUB
+    xor     edx, edx
+    xor     ecx, ecx
+%endif
     call    enum_dev
     cmp     eax, -2
     je      .scd                        ; retain failed slot until controller halt
@@ -1164,7 +1230,12 @@ ctrl_bringup:
     imul    eax, r12d, XHCI_DEV_SIZE
     lea     rdi, [rbx + S_DEVS + rax]
     mov     rax, [rdi + D_CLASS]
+%if CONFIG_USB_HUB
+    test    rax, rax                    ; Hub slots have no interrupt pipes.
+    jz      .skip
+%endif
     call    [rax + XHCI_CLASS_START]
+.skip:
     inc     r12d
     jmp     .start
 .ard:
@@ -1179,7 +1250,12 @@ ctrl_bringup:
     mov     edx, 1
     mov     ecx, 200
     call    mmio_wait
-    neg     eax                         ; -1 reserves a block still owned by hardware
+    test    eax, eax
+    jnz     .owned
+    call    release_scratchpads
+    jmp     .bad
+.owned:
+    mov     eax, -1                     ; reserve all memory still owned by hardware
     jmp     .ret
 .bad:
     xor     eax, eax
@@ -1189,6 +1265,53 @@ ctrl_bringup:
     pop     r13
     pop     r12
     pop     rbp
+    ret
+
+; HCSPARAMS2 supplies a ten-bit count in r14d. Use low DMA pages only.
+allocate_scratchpads:
+    test    r14d, r14d
+    jz      .ok
+    push    r12
+    xor     r12d, r12d
+.next:
+    call    page_alloc
+    test    rax, rax
+    jz      .rollback
+    mov     [rbx + CB_SPAD + r12*8], rax
+    mov     rdi, rax
+    xor     eax, eax
+    mov     ecx, 512
+    rep stosq
+    inc     r12d
+    mov     [rbx + S_NSP], r12d
+    cmp     r12d, r14d
+    jb      .next
+    lea     rax, [rbx + CB_SPAD]
+    mov     [rbx + CB_DCBAA], rax
+    pop     r12
+.ok:
+    xor     eax, eax
+    ret
+.rollback:
+    call    release_scratchpads
+    pop     r12
+    mov     eax, -1
+    ret
+
+release_scratchpads:
+    sub     rsp, 8
+.next:
+    mov     eax, [rbx + S_NSP]
+    test    eax, eax
+    jz      .done
+    dec     eax
+    mov     [rbx + S_NSP], eax
+    mov     rdi, [rbx + CB_SPAD + rax*8]
+    call    page_free
+    jmp     .next
+.done:
+    mov     qword [rbx + CB_DCBAA], 0
+    add     rsp, 8
     ret
 
 ; xHCI 5.4.1/5.4.2: CNR must clear before writing USBCMD, and
@@ -1422,10 +1545,16 @@ handle_xfer:                            ; rbx = controller, event in S_ETRB.
     jae     .dispatch
     xor     ecx, ecx
 .dispatch:
+%if CONFIG_USB_ECM
+    mov     r8, [r9 + EP_BUFFER]
+    test    r8, r8
+    jnz     .complete
+%endif
     mov     r8d, esi
     shl     r8d, 6
     add     r8, [r14 + D_DMA]
     add     r8, DV_REPORT
+.complete:
     mov     rdi, r14
     mov     rax, [r14 + D_CLASS]
     jmp     [rax + XHCI_CLASS_COMPLETE]
@@ -1503,7 +1632,9 @@ clear_endpoint_halt:
     shl     eax, EP_SHIFT
     mov     esi, [r14 + rax + D_EP + EP_DCI]
     shr     esi, 1
-    or      esi, 0x80                   ; interrupt-IN endpoint address
+    jnc     .out_endpoint
+    or      esi, 0x80
+.out_endpoint:
     shl     rsi, 32                     ; wIndex
     or      rsi, 0x0102                 ; bRequest=1, bmRequestType=2
     lea     rdi, [r14 + D_EP0R]

@@ -25,6 +25,10 @@ check_keyboard() {
 
 usb=(-machine pc,i8042=off -device qemu-xhci -device usb-kbd
      -monitor "unix:$files/monitor,server=on,wait=off")
+if [[ ${3:-} == hub ]]; then
+    usb=(-machine pc,i8042=off -device qemu-xhci,id=x -device usb-hub,bus=x.0,port=1
+         -device usb-kbd,bus=x.0,port=1.2 -monitor "unix:$files/monitor,server=on,wait=off")
+fi
 run_guest 'USB keyboard without PS/2 (BIOS)' 1 128M check_keyboard \
     "${usb[@]}" -kernel "$build/baremetal-os.elf"
 if [[ ${2:-} == uefi ]]; then
