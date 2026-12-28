@@ -156,4 +156,8 @@ see the [freestanding C example](developers.md#write-a-pipe-filter-in-c).
 The compiler and VM were adapted from Alexey Fateev's
 [llm.asm](https://github.com/alesha-pro/llm.asm/tree/094b7ad6df33294cef7c4dde42788f6a184f21ab/00-engine/baremetal/os).
 See the [upstream MIT license](../apps/tinyc/LICENSE).
-The compiler also includes the upstream [array bounds](https://github.com/alesha-pro/llm.asm/pull/320), [global string](https://github.com/alesha-pro/llm.asm/pull/619) and [local string](https://github.com/alesha-pro/llm.asm/pull/635) fixes.
+The compiler also includes upstream fixes for [array bounds](https://github.com/alesha-pro/llm.asm/pull/320),
+[global strings](https://github.com/alesha-pro/llm.asm/pull/619),
+[local strings](https://github.com/alesha-pro/llm.asm/pull/635),
+[`sizeof` on string literals](https://github.com/alesha-pro/llm.asm/pull/637)
+and [`unsigned char` casts](https://github.com/alesha-pro/llm.asm/pull/641).

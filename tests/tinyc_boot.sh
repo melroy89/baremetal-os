@@ -50,7 +50,21 @@ int main(void) {
     if (sizeof(embedded) != 4 || embedded[2] != 'B') return 2;
     if (padded[2] != 'c' || padded[4] != 0 || padded[7] != 0) return 3;
     if (exact[2] != 'y' || local[2] != 'B' || local[4] != 0) return 4;
+    if (sizeof("") != 1 || sizeof("hello") != 6) return 5;
+    if (sizeof("a\0" "bc") != 5 || sizeof("\n\t") != 3) return 6;
     return shortbuf[1] != 'b';
+}
+C
+cat > "$files/casts.c" <<'C'
+char padding[300];
+char bytes[2] = {17, 23};
+int main(void) {
+    int x = 300;
+    unsigned char *p = (unsigned char *)bytes;
+    if ((unsigned char)x++ != 44 || x != 301) return 1;
+    if ((unsigned char)-1 != 255 || (unsigned char)256 != 0) return 2;
+    if ((char *)p != bytes || p[1] != 23) return 3;
+    return (int)300 != 300;
 }
 C
 printf 'int main(void) { char a[4294967297]; return sizeof(a); }\n' > "$files/dim.c"
@@ -82,7 +96,7 @@ printf '\377\377\377\377' | dd of="$files/bad-opcode" bs=1 seek=24 conv=notrunc 
 } > "$files/large.c"
 tar --format=ustar -cf "$files/apps.tar" -C "$files" \
     edit spin upper.c args.c fail.c div.c oob.c loop.c sector.c concurrent.c large.c \
-    strings.c dim.c dim2.c full.c valid truncated version bad-entry bad-length bad-opcode
+    strings.c casts.c dim.c dim2.c full.c valid truncated version bad-entry bad-length bad-opcode
 
 truncate -s 7M "$files/ext"
 mke2fs -q -F -t ext2 -b 1024 "$files/ext"
@@ -109,6 +123,7 @@ first_boot() {
     expect_serial 'baremetal> '
     check 'tinyc --help' 'Usage: tinyc'
     check 'tinyc /ram/strings.c' 'Program exited with status 0'
+    check 'tinyc /ram/casts.c' 'Program exited with status 0'
     check 'tinyc /ram/dim.c' 'Invalid array dimension'
     check 'tinyc /ram/dim2.c' 'Invalid array dimension'
     check 'tinyc /ram/full.c' 'Static data buffer full'

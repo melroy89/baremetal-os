@@ -2417,6 +2417,18 @@ tc_parse_unary:
     call tc_parse_unary
     call tc_leave_depth
     call tc_rvalue
+    cmp ebx,TY_UCHAR                    ; scalar conversion modulo 256
+    jne .cast_type
+    mov edi,OP_PUSH
+    xor esi,esi
+    call tc_emit
+    mov edi,OP_IMM
+    mov esi,255
+    call tc_emit
+    mov edi,OP_AND
+    xor esi,esi
+    call tc_emit
+.cast_type:
     mov [tc_expr_ty],ebx
     mov dword [tc_is_lval],0
     jmp .done
@@ -2561,6 +2573,12 @@ tc_parse_unary:
     jmp .sz_end
 .sz_def:
     mov ebx,4
+    cmp dword [tc_tok],TK_STR
+    jne .sz_next
+    ; The lexer just appended the full decoded literal, including its final NUL.
+    mov ebx,[tc_data_end]
+    sub ebx,[tc_ival]
+.sz_next:
     call tc_next
 .sz_end:
     mov edi,')'
